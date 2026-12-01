@@ -16,7 +16,7 @@
     "@types/react-dom": "^19.3.0",
     "deepmerge": "$deepmerge",
     "workbox-build": {
-      "glob": "14.0.4"
+      "glob": "14.0.6"
     }
   },
   "devDependencies": {

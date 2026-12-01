@@ -15,7 +15,7 @@ const workboxRequire = createRequire(require.resolve('workbox-build'));
 test('Workbox resolves glob 14 and a patched supported minimatch 11', () => {
   const glob = workboxRequire('glob');
   assert.equal(typeof glob.globSync, 'function');
-  assert.equal(workboxRequire('glob/package.json').version, '14.0.4');
+  assert.equal(workboxRequire('glob/package.json').version, '14.0.6');
   const globRequire = createRequire(workboxRequire.resolve('glob'));
   const [major, minor, patch] = globRequire('minimatch/package.json').version.split('.').map(Number);
   assert.ok(major === 11 && (minor > 0 || patch >= 1));
