@@ -117,6 +117,7 @@ def source(case):
     # Source suites do not need injected operator credentials or pod identity.
     env = {k: v for k, v in os.environ.items() if not k.startswith('USER_') and k not in
            ('GH_TOKEN', 'GITHUB_TOKEN', 'KUBECONFIG', 'KYBER_POD_TOKEN', 'KYBER_API_KEY', 'KYBER_SMOKE_API_KEY')}
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
     fingerprints = []
     for argv in case['commands']:
         with tempfile.TemporaryFile() as output:
@@ -222,7 +223,8 @@ def main(argv=None):
     require(case, 'unknown case')
     if args.action == 'attest':
         require(case['mode'] == 'agent', 'automated results cannot be replaced with an attestation')
-        require(result_status(directory, context, {'id': 'live-build', 'mode': 'live'}) == 'passed', 'run live-build before agent checks')
+        if args.status == 'passed':
+            require(result_status(directory, context, {'id': 'live-build', 'mode': 'live'}) == 'passed', 'run live-build before passing agent checks')
         evidence = []
         for file in args.evidence:
             path = Path(file).resolve()

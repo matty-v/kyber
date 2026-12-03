@@ -122,7 +122,7 @@ class LedgerTest(unittest.TestCase):
             smoke.source(dict(commands=[['python3', '-c', 'raise SystemExit(1)']]))
 
     def test_source_strips_injected_credentials_and_preserves_results(self):
-        cmd = ['python3', '-c', 'import os; assert not any(k.startswith("USER_") for k in os.environ); assert "GH_TOKEN" not in os.environ']
+        cmd = ['python3', '-c', 'import os; assert not any(k.startswith("USER_") for k in os.environ); assert "GH_TOKEN" not in os.environ; assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"']
         with patch.dict(os.environ, {'USER_DUMMY': 'fixture', 'GH_TOKEN': 'fixture'}):
             _, rows = smoke.source(dict(commands=[cmd, ['python3', '-c', 'pass']]))
         self.assertEqual(len(rows), 2)
@@ -142,6 +142,11 @@ class LedgerTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.invoke('run', '--run-dir', str(self.run), '--case', 'live-build')
         self.assertEqual(smoke.result_status(self.run, self.context, self.m['cases'][0]), 'failed')
+
+    def test_can_record_blocker_before_environment_is_available(self):
+        self.attest('blocked', evidence=False)
+        self.assertEqual(smoke.result_status(self.run, self.context, self.m['cases'][1]), 'blocked')
+        self.assertEqual(self.invoke('report', '--run-dir', str(self.run)), 1)
 
     def test_source_timeout_terminates_owned_process(self):
         processes = []
