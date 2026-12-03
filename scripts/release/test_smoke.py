@@ -121,6 +121,26 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             smoke.source(dict(commands=[['python3', '-c', 'raise SystemExit(1)']]))
 
+    def test_required_go_coverage_rejects_empty_skipped_or_omitted_suite(self):
+        case = dict(required_go_packages=['chart'], no_skip_go_packages=['chart'])
+        passed = [json.dumps({'Package': 'chart', 'Action': 'pass', 'Test': 'TestRender'}),
+                  json.dumps({'Package': 'chart', 'Action': 'pass'})]
+        self.assertEqual(smoke.go_coverage(passed, case)['passed_packages'], 1)
+        for events in ([], passed[1:], passed + [json.dumps({'Package': 'chart', 'Action': 'skip', 'Test': 'TestMissingHelm'})]):
+            with self.assertRaises(ValueError):
+                smoke.go_coverage(events, case)
+
+    def test_missing_helm_blocks_before_suite_execution(self):
+        with patch.object(smoke.shutil, 'which', return_value=None), patch.object(smoke.subprocess, 'Popen') as start:
+            with self.assertRaises(ValueError):
+                smoke.source(dict(requires_tools=['helm'], commands=[['go', 'test', './...']]))
+            start.assert_not_called()
+
+    def test_missing_envtest_binary_blocks_even_with_variable_present(self):
+        with patch.dict(os.environ, {'KUBEBUILDER_ASSETS': str(self.root / 'missing-assets')}):
+            with self.assertRaises(ValueError):
+                smoke.source(dict(requires_env=['KUBEBUILDER_ASSETS'], commands=[['go', 'test', './...']]))
+
     def test_source_strips_injected_credentials_and_preserves_results(self):
         cmd = ['python3', '-c', 'import os; assert not any(k.startswith("USER_") for k in os.environ); assert "GH_TOKEN" not in os.environ; assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"']
         with patch.dict(os.environ, {'USER_DUMMY': 'fixture', 'GH_TOKEN': 'fixture'}):

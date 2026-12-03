@@ -2,8 +2,10 @@
 
 The [proposed 1.10.0 checklist](../../docs/releases/v1.10.0-checklist.md) covers
 **all 106 commits** from v1.8.0 through `3ace6ff`. Its companion JSON contains the
-exact full candidate SHA, every change's coverage mapping and 30 executable or
-agent-driven cases. The proposed version is not an approved release.
+exact full candidate SHA, every change's coverage mapping and 22 approved operator smoke tests, seven CI/artifact/identity prerequisites,
+and one separate documentation review. The proposed version is not an approved release. Matt approved the operator
+plan and authorized execution in Telegram on 2026-12-03; AWS live testing is
+excluded. Approval of test scope is not a successful test result or release approval.
 
 This runner uses Python 3.11+ standard library only. It deploys nothing,
 publishes nothing, and never issues a mutating HTTP request. Source cases run
@@ -94,7 +96,11 @@ Each command runs sequentially with a timeout and process-group cleanup. Only
 exit results, argv and output hashes are retained; raw output is temporary and
 not copied to transcripts/artifacts. Diagnose failures by rerunning the listed
 command locally in the isolated runner, with secret-safe output handling.
-Review skipped tests explicitly in candidate CI and attach that review to
+Helm/tool availability and executable envtest assets are checked before source
+execution. Go JSON results must prove the required chart/controller suites
+actually ran; skipped chart tests block source acceptance. OpenAPI wire-contract
+tests are in source-integration, not the untagged backend preflight.
+Review other skipped tests explicitly in candidate CI and attach that review to
 candidate-ci. A zero suite exit alone never proves a live case or absent service.
 
 ## Execute and record agent-driven cases

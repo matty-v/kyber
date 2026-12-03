@@ -6,13 +6,14 @@
   "cases": [
     {
       "id": "source-go",
-      "title": "Go, chart, API contract and controller regression suites",
+      "title": "Backend regression prerequisites (not an operator smoke test)",
       "mode": "source",
       "steps": [
         "Install the repository Go version, Helm, and envtest 1.31 assets; set KUBEBUILDER_ASSETS. Run the listed commands at the pinned source."
       ],
       "expected": [
-        "All commands pass. Review CI for intentional skips; source tests cannot satisfy live cases."
+        "All commands pass. Review CI for intentional skips; source tests cannot satisfy live cases.",
+        "Helm and executable envtest assets are mandatory; required packages must actually execute tests. Skipped chart coverage blocks acceptance. OpenAPI contract coverage belongs to source-integration."
       ],
       "cleanup": "Remove task-owned build outputs and dependencies after preserving results.",
       "commands": [
@@ -24,6 +25,7 @@
         [
           "go",
           "test",
+          "-json",
           "-count=1",
           "./..."
         ],
@@ -38,6 +40,20 @@
       ],
       "requires_env": [
         "KUBEBUILDER_ASSETS"
+      ],
+      "classification": "prerequisite",
+      "requires_tools": [
+        "go",
+        "bash",
+        "helm"
+      ],
+      "required_go_packages": [
+        "github.com/matty-v/kyber/test/chart",
+        "github.com/matty-v/kyber/pkg/controllers/agent",
+        "github.com/matty-v/kyber/pkg/controllers/machine"
+      ],
+      "no_skip_go_packages": [
+        "github.com/matty-v/kyber/test/chart"
       ]
     },
     {
@@ -55,6 +71,7 @@
         [
           "go",
           "test",
+          "-json",
           "-tags",
           "integration",
           "-count=1",
@@ -73,6 +90,12 @@
         "KUBEBUILDER_ASSETS",
         "KYBER_PG_DSN",
         "KYBER_REDIS_ADDR"
+      ],
+      "classification": "prerequisite",
+      "requires_tools": [
+        "go",
+        "bash",
+        "helm"
       ]
     },
     {
@@ -90,6 +113,7 @@
         [
           "go",
           "test",
+          "-json",
           "-race",
           "-p",
           "1",
@@ -102,6 +126,7 @@
         [
           "go",
           "test",
+          "-json",
           "-race",
           "-p",
           "1",
@@ -113,6 +138,10 @@
       ],
       "requires_env": [
         "KUBEBUILDER_ASSETS"
+      ],
+      "classification": "prerequisite",
+      "requires_tools": [
+        "go"
       ]
     },
     {
@@ -169,6 +198,11 @@
           "test",
           "--workspace=apps/embedded-pwa"
         ]
+      ],
+      "classification": "prerequisite",
+      "requires_tools": [
+        "node",
+        "npm"
       ]
     },
     {
@@ -225,6 +259,11 @@
           "scripts/release/smoke.py",
           "validate"
         ]
+      ],
+      "classification": "prerequisite",
+      "requires_tools": [
+        "python3",
+        "bash"
       ]
     },
     {
@@ -237,7 +276,8 @@
       "expected": [
         "HTTP 200 health/readiness; version full SHA equals pinned candidate; namespace equals intended test namespace."
       ],
-      "cleanup": "Unset shell-only key when finished; no credentials or raw API responses are persisted."
+      "cleanup": "Unset shell-only key when finished; no credentials or raw API responses are persisted.",
+      "classification": "prerequisite"
     },
     {
       "id": "candidate-ci",
@@ -250,13 +290,15 @@
       "expected": [
         "No failed, canceled, pending or unexplained skipped required coverage. Candidate source and deployed chart/images align; control-plane-only upgrade is insufficient."
       ],
-      "cleanup": "Release shared-dev lock after all scenarios; retain sanitized digest inventory."
+      "cleanup": "Release shared-dev lock after all scenarios; retain sanitized digest inventory.",
+      "classification": "prerequisite"
     },
     {
       "id": "upgrade",
-      "title": "Upgrade v1.8.0 with persisted data and conservative rollback",
+      "title": "Upgrade existing installation",
       "mode": "agent",
       "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
         "On an isolated test installation, install v1.8.0, seed three harness agents, files, tasks, archives and usage fixtures. Snapshot database and record PVC/PV UIDs plus hashes of nonsecret sentinel files.",
         "Apply candidate using supported dev/Helm workflow and candidate CRDs; verify schema migrations, internal-auth configuration, default/overridden values and all core services. Test one fresh installation separately.",
         "Before credential adoption, rehearse only a documented compatible rollback with a database snapshot. After authority handoff never roll back by deleting markers or restoring old key configuration. Mark unsupported rollback blocked with recovery plan."
@@ -264,66 +306,172 @@
       "expected": [
         "Existing disks/files/tasks preserved, no unexpected Agent failures, fresh install works; PostgreSQL migrations and audit storage healthy; rollback limits and restore procedure recorded."
       ],
-      "cleanup": "Destroy isolated installation only after saving evidence; verify no PVCs, load balancers or disks orphaned."
+      "cleanup": "Destroy isolated installation only after saving evidence; verify no PVCs, load balancers or disks orphaned. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 1,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "lifecycle",
-      "title": "Node replacement, scale-from-zero and persistence",
+      "id": "signin",
+      "title": "Agent login recovery",
       "mode": "agent",
       "steps": [
-        "On a disposable owned Machine and network PVC, create an agent per harness with a sentinel file. Stop/start the Machine; exercise replacement of its agent node through supported provider controls.",
-        "Observe WaitingForMachine, scheduler demand when required, replacement Ready node, and recovery onto the same network PVCs. Check restart counts do not increase for intentional convergence. Exercise stop/start/no-op restart independently."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Claude: reproduce Running with real Not logged in \u00b7 run /login, including legacy missing seed marker. Use header Sign in, interruption confirmation, actual provider HTTPS link, native code form, manual paste and clipboard-denied path on phone; invalid/expired code and Start again. Human consent is required; no shell and no code in evidence.",
+        "Verify real authorization HTTP 204, replacement pod Running, native auth status loggedIn and CLI prompt gone. Restart again; new browser grant wins once, same login ID preserves subsequent native refresh rotations.",
+        "Codex: device-auth and API-key recovery; Hermes: OpenRouter API-key recovery. Verify custom routes excluded, late clipboard/connection/mode changes cannot reuse stale PKCE/code, and later NeedsAuth starts a fresh attempt.",
+        "After successful native sign-in complete one bounded task on each harness, then restart and verify authentication still works; auth-status alone is insufficient operator acceptance."
       ],
       "expected": [
-        "Agents recover rather than remaining Failed or wedged; same PVC data survives; no production/platform pool mutated. Local-path does not falsely promise node-loss recovery."
+        "Smooth native flow; actual authentication recovers, not just card dismissal. Remote Claude still needs provider code return. All three harnesses retain supported flows and matching images; no auth material/browser storage leakage."
       ],
-      "cleanup": "Delete disposable Agents/Machine and verify provider pools/disks absent; retain platform before/after inventory."
+      "cleanup": "Delete disposable auth Agents, all per-agent Secrets/PVCs/PVs/provider disks; close consent/browser session; retain status booleans/UIDs only. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 2,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "tasks-cron",
-      "title": "Native durable tasks, cancellation and cron dispatch for every harness",
+      "id": "activity",
+      "title": "Dashboard activity",
       "mode": "agent",
       "steps": [
-        "For Claude Code, Codex and Hermes, submit a bounded deterministic task with an explicit receipt; hot-edit jobs and wait for mounted projection before capability admission.",
-        "Run one scheduled trigger per harness. Test foreground completion and an asynchronous shell; cancel one task and read task status again. For Codex exercise the native paste wrapper and supported receipt semantics."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "For Claude Code, Codex and Hermes record true native turns, idle, stopped, disconnected and stale observer states. Run foreground work, native asynchronous shell/background handoff, parallel child work and final completion.",
+        "Restart status sidecar and replace pod, replay stale epochs/sequences, inject observation outage. Observe active-to-idle lease expiry and recently-active timestamps during a long task. Expand/collapse each dashboard section and navigate rows."
       ],
       "expected": [
-        "Receipt identity/arming correct, duplicate dispatch does not repeat effects, capability freshness follows projection; cancel.applied is mutation-only, never stale in reads. No unsupported cancellation guarantee inferred from UI acknowledgment."
+        "Stopped not classified as working; background work counted through native inventory, stale evidence not proof of activity; no pinballing during live work; timestamps current. Coverage/unsupported pins explicitly visible. Counts, avatars, focus and collapsed content stay coherent."
       ],
-      "cleanup": "Remove cron schedules, tasks and owned background processes; prove no timer can fire later."
+      "cleanup": "Terminate owned background shells/children and verify quiescence before deleting fixtures; remove observer fault injection. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 3,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "codex-routes",
-      "title": "Codex direct OpenRouter/custom endpoint and auth recovery",
+      "id": "mobile",
+      "title": "Mobile readability",
       "mode": "agent",
       "steps": [
-        "Create disposable Codex agents for normal native auth, direct OpenRouter and a test-controlled custom inference endpoint. Verify configured provider/route/model and fresh capability evidence.",
-        "Use the controlled endpoint to return 401 while running and at boot, then recover credentials via native UI; separately return connection refusal and non-auth errors. Do not use production provider faults.",
-        "Run the checked-in OpenRouter qualification fixture and a bounded authorized live canary; retain documented limitations by model rather than generalizing tool/cancel support."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Use live embedded UI and a test Holocron deployment at 320,390,430,1024,1440px with populated cards, long requests/URLs and agent names. Check touch/keyboard navigation, section disclosures and row movement focus.",
+        "Expand request text and verify every character accessible without page overflow; confirm actions do not accidentally navigate Agent link. Repeat after rotation/reload/service-worker update."
       ],
       "expected": [
-        "401 becomes NeedsAuth and recovery changes the actual route credential; unreachable endpoints report a distinct actionable failure; non-auth failures do not falsely demand login; UI shows bounded evidence only."
+        "Single-column mobile layout, no horizontal document overflow or inaccessible truncated text, independently scrollable/expandable content, usable tap targets and focus recovery.",
+        "Phone emulation does not qualify physical iPhone Safari; record device coverage explicitly without claiming it."
       ],
-      "cleanup": "Stop fixtures and custom endpoint, delete agents and per-agent secrets; revoke disposable provider credentials through their owner."
+      "cleanup": "Close browser sessions, delete screenshots containing sensitive content; preserve sanitized screenshots by viewport. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 4,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "hermes-route",
-      "title": "Hermes provider selection and source/spend clarity",
+      "id": "machine-disk",
+      "title": "Disk allocation and usage",
       "mode": "agent",
       "steps": [
-        "Create a Hermes OpenRouter agent and a Hermes custom-route agent backed by a controlled endpoint. Verify native provider selection uses the actual installed Hermes key.",
-        "Perform one bounded task per route and inspect console source/usage panels with metadata present and deliberately unavailable."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "On CSI-backed Machine create Agent disk requests exceeding its boot disk but within provider quota, verify placement. Delete one Agent then create replacement with same request.",
+        "Read individual agent allocated/used/free disk metrics before/after writes and restart. Repeat capacity accounting on local-path/shared storage profile."
       ],
       "expected": [
-        "Native harness uses intended provider; route/source clear; unknown/incomplete spend is not zero or a Kyber dollar estimate; no key values in UI/evidence."
+        "External disks are not subtracted from Machine boot capacity; deletion releases logical reservation; Agent disk reporting remains accurate/fresh; local-path remains constrained by shared backing."
       ],
-      "cleanup": "Delete agents, stop endpoint; do not retain provider tokens."
+      "cleanup": "Delete fixtures and confirm claim/PV/provider disks absent; no machine boot disk resized. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 5,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "disk-expand",
+      "title": "Increase an agent\u2019s disk",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "On GKE CSI use disk-options/increase-disk on running and stopped fixture agents. Record claim/PV UIDs, filesystem capacity, sentinels and restart count; wait for actual mounted expansion.",
+        "Reject shrink and generic PATCH disk mutation. Test denied quota and unfulfilled-target retry with isolated fixtures. On local-path verify explicit unsupported/soft reservation semantics. AWS live acceptance is explicitly excluded for this run."
+      ],
+      "expected": [
+        "Same PVC/PV and files preserved, real filesystem grows before success, stopped helper unprivileged; no disk replacement/deletion. GCP CSI is the approved live expansion target; no AWS live claim."
+      ],
+      "cleanup": "Delete grown fixture disks and capacity helper pods; verify provider deletion. AWS/EKS live coverage is out of approved scope and must not be claimed as tested. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 6,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "resources",
+      "title": "Change agent CPU and memory",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "For each harness record PVC UIDs and sentinel hashes; use resource-options/set-resources for running and stopped agents. Increase/decrease CPU and memory; verify new pod requests/limits.",
+        "Test invalid quantities, capacity race, sidecar allowance, quota/LimitRange denial, unavailable Machine, MemoryExhausted recovery and NeedsAuth/DiskExhausted preservation."
+      ],
+      "expected": [
+        "Accepted resize restarts only as documented with same disk; stopped stays stopped; rejected edits leave intent/allocation unchanged; safety gates remain."
+      ],
+      "cleanup": "Restore disposable allocations or delete fixtures; verify quotas released. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 7,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "reasoning",
+      "title": "Reasoning effort",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "For Claude Code, Codex and Hermes obtain fresh current-pod native model evidence. In Runtime settings select an advertised effort and Default; record native applied configuration, same PVC, restart/no-op semantics.",
+        "Exercise pinned supported version, latest resolution (where supported), model change, invalid/empty/stale choices, replaced pod/Agent name, failed installation and custom route. Switch harness and verify old model/version/effort reset."
+      ],
+      "expected": [
+        "Only fresh bound native options permit overrides; launcher revalidates before boot, never silently clamps/drops. Default recovers even without metadata; user-owned configuration preserved; Hermes version comes from image."
+      ],
+      "cleanup": "Reset effort and remove only test Agents; no fleet defaults changed. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 8,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "templates",
+      "title": "New-agent GitHub templates",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Configure a disposable test source template and a different destination user/org with authorized GitHub App. Create agents from wizard and API; verify /config source preview, submitted source and actual generated contents/destination.",
+        "Exercise explicit API template override, default/fallback compatibility and invalid configured slug at chart/startup. Never create repos in an unrelated account."
+      ],
+      "expected": [
+        "Source follows identityRepo.defaultTemplate independently of defaultOwner; no personal user/org inferred as destination/source. Documented upstream fallback remains intentional."
+      ],
+      "cleanup": "Remove disposable repos only if explicitly owned/authorized; otherwise record cleanup owner and block closeout. Remove Agents/secrets; restore test config. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 9,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "restore-ui",
+      "title": "Migration notices",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "With disposable archive/import fixtures inspect queued, running, failed, completed, canceled and expired restore records, including an oversized cutover checklist. Verify normal General screen after completed migration."
+      ],
+      "expected": [
+        "Only queued/running/errors show actionable status; completed/canceled/expired and cutover text do not remain on screen. API import history and credential exclusions still work."
+      ],
+      "cleanup": "Delete fixture archives/agents and download links; verify archive hold released. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 10,
+      "plan_status": "approved (not executed)"
     },
     {
       "id": "usage",
-      "title": "Durable observed usage across Claude, Codex and Hermes",
+      "title": "Usage reporting",
       "mode": "agent",
       "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
         "With PostgreSQL enabled, run one bounded inference per harness with known request identity. Inspect authorized /api/v1/usage/events and /aggregates plus Observed usage UI. Compare to finalized native records, not legacy cumulative context totals.",
         "Replay an ACK-lost reporter batch; restart reporter/control plane, rotate/truncate source, change configured route and reuse a deleted Agent name. Add corrected late evidence while paging a frozen snapshot.",
         "Test restricted exact-Agent usage scope, filter consistency across pages, retention/coverage gaps and unavailable database. Observe dashboard/context panels independently of historical billed usage."
@@ -331,52 +479,51 @@
       "expected": [
         "No duplicate billing of rollout totals, stable pagination and corrections, no cross-UID/route attribution, explicit gaps/unavailable status. No LiteLLM pricing path or dollar estimates restored; rates/evidence limits documented."
       ],
-      "cleanup": "Delete owned Agents and fixtures; retain only sanitized counts/cursors and scope decisions, no prompts/raw records."
+      "cleanup": "Delete owned Agents and fixtures; retain only sanitized counts/cursors and scope decisions, no prompts/raw records. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 11,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "resources",
-      "title": "Safe CPU/memory resizing and lifecycle intent",
+      "id": "tasks-cron",
+      "title": "Scheduled jobs and tasks",
       "mode": "agent",
       "steps": [
-        "For each harness record PVC UIDs and sentinel hashes; use resource-options/set-resources for running and stopped agents. Increase/decrease CPU and memory; verify new pod requests/limits.",
-        "Test invalid quantities, capacity race, sidecar allowance, quota/LimitRange denial, unavailable Machine, MemoryExhausted recovery and NeedsAuth/DiskExhausted preservation."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "For Claude Code, Codex and Hermes, submit a bounded deterministic task with an explicit receipt; hot-edit jobs and wait for mounted projection before capability admission.",
+        "Run one scheduled trigger per harness. Test foreground completion and an asynchronous shell; cancel one task and read task status again. For Codex exercise the native paste wrapper and supported receipt semantics."
       ],
       "expected": [
-        "Accepted resize restarts only as documented with same disk; stopped stays stopped; rejected edits leave intent/allocation unchanged; safety gates remain."
+        "Receipt identity/arming correct, duplicate dispatch does not repeat effects, capability freshness follows projection; cancel.applied is mutation-only, never stale in reads. No unsupported cancellation guarantee inferred from UI acknowledgment."
       ],
-      "cleanup": "Restore disposable allocations or delete fixtures; verify quotas released."
+      "cleanup": "Remove cron schedules, tasks and owned background processes; prove no timer can fire later. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 12,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "disk-expand",
-      "title": "CSI in-place disk growth and unsupported local-path",
+      "id": "lifecycle",
+      "title": "Machine recovery",
       "mode": "agent",
       "steps": [
-        "On GKE CSI use disk-options/increase-disk on running and stopped fixture agents. Record claim/PV UIDs, filesystem capacity, sentinels and restart count; wait for actual mounted expansion.",
-        "Reject shrink and generic PATCH disk mutation. Test denied quota and unfulfilled-target retry with isolated fixtures. On local-path verify explicit unsupported/soft reservation semantics. Qualify EBS separately before claiming EKS live support."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "On a disposable owned Machine and network PVC, create an agent per harness with a sentinel file. Stop/start the Machine; exercise replacement of its agent node through supported provider controls.",
+        "Observe WaitingForMachine, scheduler demand when required, replacement Ready node, and recovery onto the same network PVCs. Check restart counts do not increase for intentional convergence. Exercise stop/start/no-op restart independently."
       ],
       "expected": [
-        "Same PVC/PV and files preserved, real filesystem grows before success, stopped helper unprivileged; no disk replacement/deletion. EKS fixture tests are not live EKS qualification."
+        "Agents recover rather than remaining Failed or wedged; same PVC data survives; no production/platform pool mutated. Local-path does not falsely promise node-loss recovery."
       ],
-      "cleanup": "Delete grown fixture disks and capacity helper pods; verify provider deletion. EKS unavailable is blocked, never silently passed."
-    },
-    {
-      "id": "machine-disk",
-      "title": "External PVCs do not consume Machine boot-disk budget; Agent usage retained",
-      "mode": "agent",
-      "steps": [
-        "On CSI-backed Machine create Agent disk requests exceeding its boot disk but within provider quota, verify placement. Delete one Agent then create replacement with same request.",
-        "Read individual agent allocated/used/free disk metrics before/after writes and restart. Repeat capacity accounting on local-path/shared storage profile."
-      ],
-      "expected": [
-        "External disks are not subtracted from Machine boot capacity; deletion releases logical reservation; Agent disk reporting remains accurate/fresh; local-path remains constrained by shared backing."
-      ],
-      "cleanup": "Delete fixtures and confirm claim/PV/provider disks absent; no machine boot disk resized."
+      "cleanup": "Delete disposable Agents/Machine and verify provider pools/disks absent; retain platform before/after inventory. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 13,
+      "plan_status": "approved (not executed)"
     },
     {
       "id": "access",
-      "title": "Exact scopes, terminal isolation, sensitive reads and CSRF",
+      "title": "Restricted access",
       "mode": "agent",
       "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
         "Use disposable admin and named integration credentials with disjoint exact Agent/Machine grants. Exercise empty scopes, agents:exec vs machines:exec, secret list/read/write separately, logs vs transcripts, usage and unclassified routes.",
         "Verify denial precedes backend lookup; check no-store, browser same-origin mutation checks and key inventory clearing on denied refresh. Open terminal/log/task streams and signed archive download, then revoke/change grants and observe bounded recheck.",
         "Verify /operator-credentials/current identity, generation strings and responding Pod UID; duplicate key selection and ambiguous browser sessions follow documented behavior."
@@ -384,153 +531,152 @@
       "expected": [
         "403 and exact resource isolation on all aliases; lifecycle never grants exec; no sensitive data after revocation; download links do not outlive authority; administrator-only controls stay gated."
       ],
-      "cleanup": "Close streams, revoke only disposable keys, remove fixtures; never rotate installation/operator production credentials."
+      "cleanup": "Close streams, revoke only disposable keys, remove fixtures; never rotate installation/operator production credentials. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 14,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "credential-adoption",
+      "title": "Manage API keys",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Use a dedicated disposable Helm installation with PostgreSQL and multiple replicas. Install the CI-published main-channel OCI chart 1.8.0-106-g3ace6ff and record its digest, publisher credential-release-image assertion and exact candidate image. This existing main-channel artifact supports pre-release acceptance without creating a semver tag. Verify upgrade alone leaves configuration authoritative and source snapshots/replica acceptance pinned.",
+        "Use Settings \u2192 Manage existing keys in Kyber with test-only keys. Confirm stable identities, actual accepted duplicate selection, no material disclosure and retained browser-session deadlines. Verify explicit confirmation performs authority transfer.",
+        "Fault-inject worker termination, lost admission/response, pending/replacement Job, changed source and DB outage only in disposable installation. Use original operation lookup and supported Continue setup; GET/pending polling must never replay/fence.",
+        "After selection replace control plane, remove only a test authority marker under isolated fault testing, and verify fail closed rather than configuration fallback. Exercise compatible upgrade guard and recovery readiness; never age-expire a reservation.",
+        "Through Settings, create a named restricted key, change its grants, rotate and revoke it. Verify old/new access and last non-expiring administrator protection; test credentials only."
+      ],
+      "expected": [
+        "Complete worker protocol only when chart/image support it; unknown effects remain pending, missing termination evidence blocks retry, durable seal and outbox retained. Configuration keys cease granting after explicit handoff. If the official main-channel chart/image assertion is absent or mismatched, report blocked; do not fabricate a publisher annotation or bypass preflight."
+      ],
+      "cleanup": "Destroy dedicated adoption installation and all owned Jobs/Secrets/DB volumes; no shared-dev credential adoption or rollback marker deletion. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 15,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "credential-management",
+      "title": "Interrupted key changes",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "On the adopted disposable installation prepare/create a named integration key, save once in memory, edit grants, rotate that key, revoke it; verify original key invalidation and last non-expiring admin protection.",
+        "Lose one response and use original operation lookup, inspect pending inventory and explicit reconciliation only after known stopped writer. Test stale If-Match and connection changes in forms; dry-run upgrade logs must omit credentials.",
+        "Inspect maintenance details, Check recovery, Resolve recovery and audit/outbox delivery with acknowledgement failure. Test an unsupported/blocked upgrade; do not remove maintenance Secrets manually.",
+        "Also interrupt explicit setup: use original-operation lookup and supported recovery in the real UI; uncertain outcomes stay pending, never blanket success or automatic retry."
+      ],
+      "expected": [
+        "One-time material never cached/logged, no automatic mutation retry, stale writes rejected, late CAS fenced only by explicit authorized recovery; pending never falsely success/failure; journal delivery precedes pruning."
+      ],
+      "cleanup": "Revoke disposable named keys and tear down isolated installation; retain only sanitized operation IDs/outcomes. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 16,
+      "plan_status": "approved (not executed)"
     },
     {
       "id": "audit",
-      "title": "Durable admission, history, coverage and failure behavior",
+      "title": "Security history",
       "mode": "agent",
       "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
         "On isolated installation exercise one allowed/denied terminal, secret, lifecycle, resource and archive operation, including failed lookup. Compare decision, intent, completion and per-key observed-use panels.",
         "Interrupt test database before sensitive admission; verify 503 and no backend effect while authentication/version remain available. Restore DB; simulate completion ACK loss and retention/queue overflow with deterministic tests."
       ],
       "expected": [
         "Admission durable before effect; unknown completion remains unknown without automatic mutation replay; history omits secrets, bodies, raw paths and IPs; usage partial coverage never reads as false zero."
       ],
-      "cleanup": "Restore DB/fault injection, close streams and remove test records through disposable installation teardown."
+      "cleanup": "Restore DB/fault injection, close streams and remove test records through disposable installation teardown. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 17,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "credential-adoption",
-      "title": "Explicit key authority adoption and interrupted setup",
+      "id": "codex-routes",
+      "title": "Codex provider connections",
       "mode": "agent",
       "steps": [
-        "Use a dedicated disposable Helm installation with PostgreSQL and multiple replicas. Install the CI-published main-channel OCI chart 1.8.0-106-g3ace6ff and record its digest, publisher credential-release-image assertion and exact candidate image. This existing main-channel artifact supports pre-release acceptance without creating a semver tag. Verify upgrade alone leaves configuration authoritative and source snapshots/replica acceptance pinned.",
-        "Use Settings \u2192 Manage existing keys in Kyber with test-only keys. Confirm stable identities, actual accepted duplicate selection, no material disclosure and retained browser-session deadlines. Verify explicit confirmation performs authority transfer.",
-        "Fault-inject worker termination, lost admission/response, pending/replacement Job, changed source and DB outage only in disposable installation. Use original operation lookup and supported Continue setup; GET/pending polling must never replay/fence.",
-        "After selection replace control plane, remove only a test authority marker under isolated fault testing, and verify fail closed rather than configuration fallback. Exercise compatible upgrade guard and recovery readiness; never age-expire a reservation."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Create disposable Codex agents for normal native auth, direct OpenRouter and a test-controlled custom inference endpoint. Verify configured provider/route/model and fresh capability evidence.",
+        "Use the controlled endpoint to return 401 while running and at boot, then recover credentials via native UI; separately return connection refusal and non-auth errors. Do not use production provider faults.",
+        "Run the checked-in OpenRouter qualification fixture and a bounded authorized live canary; retain documented limitations by model rather than generalizing tool/cancel support."
       ],
       "expected": [
-        "Complete worker protocol only when chart/image support it; unknown effects remain pending, missing termination evidence blocks retry, durable seal and outbox retained. Configuration keys cease granting after explicit handoff. If the official main-channel chart/image assertion is absent or mismatched, report blocked; do not fabricate a publisher annotation or bypass preflight."
+        "401 becomes NeedsAuth and recovery changes the actual route credential; unreachable endpoints report a distinct actionable failure; non-auth failures do not falsely demand login; UI shows bounded evidence only."
       ],
-      "cleanup": "Destroy dedicated adoption installation and all owned Jobs/Secrets/DB volumes; no shared-dev credential adoption or rollback marker deletion."
+      "cleanup": "Stop fixtures and custom endpoint, delete agents and per-agent secrets; revoke disposable provider credentials through their owner. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 18,
+      "plan_status": "approved (not executed)"
     },
     {
-      "id": "credential-management",
-      "title": "Named managed keys, recovery and credential maintenance UX",
+      "id": "hermes-route",
+      "title": "Hermes provider selection",
       "mode": "agent",
       "steps": [
-        "On the adopted disposable installation prepare/create a named integration key, save once in memory, edit grants, rotate that key, revoke it; verify original key invalidation and last non-expiring admin protection.",
-        "Lose one response and use original operation lookup, inspect pending inventory and explicit reconciliation only after known stopped writer. Test stale If-Match and connection changes in forms; dry-run upgrade logs must omit credentials.",
-        "Inspect maintenance details, Check recovery, Resolve recovery and audit/outbox delivery with acknowledgement failure. Test an unsupported/blocked upgrade; do not remove maintenance Secrets manually."
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Create a Hermes OpenRouter agent and a Hermes custom-route agent backed by a controlled endpoint. Verify native provider selection uses the actual installed Hermes key.",
+        "Perform one bounded task per route and inspect console source/usage panels with metadata present and deliberately unavailable."
       ],
       "expected": [
-        "One-time material never cached/logged, no automatic mutation retry, stale writes rejected, late CAS fenced only by explicit authorized recovery; pending never falsely success/failure; journal delivery precedes pruning."
+        "Native harness uses intended provider; route/source clear; unknown/incomplete spend is not zero or a Kyber dollar estimate; no key values in UI/evidence."
       ],
-      "cleanup": "Revoke disposable named keys and tear down isolated installation; retain only sanitized operation IDs/outcomes."
-    },
-    {
-      "id": "reasoning",
-      "title": "Native reasoning effort for all harnesses and version/model changes",
-      "mode": "agent",
-      "steps": [
-        "For Claude Code, Codex and Hermes obtain fresh current-pod native model evidence. In Runtime settings select an advertised effort and Default; record native applied configuration, same PVC, restart/no-op semantics.",
-        "Exercise pinned supported version, latest resolution (where supported), model change, invalid/empty/stale choices, replaced pod/Agent name, failed installation and custom route. Switch harness and verify old model/version/effort reset."
-      ],
-      "expected": [
-        "Only fresh bound native options permit overrides; launcher revalidates before boot, never silently clamps/drops. Default recovers even without metadata; user-owned configuration preserved; Hermes version comes from image."
-      ],
-      "cleanup": "Reset effort and remove only test Agents; no fleet defaults changed."
-    },
-    {
-      "id": "templates",
-      "title": "Identity template source independent of GitHub owner",
-      "mode": "agent",
-      "steps": [
-        "Configure a disposable test source template and a different destination user/org with authorized GitHub App. Create agents from wizard and API; verify /config source preview, submitted source and actual generated contents/destination.",
-        "Exercise explicit API template override, default/fallback compatibility and invalid configured slug at chart/startup. Never create repos in an unrelated account."
-      ],
-      "expected": [
-        "Source follows identityRepo.defaultTemplate independently of defaultOwner; no personal user/org inferred as destination/source. Documented upstream fallback remains intentional."
-      ],
-      "cleanup": "Remove disposable repos only if explicitly owned/authorized; otherwise record cleanup owner and block closeout. Remove Agents/secrets; restore test config."
-    },
-    {
-      "id": "restore-ui",
-      "title": "Migration notices only when actionable",
-      "mode": "agent",
-      "steps": [
-        "With disposable archive/import fixtures inspect queued, running, failed, completed, canceled and expired restore records, including an oversized cutover checklist. Verify normal General screen after completed migration."
-      ],
-      "expected": [
-        "Only queued/running/errors show actionable status; completed/canceled/expired and cutover text do not remain on screen. API import history and credential exclusions still work."
-      ],
-      "cleanup": "Delete fixture archives/agents and download links; verify archive hold released."
-    },
-    {
-      "id": "activity",
-      "title": "Trusted native work and collapsible dashboard sections for all runtimes",
-      "mode": "agent",
-      "steps": [
-        "For Claude Code, Codex and Hermes record true native turns, idle, stopped, disconnected and stale observer states. Run foreground work, native asynchronous shell/background handoff, parallel child work and final completion.",
-        "Restart status sidecar and replace pod, replay stale epochs/sequences, inject observation outage. Observe active-to-idle lease expiry and recently-active timestamps during a long task. Expand/collapse each dashboard section and navigate rows."
-      ],
-      "expected": [
-        "Stopped not classified as working; background work counted through native inventory, stale evidence not proof of activity; no pinballing during live work; timestamps current. Coverage/unsupported pins explicitly visible. Counts, avatars, focus and collapsed content stay coherent."
-      ],
-      "cleanup": "Terminate owned background shells/children and verify quiescence before deleting fixtures; remove observer fault injection."
-    },
-    {
-      "id": "mobile",
-      "title": "Readable responsive dashboard and native sign-in UI",
-      "mode": "agent",
-      "steps": [
-        "Use live embedded UI and a test Holocron deployment at 320,390,430,1024,1440px with populated cards, long requests/URLs and agent names. Check touch/keyboard navigation, section disclosures and row movement focus.",
-        "Expand request text and verify every character accessible without page overflow; confirm actions do not accidentally navigate Agent link. Repeat after rotation/reload/service-worker update."
-      ],
-      "expected": [
-        "Single-column mobile layout, no horizontal document overflow or inaccessible truncated text, independently scrollable/expandable content, usable tap targets and focus recovery."
-      ],
-      "cleanup": "Close browser sessions, delete screenshots containing sensitive content; preserve sanitized screenshots by viewport."
-    },
-    {
-      "id": "signin",
-      "title": "Native authentication recovery without Shell across harnesses",
-      "mode": "agent",
-      "steps": [
-        "Claude: reproduce Running with real Not logged in \u00b7 run /login, including legacy missing seed marker. Use header Sign in, interruption confirmation, actual provider HTTPS link, native code form, manual paste and clipboard-denied path on phone; invalid/expired code and Start again. Human consent is required; no shell and no code in evidence.",
-        "Verify real authorization HTTP 204, replacement pod Running, native auth status loggedIn and CLI prompt gone. Restart again; new browser grant wins once, same login ID preserves subsequent native refresh rotations.",
-        "Codex: device-auth and API-key recovery; Hermes: OpenRouter API-key recovery. Verify custom routes excluded, late clipboard/connection/mode changes cannot reuse stale PKCE/code, and later NeedsAuth starts a fresh attempt."
-      ],
-      "expected": [
-        "Smooth native flow; actual authentication recovers, not just card dismissal. Remote Claude still needs provider code return. All three harnesses retain supported flows and matching images; no auth material/browser storage leakage."
-      ],
-      "cleanup": "Delete disposable auth Agents, all per-agent Secrets/PVCs/PVs/provider disks; close consent/browser session; retain status booleans/UIDs only."
+      "cleanup": "Delete agents, stop endpoint; do not retain provider tokens. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 19,
+      "plan_status": "approved (not executed)"
     },
     {
       "id": "delivery",
-      "title": "Embedded and independently hosted Holocron package boundary",
+      "title": "Holocron and embedded UI",
       "mode": "agent",
       "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
         "Verify @matty-v/kyber-pwa-views 0.85.0 publication and actual built package version. Prepare/review Holocron dependency+lock update and deploy only its authorized test target.",
         "Against the pinned test cluster verify all changed shared screens in both embedded and hosted clients, desktop and mobile: sign-in, activity, usage, credentials, sizing, effort, templates, migration notices. Exercise navigation/session isolation across cluster changes."
       ],
       "expected": [
         "Both hosts use intended package and behave consistently; refreshing embedded cluster never counts as hosted deployment. Missing test-host access is blocked, never delivered."
       ],
-      "cleanup": "Remove test host previews/sessions through supported workflow; production remains unchanged."
+      "cleanup": "Remove test host previews/sessions through supported workflow; production remains unchanged. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 20,
+      "plan_status": "approved (not executed)"
     },
     {
       "id": "dependency-runtime",
-      "title": "Runtime/network build upgrades and tunnel connectivity",
+      "title": "Access after upgrade",
       "mode": "agent",
       "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
         "Inspect candidate builds/scans for Go/Kubernetes/uv, jose, OpenTelemetry, browser tooling and patched matchers. On test installation verify API startup, telemetry without credential contents, and routing through candidate cloudflared 2026.10.3.",
         "Verify service worker offline/cache update and major navigation paths with the candidate compiled assets. Compare release image architecture inventory; no stale mutable latest evidence."
       ],
       "expected": [
         "No known patched dependency reintroduced; tunnel reaches healthy candidate and TLS works; PWA assets/update route correctly. Exact candidate CI/scans retained."
       ],
-      "cleanup": "Remove isolated tunnel/preview and test cache sessions; do not rotate shared tunnel credentials."
+      "cleanup": "Remove isolated tunnel/preview and test cache sessions; do not rotate shared tunnel credentials. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 21,
+      "plan_status": "approved (not executed)"
+    },
+    {
+      "id": "cleanup",
+      "title": "Final cleanup",
+      "mode": "agent",
+      "steps": [
+        "Use the real deployed test UI in a browser, with live data/Agents. API/native/provider checks corroborate visible behavior; mocked screens or API-only evidence cannot satisfy operator acceptance. For non-UI faults, initiate only on run-owned test resources and verify the operator-visible outcome.",
+        "Inventory run-owned Agents, Machines, pods, Jobs, PVC/PVs, archives, GitHub template repos, GCP disks/pools, test credentials and isolated DBs before testing.",
+        "After all tests remove owned resources via normal controllers, verify underlying provider deletion and background work stopped; retain evidence and failure/recovery notes. Audit git worktrees, clean/pushed branches and task disk usage."
+      ],
+      "expected": [
+        "Zero orphaned run-owned resources; unresolved cleanup blocks approval. Canonical checkout and small sanitized evidence only. Test credentials revoked by their owner; authorized shared tooling untouched."
+      ],
+      "cleanup": "This is the cleanup gate itself; list any retained active resource and explicit owner/expiry. Record actual cleanup, including underlying provider resources where applicable; UI disappearance alone is insufficient.",
+      "classification": "operator",
+      "operator_number": 22,
+      "plan_status": "approved (not executed)"
     },
     {
       "id": "eval-docs",
@@ -543,20 +689,8 @@
       "expected": [
         "No unintended model calls, model changes, credential copy or production PVC access. Documentation-only spikes are labeled investigation; opt-in job remains isolated with explicit cost boundaries."
       ],
-      "cleanup": "Destroy external fixture workspace; retain aggregate-only evidence. Do not start paid sweep as part of default smoke."
-    },
-    {
-      "id": "cleanup",
-      "title": "Release-test resource and evidence closeout",
-      "mode": "agent",
-      "steps": [
-        "Inventory run-owned Agents, Machines, pods, Jobs, PVC/PVs, archives, GitHub template repos, GCP disks/pools, test credentials and isolated DBs before testing.",
-        "After all tests remove owned resources via normal controllers, verify underlying provider deletion and background work stopped; retain evidence and failure/recovery notes. Audit git worktrees, clean/pushed branches and task disk usage."
-      ],
-      "expected": [
-        "Zero orphaned run-owned resources; unresolved cleanup blocks approval. Canonical checkout and small sanitized evidence only. Test credentials revoked by their owner; authorized shared tooling untouched."
-      ],
-      "cleanup": "This is the cleanup gate itself; list any retained active resource and explicit owner/expiry."
+      "cleanup": "Destroy external fixture workspace; retain aggregate-only evidence. Do not start paid sweep as part of default smoke.",
+      "classification": "non_operator_review"
     }
   ],
   "changes": [
@@ -1852,5 +1986,14 @@
         "upgrade"
       ]
     }
-  ]
+  ],
+  "operator_review": {
+    "approved_at": "2026-12-03T23:36:06Z",
+    "approved_by": "Matt Voget",
+    "evidence": "Telegram one-at-a-time review, culminating in message 1803 approval callback",
+    "operator_tests": 22,
+    "aws_live_acceptance": "excluded by operator (message 1774)",
+    "execution_authorized_at": "2026-12-03T23:36:58Z",
+    "release_approval": "pending"
+  }
 }

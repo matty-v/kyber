@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,9 @@ def load_manifest():
         require(case['steps'] and case['expected'] and case['cleanup'], 'invalid smoke state')
         if case['mode'] == 'source':
             require(case['commands'] and all(isinstance(c, list) and c for c in case['commands']), 'invalid smoke state')
+    if 'operator_review' in m:
+        numbers = sorted(c['operator_number'] for c in m['cases'] if c.get('classification') == 'operator')
+        require(numbers == list(range(1, 23)), 'approved operator inventory must contain exactly tests 1-22')
     return m
 
 
@@ -111,9 +115,33 @@ def record(directory, context, case_id, status, summary, **extra):
           candidate=context['candidate'], run_id=context['run_id'], time=now(), summary=summary, **extra))
 
 
+def go_coverage(output, case):
+    """Require actual execution, rather than a green suite with missing coverage."""
+    passed, skipped, completed = set(), set(), set()
+    for line in output:
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        package, test = event.get('Package'), event.get('Test')
+        if event.get('Action') == 'pass':
+            (passed if test else completed).add(package)
+        if event.get('Action') == 'skip':
+            skipped.add(package)
+    for package in case.get('required_go_packages', []):
+        require(package in passed and package in completed, 'required Go package did not execute tests')
+    require(not skipped.intersection(case.get('no_skip_go_packages', [])), 'required tests skipped')
+    return {'passed_packages': len(completed), 'packages_with_skips': sorted(skipped)}
+
+
 def source(case):
+    for tool in case.get('requires_tools', []):
+        require(shutil.which(tool), 'required source tool unavailable')
     for name in case.get('requires_env', []):
         require(os.environ.get(name), f'{name} is required; do not count skipped infrastructure tests')
+    if 'KUBEBUILDER_ASSETS' in case.get('requires_env', []):
+        for binary in ('etcd', 'kube-apiserver'):
+            require(os.access(Path(os.environ['KUBEBUILDER_ASSETS']) / binary, os.X_OK), 'envtest assets missing')
     # Source suites do not need injected operator credentials or pod identity.
     env = {k: v for k, v in os.environ.items() if not k.startswith('USER_') and k not in
            ('GH_TOKEN', 'GITHUB_TOKEN', 'KUBECONFIG', 'KYBER_POD_TOKEN', 'KYBER_API_KEY', 'KYBER_SMOKE_API_KEY')}
@@ -135,9 +163,13 @@ def source(case):
                 raise RuntimeError('source suite interrupted or timed out') from None
             output.seek(0)
             fingerprint = hashlib.file_digest(output, 'sha256').hexdigest()
+            coverage = {}
+            if argv[:2] == ['go', 'test'] and '-json' in argv:
+                output.seek(0)
+                coverage = go_coverage(output, case)
         # Deliberately do not persist raw test output (fixtures may contain secrets).
         require(code == 0, f'source command exited {code}; rerun locally for diagnostics')
-        fingerprints.append({'argv': argv, 'output_sha256': fingerprint})
+        fingerprints.append({'argv': argv, 'output_sha256': fingerprint, **coverage})
     return 'All source commands exited zero; this is not live capability evidence.', fingerprints
 
 
