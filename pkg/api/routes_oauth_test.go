@@ -60,7 +60,7 @@ func testReauthorizeExchange(t *testing.T, route string, missing bool) {
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "needy-oauth", Namespace: "kyber-system"},
-		Data:       map[string][]byte{"refresh_token": []byte("old-token")},
+		Data:       map[string][]byte{"refresh_token": []byte("old-token"), "kyber_login_id": []byte("previous-login")},
 	}
 
 	scheme := mustNewScheme(t)
@@ -106,6 +106,9 @@ func testReauthorizeExchange(t *testing.T, route string, missing bool) {
 	if len(updatedSecret.Data["access_token"]) == 0 {
 		t.Error("access_token is empty after reauthorize")
 	}
+	if loginID := string(updatedSecret.Data["kyber_login_id"]); loginID == "" || loginID == "previous-login" {
+		t.Error("reauthorization did not store a fresh explicit-login identifier")
+	}
 	if missing && updatedSecret.Labels["kyber.io/agent"] != agent.Name {
 		t.Errorf("first-switch credential lacks cleanup label: %v", updatedSecret.Labels)
 	}
@@ -119,6 +122,22 @@ func testReauthorizeExchange(t *testing.T, route string, missing bool) {
 	if updatedAgent.Status.RecoveryInput != "" {
 		t.Errorf("recoveryInput=%q, want cleared", updatedAgent.Status.RecoveryInput)
 	}
+	previousLoginID := string(updatedSecret.Data["kyber_login_id"])
+	next := authedRequest(t, http.MethodPost, "/api/v1/agents/needy/"+route, map[string]string{
+		"oauthCode": mock.IssueCode(pkceChallenge(verifier)), "pkceVerifier": verifier, "state": "some-state",
+	})
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, next)
+	if second.Code != http.StatusNoContent {
+		t.Fatalf("second sign-in status = %d", second.Code)
+	}
+	if err := fakeClient.Get(t.Context(), types.NamespacedName{Name: "needy-oauth", Namespace: "kyber-system"}, updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	if string(updatedSecret.Data["kyber_login_id"]) == previousLoginID {
+		t.Error("a new browser sign-in reused the previous login identifier")
+	}
+
 }
 
 func TestReauthorize_AgentNotFound(t *testing.T) {

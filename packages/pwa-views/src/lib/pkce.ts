@@ -14,6 +14,10 @@ export async function generatePkcePair(): Promise<{ verifier: string; challenge:
   const bytes = new Uint8Array(32)
   crypto.getRandomValues(bytes)
   const verifier = base64url(bytes)
+  return { verifier, challenge: await pkceChallenge(verifier) }
+}
+
+export async function pkceChallenge(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
-  return { verifier, challenge: base64url(digest) }
+  return base64url(digest)
 }

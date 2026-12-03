@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/uuid"
+
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
 	"github.com/matty-v/kyber/pkg/oauth"
 	"github.com/matty-v/kyber/pkg/runtimes"
@@ -23,7 +25,7 @@ func (*runtime) Descriptor() runtimes.Descriptor {
 		// sessions/ holds each running process's peer-messaging registration
 		// and its .key: per-process runtime state, meaningless (and not ours
 		// to share) on another agent.
-		LoginFiles:         []string{".claude/.credentials.json", ".claude/sessions/"},
+		LoginFiles:         []string{".claude/.credentials.json", ".claude/.kyber-login-id", ".claude/sessions/"},
 		TranscriptExchange: `select((.isSidechain // false) | not) | select(.type == "user" or .type == "assistant") | {role: .type, timestamp: (.timestamp // ""), content: (.message.content as $c | if ($c | type) == "string" then $c elif ($c | type) == "array" then ([$c[] | select(.type == "text") | .text] | join("\n")) else "" end)}`,
 	}
 }
@@ -42,7 +44,15 @@ func (authentication) Prepare(ctx context.Context, mode kyberv1.AgentAuthType, i
 		if err != nil {
 			return nil, fmt.Errorf("oauth exchange: %w", err)
 		}
-		return []runtimes.Credential{{Suffix: "oauth", Data: map[string][]byte{"access_token": []byte(tok.AccessToken), "refresh_token": []byte(tok.RefreshToken), "expires_at": []byte(strconv.FormatInt(time.Now().UnixMilli()+int64(tok.ExpiresIn)*1000, 10))}}}, nil
+		return []runtimes.Credential{{
+			Suffix: "oauth",
+			Data: map[string][]byte{
+				"kyber_login_id": []byte(uuid.NewUUID()),
+				"access_token":   []byte(tok.AccessToken),
+				"refresh_token":  []byte(tok.RefreshToken),
+				"expires_at":     []byte(strconv.FormatInt(time.Now().UnixMilli()+int64(tok.ExpiresIn)*1000, 10)),
+			},
+		}}, nil
 	case kyberv1.AgentAuthTypeAPIKey:
 		if in["anthropicApiKey"] == "" {
 			return nil, nil

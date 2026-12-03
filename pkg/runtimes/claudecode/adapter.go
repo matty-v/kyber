@@ -254,6 +254,15 @@ func (a *ClaudeCodeAdapter) EnvVars(agent *kyberv1.Agent) []corev1.EnvVar {
 				},
 			},
 		})
+		// A new browser authorization must supersede an untracked legacy local
+		// credential once; native refreshes keep the same non-secret login ID.
+		vars = append(vars, corev1.EnvVar{
+			Name: "KYBER_CLAUDE_LOGIN_ID",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: agent.Name + "-oauth"},
+				Key:                  "kyber_login_id", Optional: &optional,
+			}},
+		})
 	case kyberv1.AgentAuthTypeAPIKey:
 		vars = append(vars, corev1.EnvVar{
 			Name: "ANTHROPIC_API_KEY",

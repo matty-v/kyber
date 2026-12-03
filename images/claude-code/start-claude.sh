@@ -471,6 +471,34 @@ if [ -r "$CLAUDE_SEED_MARKER" ]; then
     [[ "$seeded_hash" =~ ^[0-9a-f]{64}$ ]] || seeded_hash=""
 fi
 
+# Browser authorization carries a fresh, non-secret login ID. It is distinct
+# from ordinary token refresh, whose newer local credential must keep winning.
+# Commit the unspent credential and both markers BEFORE any provider refresh.
+# A crash before that commit can safely repeat this seed; after the commit,
+# reboot recovery must preserve a locally rotated single-use refresh token.
+login_id="${KYBER_CLAUDE_LOGIN_ID:-}"
+login_marker="$HOME/.claude/.kyber-login-id"
+applied_login_id=""
+if [ -r "$login_marker" ]; then
+    applied_login_id=$(head -c 129 "$login_marker" 2>/dev/null || true)
+fi
+if [ -n "$login_id" ] && [ "$login_id" != "$applied_login_id" ]; then
+    if ! [[ "$login_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+        kyber_credential_sync_failure "the browser login identifier is invalid"
+    fi
+    if [ -z "$secret_access" ] || [ -z "$secret_refresh" ] || [ "$secret_expires" -le 0 ]; then
+        kyber_auth_failure "the newly supplied browser login credential is incomplete"
+    fi
+    kyber_write_claude_credentials "$secret_access" "$secret_refresh" "$secret_expires"
+    kyber_write_claude_seed_marker "$CLAUDE_SEED_MARKER" "$secret_hash"
+    kyber_write_claude_seed_marker "$login_marker" "$login_id"
+    if ! sync -f "$CLAUDE_SEED_MARKER" || ! sync -f "$login_marker" || ! sync -f "$HOME/.claude"; then
+        kyber_credential_sync_failure "could not flush the browser login markers to persistent storage"
+    fi
+    seeded_hash="$secret_hash"
+    echo "[kyber] applied newly authorized Claude Code login"
+fi
+
 local_access=""
 local_refresh=""
 local_expires="0"
@@ -650,6 +678,7 @@ fi
 
 unset secret_access secret_refresh secret_expires secret_hash seeded_hash
 unset local_access local_refresh local_expires local_hash expected_hash resolved_hash
+unset login_id login_marker applied_login_id KYBER_CLAUDE_LOGIN_ID
 
 fi # end of OAuth/api-key guard
 

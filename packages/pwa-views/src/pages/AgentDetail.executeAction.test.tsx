@@ -3,9 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // Effort behavior is tested in ReasoningEffort.test.tsx; page tests keep their
 // existing isolated hooks and do not establish an authenticated cluster.
 vi.mock('../components/ReasoningEffort', () => ({ AgentEffortSettings: () => null, CreateEffortSelect: () => null }))
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { Agent } from '../lib/types'
 
 // kyber#26, second review round. The kind→endpoint mapping lives in a tested
@@ -20,7 +20,9 @@ import type { Agent } from '../lib/types'
 
 // vi.hoisted: vi.mock's factory is lifted above the imports, so anything it
 // closes over has to be hoisted with it.
-const { startAgent, restartAgent, switchAgentRuntime, reauthorizeAPIKey, idleMutation, effectiveModelList, agentModels } = vi.hoisted(() => ({
+const { reauthorizeOAuth, forceAuth, startAgent, restartAgent, switchAgentRuntime, reauthorizeAPIKey, idleMutation, effectiveModelList, agentModels } = vi.hoisted(() => ({
+  reauthorizeOAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
+  forceAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   startAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   restartAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   switchAgentRuntime: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
@@ -40,7 +42,7 @@ vi.mock('../hooks/useAPI', () => ({
   useStopAgent: idleMutation,
   useRestartAgentSession: idleMutation,
   useCompactAgentSession: idleMutation,
-  useForceNeedsAuthAgent: idleMutation,
+  useForceNeedsAuthAgent: () => forceAuth,
   useRepairAgentRuntime: idleMutation,
   useSwitchAgentRuntime: () => switchAgentRuntime,
   useAgentExports: () => ({ data: [], isLoading: false }),
@@ -71,7 +73,7 @@ vi.mock('../hooks/useAPI', () => ({
   useSetPublicCapabilities: idleMutation,
   useAgentSkills: () => ({ data: null, isLoading: false, isError: false }),
   useDeleteAgent: idleMutation,
-  useReauthorizeAgent: idleMutation,
+  useReauthorizeAgent: () => reauthorizeOAuth,
   useReauthorizeAPIKey: () => reauthorizeAPIKey,
   useStartCodexDeviceAuth: idleMutation,
   useTokenUsage: () => ({ data: undefined }),
@@ -86,6 +88,8 @@ vi.mock('../components/TerminalPeek', () => ({
 
 import * as useAPIModule from '../hooks/useAPI'
 import { AgentDetail } from './AgentDetail'
+import { RoutePrefixProvider } from '../lib/route-prefix'
+import { ClusterProvider } from '../lib/cluster-context'
 
 // Radix menus/dialogs lean on a few browser APIs jsdom doesn't implement.
 if (typeof Element !== 'undefined') {
@@ -389,4 +393,96 @@ describe('AgentDetail executeAction — NeedsAuth Restart pod (kyber#26)', () =>
     expect(startAgent.mutateAsync).toHaveBeenCalledWith('lando')
     expect(restartAgent.mutateAsync).not.toHaveBeenCalled()
   })
+})
+
+
+describe('native sign-in entry', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([
+    ['claude-code', 'authorization-code', 'oauth', 'Sign in'],
+    ['codex', 'device-code', 'oauth', 'Sign in'],
+    ['hermes', 'api-key', 'api-key', 'Update API key'],
+  ])('exposes %s recovery on a Running agent and preserves the interruption gate', async (runtime, flow, authType, label) => {
+    const user = userEvent.setup()
+    vi.mocked(useAPIModule.useAgent).mockReturnValue({ data: {
+      ...needsAuthAgent, phase: 'Running', runtime, authType,
+      runtimeContract: { id: runtime, name: runtime, contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only', features: [], authModes: [{ id: authType, name: runtime, flow }] },
+    }, isLoading: false, error: null } as ReturnType<typeof useAPIModule.useAgent>)
+    render(<MemoryRouter initialEntries={['/agents/lando/general']}><Routes><Route path="/agents/:name/:section" element={<AgentDetail />} /></Routes></MemoryRouter>)
+    await user.click(screen.getByRole('button', { name: label }))
+    expect(forceAuth.mutateAsync).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toHaveTextContent('interrupts current work')
+    await user.click(screen.getByRole('button', { name: 'Pause and continue' }))
+    expect(forceAuth.mutateAsync).toHaveBeenCalledWith('lando')
+    expect(restartAgent.mutateAsync).not.toHaveBeenCalled()
+  })
+
+  it('does not offer native provider sign-in for a custom endpoint', () => {
+    vi.mocked(useAPIModule.useAgent).mockReturnValue({ data: { ...needsAuthAgent, phase: 'Running', authType: 'oauth', inference: { baseURL: 'https://example.com/v1', model: 'custom' } }, isLoading: false, error: null } as ReturnType<typeof useAPIModule.useAgent>)
+    render(<MemoryRouter initialEntries={['/agents/lando/general']}><Routes><Route path="/agents/:name/:section" element={<AgentDetail />} /></Routes></MemoryRouter>)
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+  })
+})
+
+
+it('keeps Holocron cluster routing when opening an already-paused login', async () => {
+  vi.clearAllMocks()
+  const user = userEvent.setup()
+  vi.mocked(useAPIModule.useAgent).mockReturnValue({ data: { ...needsAuthAgent, authType: 'oauth' }, isLoading: false, error: null } as ReturnType<typeof useAPIModule.useAgent>)
+  function Location() { return <output data-testid="location">{useLocation().pathname}</output> }
+  render(<MemoryRouter initialEntries={['/c/test-cluster/agents/lando/general']}>
+    <RoutePrefixProvider prefix="/c/test-cluster"><Routes>
+      <Route path="/c/test-cluster/agents/:name/:section?" element={<><AgentDetail /><Location /></>} />
+    </Routes></RoutePrefixProvider>
+  </MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Sign in', exact: true }))
+  expect(screen.getByTestId('location')).toHaveTextContent('/c/test-cluster/agents/lando')
+  expect(await screen.findByRole('link', { name: /Open Claude Code login/ })).toBeInTheDocument()
+  expect(forceAuth.mutateAsync).not.toHaveBeenCalled()
+})
+
+
+it('ignores a sign-in completion after switching cluster connections', async () => {
+  vi.clearAllMocks()
+  const user = userEvent.setup()
+  let finish!: () => void
+  reauthorizeOAuth.mutateAsync.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  vi.mocked(useAPIModule.useAgent).mockReturnValue({ data: { ...needsAuthAgent, authType: 'oauth' }, isLoading: false, error: null } as ReturnType<typeof useAPIModule.useAgent>)
+  function View({ cluster }: { cluster: string }) {
+    return <ClusterProvider value={{ id: cluster, name: cluster, baseURL: `https://${cluster}.example/`, apiKey: 'fixture-key', version: '1', capabilities: [] }}>
+      <MemoryRouter initialEntries={['/agents/lando']}><Routes><Route path="/agents/:name" element={<AgentDetail />} /></Routes></MemoryRouter>
+    </ClusterProvider>
+  }
+  const { rerender } = render(<View cluster="first" />)
+  const oldURL = (await screen.findByRole('link', { name: /Open Claude Code login/ })).getAttribute('href')!
+  await user.type(screen.getByLabelText('Paste authorization code'), 'example-code#' + new URL(oldURL).searchParams.get('state'))
+  await user.click(screen.getByRole('button', { name: 'Sign in and resume' }))
+  expect(reauthorizeOAuth.mutateAsync).toHaveBeenCalledTimes(1)
+  rerender(<View cluster="second" />)
+  await waitFor(() => expect(screen.getByRole('link', { name: /Open Claude Code login/ }).getAttribute('href')).not.toBe(oldURL))
+  await act(async () => finish())
+  expect(screen.getByRole('heading', { name: 'Re-authorization required' })).toBeInTheDocument()
+  expect(screen.getByLabelText('Paste authorization code')).toHaveValue('')
+})
+
+it('offers a fresh login after an agent needs authentication a second time', async () => {
+  vi.clearAllMocks()
+  const user = userEvent.setup()
+  reauthorizeOAuth.mutateAsync.mockResolvedValueOnce(undefined)
+  const snapshot = (phase: Agent['phase']) => ({ data: { ...needsAuthAgent, authType: 'oauth', phase }, isLoading: false, error: null }) as ReturnType<typeof useAPIModule.useAgent>
+  vi.mocked(useAPIModule.useAgent).mockReturnValue(snapshot('NeedsAuth'))
+  function View() { return <MemoryRouter initialEntries={['/agents/lando']}><Routes><Route path="/agents/:name" element={<AgentDetail />} /></Routes></MemoryRouter> }
+  const { rerender } = render(<View />)
+  const oldURL = (await screen.findByRole('link', { name: /Open Claude Code login/ })).getAttribute('href')!
+  await user.type(screen.getByLabelText('Paste authorization code'), 'example-code#' + new URL(oldURL).searchParams.get('state'))
+  await user.click(screen.getByRole('button', { name: 'Sign in and resume' }))
+  expect(await screen.findByText(/Re-authorized successfully/)).toBeInTheDocument()
+  vi.mocked(useAPIModule.useAgent).mockReturnValue(snapshot('Running'))
+  rerender(<View />)
+  vi.mocked(useAPIModule.useAgent).mockReturnValue(snapshot('NeedsAuth'))
+  rerender(<View />)
+  await waitFor(() => expect(screen.getByRole('link', { name: /Open Claude Code login/ }).getAttribute('href')).not.toBe(oldURL))
+  expect(screen.queryByText(/Re-authorized successfully/)).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Paste authorization code')).toHaveValue('')
 })

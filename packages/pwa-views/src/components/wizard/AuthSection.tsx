@@ -1,5 +1,5 @@
 import { Button } from '../Button'
-import { generatePkcePair } from '../../lib/pkce'
+import { AuthorizationCodeFields } from '../AuthorizationCodeFields'
 import { inputClass, labelClass } from './styles'
 import type { WizardSetter, WizardState } from './types'
 
@@ -160,20 +160,6 @@ export function AuthSection({ state, set }: AuthSectionProps) {
     else if (auth?.inputField === 'openaiApiKey') set('openaiApiKey', value)
     else set('runtimeApiKey', value)
   }
-  async function startOAuth() {
-    const { verifier, challenge } = await generatePkcePair()
-    const oauthState = crypto.randomUUID()
-    set('pkceVerifier', verifier)
-    set('pkceState', oauthState)
-    set('oauthCode', '')
-    if (!auth?.authorizationUrl) return
-    const url = new URL(auth.authorizationUrl)
-    for (const [key, value] of Object.entries(auth.authorizationParams ?? {})) url.searchParams.set(key, value)
-    url.searchParams.set('code_challenge', challenge)
-    url.searchParams.set('code_challenge_method', 'S256')
-    url.searchParams.set('state', oauthState)
-    window.open(url.toString(), '_blank', 'noopener')
-  }
 
   return (
     <section className="space-y-5">
@@ -182,6 +168,9 @@ export function AuthSection({ state, set }: AuthSectionProps) {
         <select id="agent-auth-type" value={state.authType} className={inputClass} onChange={e => {
           const mode = e.target.value as 'oauth' | 'api-key'
           set('authType', mode)
+          set('pkceVerifier', '')
+          set('pkceState', '')
+          set('oauthCode', '')
           const channels = contract?.authModes.find(candidate => candidate.id === mode)?.channels ?? (mode === 'oauth' ? ['telegram', 'discord', 'slack'] : ['slack'])
           for (const channel of CHANNELS) {
             if (!channels.includes(channel.id)) set(channel.enabledKey, false)
@@ -279,14 +268,12 @@ export function AuthSection({ state, set }: AuthSectionProps) {
         <p className="mt-1">Set spend, model/provider, and privacy controls in OpenRouter. Kyber does not manage or verify those settings.</p>
         <a href="https://openrouter.ai/docs/guides/features/guardrails/overview" target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-accent hover:underline">OpenRouter guardrails and privacy ↗</a>
       </div>}
-      {!state.inferenceEnabled && auth?.flow === 'authorization-code' && <div className="space-y-3">
-        <Button type="button" variant="secondary" size="md" disabled={!auth.authorizationUrl} onClick={() => void startOAuth()}>{state.pkceVerifier ? 'Re-authorize' : `Open ${contract?.name ?? 'provider'} login`}</Button>
-        <p className="text-xs text-text-muted">Open the login page, sign in and authorize, then paste the authorization code below.</p>
-        {state.pkceVerifier && <div>
-          <label htmlFor="agent-oauth-code" className={labelClass}>Paste authorization code</label>
-          <input id="agent-oauth-code" type="text" required value={state.oauthCode} onChange={e => set('oauthCode', e.target.value)} placeholder="code#state or full callback URL" className={inputClass} />
-        </div>}
-      </div>}
+      {!state.inferenceEnabled && auth?.flow === 'authorization-code' && <AuthorizationCodeFields
+        key={`${state.runtime}:${state.authType}`}
+        auth={auth} providerName={contract?.name ?? 'provider'} id="agent-oauth-code"
+        session={{ verifier: state.pkceVerifier, state: state.pkceState, code: state.oauthCode }}
+        onChange={value => { set('pkceVerifier', value.verifier); set('pkceState', value.state); set('oauthCode', value.code) }}
+      />}
 
 
       {/* Channel picker: extensible per the CHANNELS table. Every channel is
