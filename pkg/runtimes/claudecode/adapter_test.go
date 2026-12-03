@@ -213,6 +213,7 @@ func TestClaudeCodeAdapter_EnvVars_OAuth_AllKeysAreOptional(t *testing.T) {
 		{"CLAUDE_ACCESS_TOKEN", "access_token"},
 		{"CLAUDE_REFRESH_TOKEN", "refresh_token"},
 		{"CLAUDE_ACCESS_TOKEN_EXPIRES_AT", "expires_at"},
+		{"KYBER_CLAUDE_LOGIN_ID", "kyber_login_id"},
 	}
 
 	for _, tc := range oauthVars {
@@ -226,6 +227,9 @@ func TestClaudeCodeAdapter_EnvVars_OAuth_AllKeysAreOptional(t *testing.T) {
 			continue
 		}
 		ref := v.ValueFrom.SecretKeyRef
+		if ref.Key != tc.key || ref.Name != "dave-oauth" {
+			t.Errorf("%s references the wrong credential field", tc.name)
+		}
 		if ref.Optional == nil {
 			t.Errorf("%s secretKeyRef.optional: got nil, want *true", tc.name)
 		} else if !*ref.Optional {

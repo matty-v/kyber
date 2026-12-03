@@ -2,6 +2,8 @@
 
 ## 0.85.0
 
+- The corresponding control-plane and Claude runtime update also ensures a fresh browser login supersedes an untracked legacy local login once, while preserving native token-rotation recovery on subsequent boots.
+
 - Add visible native harness sign-in recovery with an explicit pause warning, and share mobile-friendly Claude browser links, code input and clipboard fallback across agent creation and reauthorization. Claude remote login still requires returning its provider code; Shell is no longer needed.
 
 ## 0.84.1

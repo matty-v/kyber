@@ -472,9 +472,10 @@ func TestInternalAPI_OAuthRotation_WritesFullCredentialSet(t *testing.T) {
 	existing := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "alice-oauth", Namespace: "kyber-system"},
 		Data: map[string][]byte{
-			"access_token":  []byte("old-access"),
-			"refresh_token": []byte("old-refresh"),
-			"expires_at":    []byte("1000"),
+			"kyber_login_id": []byte("existing-login"),
+			"access_token":   []byte("old-access"),
+			"refresh_token":  []byte("old-refresh"),
+			"expires_at":     []byte("1000"),
 		},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
@@ -504,6 +505,10 @@ func TestInternalAPI_OAuthRotation_WritesFullCredentialSet(t *testing.T) {
 	if string(updated.Data["expires_at"]) != "2000" {
 		t.Errorf("expires_at: got %q, want %q", updated.Data["expires_at"], "2000")
 	}
+	if string(updated.Data["kyber_login_id"]) != "existing-login" {
+		t.Error("native refresh must preserve the explicit-login identifier")
+	}
+
 }
 
 func TestInternalAPI_OAuthRotation_CompareAndSet(t *testing.T) {

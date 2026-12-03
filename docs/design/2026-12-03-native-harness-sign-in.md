@@ -34,6 +34,33 @@ archive gates, credential ownership, recovery latch and persistence remain the
 backend authority. Pausing is deliberate: credential replacement alone would
 not reliably reload credentials in a currently running pod.
 
+## Explicit-login credential handoff
+
+A regression test confirmed that an untracked legacy local credential wins over
+fresh Secret credentials when `.kyber-seeded-credential` is absent. A new UI
+alone would not reliably clear that agent's login prompt.
+
+Claude's authentication adapter now gives each completed browser authorization
+a random, non-secret `kyber_login_id` in its per-agent Secret. Native refresh updates
+preserve that ID. The pod adapter projects it through optional
+`KYBER_CLAUDE_LOGIN_ID`; absent metadata retains legacy behavior.
+
+On an unapplied login ID, the launcher durably seeds the newly authorized
+credential and atomically writes the seed and applied-login markers **before**
+any provider refresh can consume a single-use token. The applied-login marker
+is flushed with its parent directory. After that commit, normal local rotation
+and compare-and-set write-back recovery remain authoritative on every reboot;
+the same login ID never re-seeds a stale Secret over newer local credentials.
+The applied marker is excluded from portable agent archives. No raw credential
+or material-derived login identifier is exposed in API responses or logs.
+
+Tests cover missing-marker adoption, changed Secret adoption, native refresh
+preserving login identity, and a failed write-back followed by restart for both
+legacy and explicit-login credentials. They use isolated homes and mock OAuth,
+not a live Anthropic account. This repair requires the matching updated
+control plane and Claude runtime image; publishing only the UI package cannot
+repair that legacy bootstrap edge. Codex and Hermes auth protocols are unchanged.
+
 ## Provider boundary
 
 Claude's official remote/container flow returns an authorization code to paste:
@@ -55,7 +82,7 @@ observations need separate evidence and are not implemented by this UI change.
 
 | Registered runtime | Native / Kyber route | This change | Validation / limits |
 | --- | --- | --- | --- |
-| Claude Code | Native CLI browser authorization + remote pasted code; registry authorization-code or Anthropic API key. Baked default 2.1.330; local read-only CLI help 2.1.119 confirms auth login. | Visible entry; shared PKCE fields in create/recover; API-key recovery entry. Existing launcher/resume/images/credential sync unchanged. | Browser/interaction tests; existing exchange API tests remain authoritative. Real human provider consent is an explicit manual check, not claimed by mocked UI tests. |
+| Claude Code | Native CLI browser authorization + remote pasted code; registry authorization-code or Anthropic API key. Baked default 2.1.330; local read-only CLI help 2.1.119 confirms auth login. | Visible entry; shared PKCE fields in create/recover; API-key recovery entry. Claude auth adapter, optional env projection and launcher handoff updated; native CLI/resume and refresh CAS retained. | Browser/interaction, API metadata and launcher/write-back recovery tests. Real human provider consent is an explicit manual check, not claimed by mocked UI tests. |
 | Codex | Baked Codex 0.171.0; registry ChatGPT device-code (`codex login --device-auth`) or OpenAI API key. | Same entry/confirmation, existing native device panel or key form. No device-flow/parser/image change. | Per-runtime header action test and existing device panel suite. No claim of a new provider protocol. |
 | Hermes | Baked Hermes 0.21.0; Kyber-integrated OpenRouter API key. Native Hermes also supports additional providers, but this change does not add those integrations. | Update API key entry uses its existing native key form. | Per-runtime entry test and existing Hermes/key tests. Do not describe native OAuth as unsupported just because Kyber has not integrated it. |
 
