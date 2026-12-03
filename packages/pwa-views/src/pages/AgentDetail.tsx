@@ -1,7 +1,8 @@
 import { AgentEffortSettings } from '../components/ReasoningEffort'
-import { agentAuth, agentContract, authorizationUrl, supportsModelSelection } from '../lib/runtime-contract'
+import { agentAuth, agentContract, supportsModelSelection } from '../lib/runtime-contract'
 import { codexOpenRouterEvidence, isOpenRouterInference, validCodexOpenRouterModel } from '../lib/openrouter-inference'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { ClusterContext } from '../lib/cluster-context'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePrefixedPath } from '../lib/route-prefix'
 import { AlertTriangle, ArrowLeft, ArrowLeftRight, Play, Square, RotateCcw, KeyRound, Cpu, Trash2, MoreHorizontal, Minimize2, ScrollText, Wrench } from 'lucide-react'
@@ -73,11 +74,12 @@ import {
   lifecycleItemsInMore,
   sessionItemsInMore,
 } from '../lib/design/agent-actions'
-import { generatePkcePair } from '../lib/pkce'
+import { AuthorizationCodeFields } from '../components/AuthorizationCodeFields'
 import { parseAuthorizationInput } from '../lib/oauth'
 import type { Agent, AgentAuthType, AgentPhase, AgentIdentityRepoStatus, AgentIdentityRepoPhase, AgentStatus, SetResourcesRequest } from '../lib/types'
 
 type ActionKind =
+  | 'sign-in'
   | 'start'
   | 'stop'
   | 'restart' // pod-level roll (renamed "Restart pod" in the UI)
@@ -101,6 +103,7 @@ const ACTION_DIALOG: Record<ActionKind, 'confirm' | 'form'> = {
   'restart-session': 'confirm',
   'compact-session': 'confirm',
   'force-needs-auth': 'confirm',
+  'sign-in': 'confirm',
   'repair-runtime': 'confirm',
   'retry-startup': 'confirm',
   delete: 'confirm',
@@ -600,6 +603,9 @@ export function AgentDetail() {
     }
   }, [pending, newModel, agentModels.data, agent?.model, agent?.currentModel])
 
+  const authConnection = useContext(ClusterContext)
+  const authScope = useRef(0)
+
   // Re-authorize flow state
   const [reauthVerifier, setReauthVerifier] = useState('')
   const [reauthState, setReauthState] = useState('')
@@ -608,6 +614,19 @@ export function AgentDetail() {
   const [reauthSuccess, setReauthSuccess] = useState(false)
   const [runtimeAPIKey, setRuntimeAPIKey] = useState('')
   const [runtimeAPIKeyError, setRuntimeAPIKeyError] = useState<string | null>(null)
+
+  useEffect(() => {
+    authScope.current++
+    setPending(null)
+    setReauthVerifier('')
+    setReauthState('')
+    setReauthCode('')
+    setReauthError(null)
+    setReauthSuccess(false)
+    setRuntimeAPIKey('')
+    setRuntimeAPIKeyError(null)
+    return () => { authScope.current++ }
+  }, [name, agent?.runtime, agent?.authType, authConnection?.id, authConnection?.baseURL, authConnection?.apiKey])
 
   const startAgent = useStartAgent()
   const stopAgent = useStopAgent()
@@ -666,6 +685,12 @@ export function AgentDetail() {
       if (action === 'restart') await restartAgent.mutateAsync(name)
       if (action === 'restart-session') await restartAgentSession.mutateAsync(name)
       if (action === 'compact-session') await compactAgentSession.mutateAsync(name)
+      if (action === 'sign-in') {
+        const scope = authScope.current
+        await forceNeedsAuthAgent.mutateAsync(name)
+        if (scope !== authScope.current) return
+        selectSection('overview')
+      }
       if (action === 'force-needs-auth') await forceNeedsAuthAgent.mutateAsync(name)
       if (action === 'repair-runtime') await repairAgentRuntime.mutateAsync(name)
       if (pending === 'set-model' && newModel) {
@@ -755,7 +780,15 @@ export function AgentDetail() {
           <SchedulingFailureBadge agent={agent} />
           <AgentActivityBadge agent={agent} />
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {!agent.inference && ['authorization-code', 'device-code', 'api-key'].includes(agentAuth(agent)?.flow ?? '') &&
+            (agent.phase === 'NeedsAuth' || lifecycleItemsInMore(agent.phase).includes('force-needs-auth')) && (
+            <Button variant="secondary" size="sm" disabled={isActing}
+              onClick={() => agent.phase === 'NeedsAuth' ? selectSection('overview') : setPending('sign-in')}>
+              <KeyRound className="h-4 w-4" />
+              {agentAuth(agent)?.flow === 'api-key' ? 'Update API key' : 'Sign in'}
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={() => navigate(prefixed(`/settings/logs?agent=${encodeURIComponent(name)}`))}>
             <ScrollText className="h-4 w-4" /> <span className="hidden sm:inline">Logs</span>
           </Button>
@@ -827,61 +860,32 @@ export function AgentDetail() {
               </p>
               {!reauthSuccess ? (
                 <div className="space-y-3">
-                  <div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={async () => {
-                        const { verifier, challenge } = await generatePkcePair()
-                        const state = crypto.randomUUID()
-                        setReauthVerifier(verifier)
-                        setReauthState(state)
-                        setReauthCode('')
-                        setReauthError(null)
-                        const url = authorizationUrl(agentAuth(agent), challenge, state)
-                        if (url) window.open(url, '_blank', 'noopener')
-                      }}
-                    >
-                      {reauthVerifier ? 'Re-authorize again' : 'Re-authorize'}
-                    </Button>
-                    <p className="mt-1 text-xs text-text-muted">
-                      Opens Anthropic in a new tab. Sign in and authorize. Anthropic will show a
-                      page with your authorization code — copy it and paste below.
-                    </p>
-                  </div>
+                  <AuthorizationCodeFields
+                    key={`${authConnection?.id}:${authConnection?.baseURL}:${name}:${agent.runtime}:${agent.authType}`}
+                    id="reauth-code" disabled={reauthorizeAgent.isPending} auth={agentAuth(agent)!} providerName={agentContract(agent)?.name ?? 'provider'}
+                    session={{ verifier: reauthVerifier, state: reauthState, code: reauthCode }}
+                    onChange={value => { setReauthVerifier(value.verifier); setReauthState(value.state); setReauthCode(value.code); setReauthError(null) }}
+                  />
                   {reauthVerifier && (
                     <div className="space-y-2">
-                      <label className="block text-xs font-medium text-text-muted">
-                        Authorization code
-                      </label>
-                      <input
-                        type="text"
-                        value={reauthCode}
-                        onChange={(e) => {
-                          setReauthCode(e.target.value)
-                          setReauthError(null)
-                        }}
-                        placeholder="Paste the code Anthropic shows you"
-                        className="w-full rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-sm text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none"
-                      />
                       <Button
                         type="button"
                         variant="primary"
                         size="sm"
                         loading={reauthorizeAgent.isPending}
-                        disabled={!reauthCode.trim()}
+                        disabled={!reauthCode.trim() || reauthorizeAgent.isPending}
                         onClick={async () => {
                           setReauthError(null)
                           const parsed = parseAuthorizationInput(reauthCode)
                           if (!parsed) {
-                            setReauthError('Paste the authorization code Anthropic showed you')
+                            setReauthError('Paste the authorization code the provider showed you')
                             return
                           }
                           if (parsed.state && parsed.state !== reauthState) {
                             setReauthError('State mismatch — authorize again')
                             return
                           }
+                          const scope = authScope.current
                           try {
                             await reauthorizeAgent.mutateAsync({
                               name,
@@ -891,13 +895,18 @@ export function AgentDetail() {
                                 state: reauthState,
                               },
                             })
+                            if (scope !== authScope.current) return
+                            setReauthCode('')
+                            setReauthVerifier('')
+                            setReauthState('')
                             setReauthSuccess(true)
                           } catch (err) {
+                            if (scope !== authScope.current) return
                             setReauthError(err instanceof Error ? err.message : 'Re-authorization failed')
                           }
                         }}
                       >
-                        Submit
+                        Sign in and resume
                       </Button>
                       {reauthError && (
                         <p className="text-xs text-danger bg-danger/10 rounded-lg px-3 py-2">
@@ -931,10 +940,13 @@ export function AgentDetail() {
                 type="button" variant="primary" size="sm" className="mt-3"
                 loading={reauthorizeAPIKey.isPending} disabled={!runtimeAPIKey || reauthorizeAPIKey.isPending}
                 onClick={async () => {
+                  const scope = authScope.current
                   try {
                     await reauthorizeAPIKey.mutateAsync({ name, apiKey: runtimeAPIKey })
+                    if (scope !== authScope.current) return
                     setRuntimeAPIKey('')
                   } catch (err) {
+                    if (scope !== authScope.current) return
                     setRuntimeAPIKeyError(err instanceof Error ? err.message : 'Authorization failed')
                   }
                 }}
@@ -1395,8 +1407,10 @@ export function AgentDetail() {
         <ConfirmDialog
           open={true}
           title={confirmTitle(pending)}
-          message={agentActionConfirmMessage(pending, name)}
-          confirmLabel={pending === 'delete' ? 'Delete' : 'Confirm'}
+          message={pending === 'sign-in'
+            ? `Pause "${name}" to sign in? This interrupts current work and keeps the agent paused until you complete sign-in here. Files on its disk are preserved. You will not need the shell.`
+            : agentActionConfirmMessage(pending, name)}
+          confirmLabel={pending === 'delete' ? 'Delete' : pending === 'sign-in' ? 'Pause and continue' : 'Confirm'}
           dangerous={pending === 'delete'}
           loading={isActing}
           onConfirm={() => void executeAction()}
@@ -1422,6 +1436,8 @@ function confirmTitle(kind: ActionKind): string {
       // Same header as 'restart' on purpose — from the operator's side it is
       // the same move; only the endpoint underneath differs (kyber#26).
       return 'Restart pod?'
+    case 'sign-in':
+      return 'Sign in to agent harness?'
     case 'force-needs-auth':
       return 'Require re-auth?'
     case 'repair-runtime':

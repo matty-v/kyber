@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.85.0
+
+- Add visible native harness sign-in recovery with an explicit pause warning, and share mobile-friendly Claude browser links, code input and clipboard fallback across agent creation and reauthorization. Claude remote login still requires returning its provider code; Shell is no longer needed.
+
 ## 0.84.1
 
 - Keep populated dashboard activity cards inside mobile viewports and let operators expand the complete request text without navigating away.

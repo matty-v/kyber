@@ -621,6 +621,14 @@ and Codex have their own local collectors and durable cursors.
 
 ---
 
+Native sign-in UX (MAT-221): shared `AuthorizationCodeFields` prepares PKCE
+before exposing a real provider link; never put async `window.open` back into
+that flow. Agent header Sign in / Update API key uses the existing explicit
+pause-to-NeedsAuth lifecycle gate before showing runtime-specific recovery.
+Keep clipboard reads user-initiated and fence stale asynchronous results.
+Provider callback limitations and harness coverage are documented in
+`docs/design/2026-12-03-native-harness-sign-in.md`.
+
 ## 2. Data flow
 
 ### REST request (operator/PWA → platform)

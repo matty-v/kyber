@@ -187,7 +187,7 @@ describe('AuthSection', () => {
     expect(call?.[1]).toBe(true)
   })
 
-  it('does not render the authorization-code input until pkceVerifier is set', () => {
+  it('waits for a prepared PKCE link before showing the code input', async () => {
     const { rerender } = render(
       <AuthSection state={initialWizardState([])} set={vi.fn()} />,
     )
@@ -195,11 +195,11 @@ describe('AuthSection', () => {
 
     rerender(
       <AuthSection
-        state={{ ...initialWizardState([]), pkceVerifier: 'abc123' }}
+        state={{ ...initialWizardState([]), pkceVerifier: 'abc123', pkceState: 'attempt-state' }}
         set={vi.fn()}
       />,
     )
-    expect(screen.getByLabelText(/paste authorization code/i)).toBeInTheDocument()
+    expect(await screen.findByLabelText(/paste authorization code/i)).toBeInTheDocument()
   })
 
   // The block is contract-driven, not hardcoded to a runtime id: a harness
