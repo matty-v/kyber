@@ -1,0 +1,1856 @@
+{
+  "schema": 1,
+  "proposed_version": "1.10.0",
+  "baseline": "v1.8.0",
+  "candidate": "3ace6ff53314d913770c467f2a5f04a89beb2161",
+  "cases": [
+    {
+      "id": "source-go",
+      "title": "Go, chart, API contract and controller regression suites",
+      "mode": "source",
+      "steps": [
+        "Install the repository Go version, Helm, and envtest 1.31 assets; set KUBEBUILDER_ASSETS. Run the listed commands at the pinned source."
+      ],
+      "expected": [
+        "All commands pass. Review CI for intentional skips; source tests cannot satisfy live cases."
+      ],
+      "cleanup": "Remove task-owned build outputs and dependencies after preserving results.",
+      "commands": [
+        [
+          "go",
+          "vet",
+          "./..."
+        ],
+        [
+          "go",
+          "test",
+          "-count=1",
+          "./..."
+        ],
+        [
+          "bash",
+          "scripts/release-version-guard_test.sh"
+        ],
+        [
+          "bash",
+          "scripts/preflight-internal-auth-key_test.sh"
+        ]
+      ],
+      "requires_env": [
+        "KUBEBUILDER_ASSETS"
+      ]
+    },
+    {
+      "id": "source-integration",
+      "title": "Durable Postgres/Redis, native launcher and shared bootstrap tests",
+      "mode": "source",
+      "steps": [
+        "Provision disposable PostgreSQL 16 and Redis 7 as in integration.yml, envtest assets, tmux and jq. Set KYBER_PG_DSN and KYBER_REDIS_ADDR to those disposable services."
+      ],
+      "expected": [
+        "All integration commands run and pass; missing services/skipped database coverage must be recorded as blocked, not accepted."
+      ],
+      "cleanup": "Tear down only those disposable services and fixture repos.",
+      "commands": [
+        [
+          "go",
+          "test",
+          "-tags",
+          "integration",
+          "-count=1",
+          "-timeout",
+          "15m",
+          "./test/integration/...",
+          "./test/contract/...",
+          "./pkg/securityaudit/...",
+          "./images/claude-code/...",
+          "./images/codex/...",
+          "./images/hermes/...",
+          "./images/shared/..."
+        ]
+      ],
+      "requires_env": [
+        "KUBEBUILDER_ASSETS",
+        "KYBER_PG_DSN",
+        "KYBER_REDIS_ADDR"
+      ]
+    },
+    {
+      "id": "source-race",
+      "title": "Concurrent credential authority, upgrade and live-stream access",
+      "mode": "source",
+      "steps": [
+        "Use race-enabled toolchain and disposable envtest assets."
+      ],
+      "expected": [
+        "Race detector passes for authority, security audit, upgrades and active access checks."
+      ],
+      "cleanup": "Remove disposable build outputs.",
+      "commands": [
+        [
+          "go",
+          "test",
+          "-race",
+          "-p",
+          "1",
+          "-count=1",
+          "./pkg/operatorcredentials",
+          "./pkg/securityaudit",
+          "./pkg/selfupgrade",
+          "./cmd/kyber-upgrade"
+        ],
+        [
+          "go",
+          "test",
+          "-race",
+          "-p",
+          "1",
+          "-count=1",
+          "./pkg/api",
+          "-run",
+          "^Test(Live(Access|Sensitive|Task|Exec)|CurrentArchiveDownload|ArchiveDownload|ManagementAudit|CredentialAdoption|ManagedCredential)"
+        ]
+      ],
+      "requires_env": [
+        "KUBEBUILDER_ASSETS"
+      ]
+    },
+    {
+      "id": "source-ui",
+      "title": "Shared UI, embedded build, routing and patched build dependencies",
+      "mode": "source",
+      "steps": [
+        "Install Node from .nvmrc and run npm ci outside the runner (no production credentials). Build and test workspaces sequentially."
+      ],
+      "expected": [
+        "Strict typechecks, both builds, both test suites and real resolver/Workbox compatibility tests pass; service worker includes expected assets."
+      ],
+      "cleanup": "Remove task-only node_modules, dist and disposable build artifacts.",
+      "commands": [
+        [
+          "node",
+          "--test",
+          "build-support/rollup-defaults-clone/test.mjs",
+          "build-support/workbox-glob-compat.test.mjs"
+        ],
+        [
+          "npm",
+          "run",
+          "build",
+          "--workspace=packages/pwa-views"
+        ],
+        [
+          "npm",
+          "run",
+          "build",
+          "--workspace=apps/embedded-pwa"
+        ],
+        [
+          "npm",
+          "run",
+          "lint",
+          "--workspace=packages/pwa-views"
+        ],
+        [
+          "npm",
+          "run",
+          "lint",
+          "--workspace=apps/embedded-pwa"
+        ],
+        [
+          "npm",
+          "run",
+          "test",
+          "--workspace=packages/pwa-views"
+        ],
+        [
+          "npm",
+          "run",
+          "test",
+          "--workspace=apps/embedded-pwa"
+        ]
+      ]
+    },
+    {
+      "id": "source-conformance",
+      "title": "A2A ledger, documentation and task qualification fixtures",
+      "mode": "source",
+      "steps": [
+        "Run local contract validation; obtain exact-candidate official TCK and independent-client CI evidence in candidate-ci."
+      ],
+      "expected": [
+        "No contract ledger drift, unsafe evidence, expired exceptions or fixture regressions."
+      ],
+      "cleanup": "Remove disposable outputs.",
+      "commands": [
+        [
+          "python3",
+          "scripts/a2a_conformance.py",
+          "validate"
+        ],
+        [
+          "python3",
+          "scripts/a2a_conformance_test.py"
+        ],
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/devenv",
+          "-p",
+          "test_qualify_openrouter_task_contract.py"
+        ],
+        [
+          "bash",
+          "docs/product/product_docs_test.sh"
+        ],
+        [
+          "bash",
+          "scripts/node-version-guard_test.sh"
+        ],
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/release",
+          "-p",
+          "test_*.py"
+        ],
+        [
+          "python3",
+          "scripts/release/smoke.py",
+          "validate"
+        ]
+      ]
+    },
+    {
+      "id": "live-build",
+      "title": "Live exact candidate identity, readiness and namespace",
+      "mode": "live",
+      "steps": [
+        "Initialize a unique test run with an explicit origin, Kubernetes context and namespace. Supply KYBER_SMOKE_API_KEY from the test secret store. Run this probe before any agent checks."
+      ],
+      "expected": [
+        "HTTP 200 health/readiness; version full SHA equals pinned candidate; namespace equals intended test namespace."
+      ],
+      "cleanup": "Unset shell-only key when finished; no credentials or raw API responses are persisted."
+    },
+    {
+      "id": "candidate-ci",
+      "title": "Exact candidate CI, image coherence and artifact provenance",
+      "mode": "agent",
+      "steps": [
+        "Inspect GitHub main checks at candidate SHA, including Go/PWA/integration, security, A2A contract, official TCK and independent client. Record run URLs, SHA and results; inspect actual execution/skips, not just job titles.",
+        "Deploy via the supported test Helm/update pipeline using the CI-published main-channel chart at 1.8.0-106-g3ace6ff, not a raw source-chart image override; inventory all ten image digests, build source SHAs, architectures, Helm user-value overrides and served build. Verify current runtime pods actually use the intended images; a reused unchanged image needs explicit source-equivalence evidence."
+      ],
+      "expected": [
+        "No failed, canceled, pending or unexplained skipped required coverage. Candidate source and deployed chart/images align; control-plane-only upgrade is insufficient."
+      ],
+      "cleanup": "Release shared-dev lock after all scenarios; retain sanitized digest inventory."
+    },
+    {
+      "id": "upgrade",
+      "title": "Upgrade v1.8.0 with persisted data and conservative rollback",
+      "mode": "agent",
+      "steps": [
+        "On an isolated test installation, install v1.8.0, seed three harness agents, files, tasks, archives and usage fixtures. Snapshot database and record PVC/PV UIDs plus hashes of nonsecret sentinel files.",
+        "Apply candidate using supported dev/Helm workflow and candidate CRDs; verify schema migrations, internal-auth configuration, default/overridden values and all core services. Test one fresh installation separately.",
+        "Before credential adoption, rehearse only a documented compatible rollback with a database snapshot. After authority handoff never roll back by deleting markers or restoring old key configuration. Mark unsupported rollback blocked with recovery plan."
+      ],
+      "expected": [
+        "Existing disks/files/tasks preserved, no unexpected Agent failures, fresh install works; PostgreSQL migrations and audit storage healthy; rollback limits and restore procedure recorded."
+      ],
+      "cleanup": "Destroy isolated installation only after saving evidence; verify no PVCs, load balancers or disks orphaned."
+    },
+    {
+      "id": "lifecycle",
+      "title": "Node replacement, scale-from-zero and persistence",
+      "mode": "agent",
+      "steps": [
+        "On a disposable owned Machine and network PVC, create an agent per harness with a sentinel file. Stop/start the Machine; exercise replacement of its agent node through supported provider controls.",
+        "Observe WaitingForMachine, scheduler demand when required, replacement Ready node, and recovery onto the same network PVCs. Check restart counts do not increase for intentional convergence. Exercise stop/start/no-op restart independently."
+      ],
+      "expected": [
+        "Agents recover rather than remaining Failed or wedged; same PVC data survives; no production/platform pool mutated. Local-path does not falsely promise node-loss recovery."
+      ],
+      "cleanup": "Delete disposable Agents/Machine and verify provider pools/disks absent; retain platform before/after inventory."
+    },
+    {
+      "id": "tasks-cron",
+      "title": "Native durable tasks, cancellation and cron dispatch for every harness",
+      "mode": "agent",
+      "steps": [
+        "For Claude Code, Codex and Hermes, submit a bounded deterministic task with an explicit receipt; hot-edit jobs and wait for mounted projection before capability admission.",
+        "Run one scheduled trigger per harness. Test foreground completion and an asynchronous shell; cancel one task and read task status again. For Codex exercise the native paste wrapper and supported receipt semantics."
+      ],
+      "expected": [
+        "Receipt identity/arming correct, duplicate dispatch does not repeat effects, capability freshness follows projection; cancel.applied is mutation-only, never stale in reads. No unsupported cancellation guarantee inferred from UI acknowledgment."
+      ],
+      "cleanup": "Remove cron schedules, tasks and owned background processes; prove no timer can fire later."
+    },
+    {
+      "id": "codex-routes",
+      "title": "Codex direct OpenRouter/custom endpoint and auth recovery",
+      "mode": "agent",
+      "steps": [
+        "Create disposable Codex agents for normal native auth, direct OpenRouter and a test-controlled custom inference endpoint. Verify configured provider/route/model and fresh capability evidence.",
+        "Use the controlled endpoint to return 401 while running and at boot, then recover credentials via native UI; separately return connection refusal and non-auth errors. Do not use production provider faults.",
+        "Run the checked-in OpenRouter qualification fixture and a bounded authorized live canary; retain documented limitations by model rather than generalizing tool/cancel support."
+      ],
+      "expected": [
+        "401 becomes NeedsAuth and recovery changes the actual route credential; unreachable endpoints report a distinct actionable failure; non-auth failures do not falsely demand login; UI shows bounded evidence only."
+      ],
+      "cleanup": "Stop fixtures and custom endpoint, delete agents and per-agent secrets; revoke disposable provider credentials through their owner."
+    },
+    {
+      "id": "hermes-route",
+      "title": "Hermes provider selection and source/spend clarity",
+      "mode": "agent",
+      "steps": [
+        "Create a Hermes OpenRouter agent and a Hermes custom-route agent backed by a controlled endpoint. Verify native provider selection uses the actual installed Hermes key.",
+        "Perform one bounded task per route and inspect console source/usage panels with metadata present and deliberately unavailable."
+      ],
+      "expected": [
+        "Native harness uses intended provider; route/source clear; unknown/incomplete spend is not zero or a Kyber dollar estimate; no key values in UI/evidence."
+      ],
+      "cleanup": "Delete agents, stop endpoint; do not retain provider tokens."
+    },
+    {
+      "id": "usage",
+      "title": "Durable observed usage across Claude, Codex and Hermes",
+      "mode": "agent",
+      "steps": [
+        "With PostgreSQL enabled, run one bounded inference per harness with known request identity. Inspect authorized /api/v1/usage/events and /aggregates plus Observed usage UI. Compare to finalized native records, not legacy cumulative context totals.",
+        "Replay an ACK-lost reporter batch; restart reporter/control plane, rotate/truncate source, change configured route and reuse a deleted Agent name. Add corrected late evidence while paging a frozen snapshot.",
+        "Test restricted exact-Agent usage scope, filter consistency across pages, retention/coverage gaps and unavailable database. Observe dashboard/context panels independently of historical billed usage."
+      ],
+      "expected": [
+        "No duplicate billing of rollout totals, stable pagination and corrections, no cross-UID/route attribution, explicit gaps/unavailable status. No LiteLLM pricing path or dollar estimates restored; rates/evidence limits documented."
+      ],
+      "cleanup": "Delete owned Agents and fixtures; retain only sanitized counts/cursors and scope decisions, no prompts/raw records."
+    },
+    {
+      "id": "resources",
+      "title": "Safe CPU/memory resizing and lifecycle intent",
+      "mode": "agent",
+      "steps": [
+        "For each harness record PVC UIDs and sentinel hashes; use resource-options/set-resources for running and stopped agents. Increase/decrease CPU and memory; verify new pod requests/limits.",
+        "Test invalid quantities, capacity race, sidecar allowance, quota/LimitRange denial, unavailable Machine, MemoryExhausted recovery and NeedsAuth/DiskExhausted preservation."
+      ],
+      "expected": [
+        "Accepted resize restarts only as documented with same disk; stopped stays stopped; rejected edits leave intent/allocation unchanged; safety gates remain."
+      ],
+      "cleanup": "Restore disposable allocations or delete fixtures; verify quotas released."
+    },
+    {
+      "id": "disk-expand",
+      "title": "CSI in-place disk growth and unsupported local-path",
+      "mode": "agent",
+      "steps": [
+        "On GKE CSI use disk-options/increase-disk on running and stopped fixture agents. Record claim/PV UIDs, filesystem capacity, sentinels and restart count; wait for actual mounted expansion.",
+        "Reject shrink and generic PATCH disk mutation. Test denied quota and unfulfilled-target retry with isolated fixtures. On local-path verify explicit unsupported/soft reservation semantics. Qualify EBS separately before claiming EKS live support."
+      ],
+      "expected": [
+        "Same PVC/PV and files preserved, real filesystem grows before success, stopped helper unprivileged; no disk replacement/deletion. EKS fixture tests are not live EKS qualification."
+      ],
+      "cleanup": "Delete grown fixture disks and capacity helper pods; verify provider deletion. EKS unavailable is blocked, never silently passed."
+    },
+    {
+      "id": "machine-disk",
+      "title": "External PVCs do not consume Machine boot-disk budget; Agent usage retained",
+      "mode": "agent",
+      "steps": [
+        "On CSI-backed Machine create Agent disk requests exceeding its boot disk but within provider quota, verify placement. Delete one Agent then create replacement with same request.",
+        "Read individual agent allocated/used/free disk metrics before/after writes and restart. Repeat capacity accounting on local-path/shared storage profile."
+      ],
+      "expected": [
+        "External disks are not subtracted from Machine boot capacity; deletion releases logical reservation; Agent disk reporting remains accurate/fresh; local-path remains constrained by shared backing."
+      ],
+      "cleanup": "Delete fixtures and confirm claim/PV/provider disks absent; no machine boot disk resized."
+    },
+    {
+      "id": "access",
+      "title": "Exact scopes, terminal isolation, sensitive reads and CSRF",
+      "mode": "agent",
+      "steps": [
+        "Use disposable admin and named integration credentials with disjoint exact Agent/Machine grants. Exercise empty scopes, agents:exec vs machines:exec, secret list/read/write separately, logs vs transcripts, usage and unclassified routes.",
+        "Verify denial precedes backend lookup; check no-store, browser same-origin mutation checks and key inventory clearing on denied refresh. Open terminal/log/task streams and signed archive download, then revoke/change grants and observe bounded recheck.",
+        "Verify /operator-credentials/current identity, generation strings and responding Pod UID; duplicate key selection and ambiguous browser sessions follow documented behavior."
+      ],
+      "expected": [
+        "403 and exact resource isolation on all aliases; lifecycle never grants exec; no sensitive data after revocation; download links do not outlive authority; administrator-only controls stay gated."
+      ],
+      "cleanup": "Close streams, revoke only disposable keys, remove fixtures; never rotate installation/operator production credentials."
+    },
+    {
+      "id": "audit",
+      "title": "Durable admission, history, coverage and failure behavior",
+      "mode": "agent",
+      "steps": [
+        "On isolated installation exercise one allowed/denied terminal, secret, lifecycle, resource and archive operation, including failed lookup. Compare decision, intent, completion and per-key observed-use panels.",
+        "Interrupt test database before sensitive admission; verify 503 and no backend effect while authentication/version remain available. Restore DB; simulate completion ACK loss and retention/queue overflow with deterministic tests."
+      ],
+      "expected": [
+        "Admission durable before effect; unknown completion remains unknown without automatic mutation replay; history omits secrets, bodies, raw paths and IPs; usage partial coverage never reads as false zero."
+      ],
+      "cleanup": "Restore DB/fault injection, close streams and remove test records through disposable installation teardown."
+    },
+    {
+      "id": "credential-adoption",
+      "title": "Explicit key authority adoption and interrupted setup",
+      "mode": "agent",
+      "steps": [
+        "Use a dedicated disposable Helm installation with PostgreSQL and multiple replicas. Install the CI-published main-channel OCI chart 1.8.0-106-g3ace6ff and record its digest, publisher credential-release-image assertion and exact candidate image. This existing main-channel artifact supports pre-release acceptance without creating a semver tag. Verify upgrade alone leaves configuration authoritative and source snapshots/replica acceptance pinned.",
+        "Use Settings \u2192 Manage existing keys in Kyber with test-only keys. Confirm stable identities, actual accepted duplicate selection, no material disclosure and retained browser-session deadlines. Verify explicit confirmation performs authority transfer.",
+        "Fault-inject worker termination, lost admission/response, pending/replacement Job, changed source and DB outage only in disposable installation. Use original operation lookup and supported Continue setup; GET/pending polling must never replay/fence.",
+        "After selection replace control plane, remove only a test authority marker under isolated fault testing, and verify fail closed rather than configuration fallback. Exercise compatible upgrade guard and recovery readiness; never age-expire a reservation."
+      ],
+      "expected": [
+        "Complete worker protocol only when chart/image support it; unknown effects remain pending, missing termination evidence blocks retry, durable seal and outbox retained. Configuration keys cease granting after explicit handoff. If the official main-channel chart/image assertion is absent or mismatched, report blocked; do not fabricate a publisher annotation or bypass preflight."
+      ],
+      "cleanup": "Destroy dedicated adoption installation and all owned Jobs/Secrets/DB volumes; no shared-dev credential adoption or rollback marker deletion."
+    },
+    {
+      "id": "credential-management",
+      "title": "Named managed keys, recovery and credential maintenance UX",
+      "mode": "agent",
+      "steps": [
+        "On the adopted disposable installation prepare/create a named integration key, save once in memory, edit grants, rotate that key, revoke it; verify original key invalidation and last non-expiring admin protection.",
+        "Lose one response and use original operation lookup, inspect pending inventory and explicit reconciliation only after known stopped writer. Test stale If-Match and connection changes in forms; dry-run upgrade logs must omit credentials.",
+        "Inspect maintenance details, Check recovery, Resolve recovery and audit/outbox delivery with acknowledgement failure. Test an unsupported/blocked upgrade; do not remove maintenance Secrets manually."
+      ],
+      "expected": [
+        "One-time material never cached/logged, no automatic mutation retry, stale writes rejected, late CAS fenced only by explicit authorized recovery; pending never falsely success/failure; journal delivery precedes pruning."
+      ],
+      "cleanup": "Revoke disposable named keys and tear down isolated installation; retain only sanitized operation IDs/outcomes."
+    },
+    {
+      "id": "reasoning",
+      "title": "Native reasoning effort for all harnesses and version/model changes",
+      "mode": "agent",
+      "steps": [
+        "For Claude Code, Codex and Hermes obtain fresh current-pod native model evidence. In Runtime settings select an advertised effort and Default; record native applied configuration, same PVC, restart/no-op semantics.",
+        "Exercise pinned supported version, latest resolution (where supported), model change, invalid/empty/stale choices, replaced pod/Agent name, failed installation and custom route. Switch harness and verify old model/version/effort reset."
+      ],
+      "expected": [
+        "Only fresh bound native options permit overrides; launcher revalidates before boot, never silently clamps/drops. Default recovers even without metadata; user-owned configuration preserved; Hermes version comes from image."
+      ],
+      "cleanup": "Reset effort and remove only test Agents; no fleet defaults changed."
+    },
+    {
+      "id": "templates",
+      "title": "Identity template source independent of GitHub owner",
+      "mode": "agent",
+      "steps": [
+        "Configure a disposable test source template and a different destination user/org with authorized GitHub App. Create agents from wizard and API; verify /config source preview, submitted source and actual generated contents/destination.",
+        "Exercise explicit API template override, default/fallback compatibility and invalid configured slug at chart/startup. Never create repos in an unrelated account."
+      ],
+      "expected": [
+        "Source follows identityRepo.defaultTemplate independently of defaultOwner; no personal user/org inferred as destination/source. Documented upstream fallback remains intentional."
+      ],
+      "cleanup": "Remove disposable repos only if explicitly owned/authorized; otherwise record cleanup owner and block closeout. Remove Agents/secrets; restore test config."
+    },
+    {
+      "id": "restore-ui",
+      "title": "Migration notices only when actionable",
+      "mode": "agent",
+      "steps": [
+        "With disposable archive/import fixtures inspect queued, running, failed, completed, canceled and expired restore records, including an oversized cutover checklist. Verify normal General screen after completed migration."
+      ],
+      "expected": [
+        "Only queued/running/errors show actionable status; completed/canceled/expired and cutover text do not remain on screen. API import history and credential exclusions still work."
+      ],
+      "cleanup": "Delete fixture archives/agents and download links; verify archive hold released."
+    },
+    {
+      "id": "activity",
+      "title": "Trusted native work and collapsible dashboard sections for all runtimes",
+      "mode": "agent",
+      "steps": [
+        "For Claude Code, Codex and Hermes record true native turns, idle, stopped, disconnected and stale observer states. Run foreground work, native asynchronous shell/background handoff, parallel child work and final completion.",
+        "Restart status sidecar and replace pod, replay stale epochs/sequences, inject observation outage. Observe active-to-idle lease expiry and recently-active timestamps during a long task. Expand/collapse each dashboard section and navigate rows."
+      ],
+      "expected": [
+        "Stopped not classified as working; background work counted through native inventory, stale evidence not proof of activity; no pinballing during live work; timestamps current. Coverage/unsupported pins explicitly visible. Counts, avatars, focus and collapsed content stay coherent."
+      ],
+      "cleanup": "Terminate owned background shells/children and verify quiescence before deleting fixtures; remove observer fault injection."
+    },
+    {
+      "id": "mobile",
+      "title": "Readable responsive dashboard and native sign-in UI",
+      "mode": "agent",
+      "steps": [
+        "Use live embedded UI and a test Holocron deployment at 320,390,430,1024,1440px with populated cards, long requests/URLs and agent names. Check touch/keyboard navigation, section disclosures and row movement focus.",
+        "Expand request text and verify every character accessible without page overflow; confirm actions do not accidentally navigate Agent link. Repeat after rotation/reload/service-worker update."
+      ],
+      "expected": [
+        "Single-column mobile layout, no horizontal document overflow or inaccessible truncated text, independently scrollable/expandable content, usable tap targets and focus recovery."
+      ],
+      "cleanup": "Close browser sessions, delete screenshots containing sensitive content; preserve sanitized screenshots by viewport."
+    },
+    {
+      "id": "signin",
+      "title": "Native authentication recovery without Shell across harnesses",
+      "mode": "agent",
+      "steps": [
+        "Claude: reproduce Running with real Not logged in \u00b7 run /login, including legacy missing seed marker. Use header Sign in, interruption confirmation, actual provider HTTPS link, native code form, manual paste and clipboard-denied path on phone; invalid/expired code and Start again. Human consent is required; no shell and no code in evidence.",
+        "Verify real authorization HTTP 204, replacement pod Running, native auth status loggedIn and CLI prompt gone. Restart again; new browser grant wins once, same login ID preserves subsequent native refresh rotations.",
+        "Codex: device-auth and API-key recovery; Hermes: OpenRouter API-key recovery. Verify custom routes excluded, late clipboard/connection/mode changes cannot reuse stale PKCE/code, and later NeedsAuth starts a fresh attempt."
+      ],
+      "expected": [
+        "Smooth native flow; actual authentication recovers, not just card dismissal. Remote Claude still needs provider code return. All three harnesses retain supported flows and matching images; no auth material/browser storage leakage."
+      ],
+      "cleanup": "Delete disposable auth Agents, all per-agent Secrets/PVCs/PVs/provider disks; close consent/browser session; retain status booleans/UIDs only."
+    },
+    {
+      "id": "delivery",
+      "title": "Embedded and independently hosted Holocron package boundary",
+      "mode": "agent",
+      "steps": [
+        "Verify @matty-v/kyber-pwa-views 0.85.0 publication and actual built package version. Prepare/review Holocron dependency+lock update and deploy only its authorized test target.",
+        "Against the pinned test cluster verify all changed shared screens in both embedded and hosted clients, desktop and mobile: sign-in, activity, usage, credentials, sizing, effort, templates, migration notices. Exercise navigation/session isolation across cluster changes."
+      ],
+      "expected": [
+        "Both hosts use intended package and behave consistently; refreshing embedded cluster never counts as hosted deployment. Missing test-host access is blocked, never delivered."
+      ],
+      "cleanup": "Remove test host previews/sessions through supported workflow; production remains unchanged."
+    },
+    {
+      "id": "dependency-runtime",
+      "title": "Runtime/network build upgrades and tunnel connectivity",
+      "mode": "agent",
+      "steps": [
+        "Inspect candidate builds/scans for Go/Kubernetes/uv, jose, OpenTelemetry, browser tooling and patched matchers. On test installation verify API startup, telemetry without credential contents, and routing through candidate cloudflared 2026.10.3.",
+        "Verify service worker offline/cache update and major navigation paths with the candidate compiled assets. Compare release image architecture inventory; no stale mutable latest evidence."
+      ],
+      "expected": [
+        "No known patched dependency reintroduced; tunnel reaches healthy candidate and TLS works; PWA assets/update route correctly. Exact candidate CI/scans retained."
+      ],
+      "cleanup": "Remove isolated tunnel/preview and test cache sessions; do not rotate shared tunnel credentials."
+    },
+    {
+      "id": "eval-docs",
+      "title": "Ori evaluation remains opt-in and externally isolated",
+      "mode": "agent",
+      "steps": [
+        "Review Ori spike/compatibility/canary docs against code and manual-only workflow. Run fixture/preflight validation without model calls on a disposable external runner if exact pinned tools are available.",
+        "Verify no push/PR/schedule executes paid model evaluation and no runtime is advertised as integrated. If exercising provider calls later, require dedicated capped key and separate cost approval; retain aggregate-only provenance."
+      ],
+      "expected": [
+        "No unintended model calls, model changes, credential copy or production PVC access. Documentation-only spikes are labeled investigation; opt-in job remains isolated with explicit cost boundaries."
+      ],
+      "cleanup": "Destroy external fixture workspace; retain aggregate-only evidence. Do not start paid sweep as part of default smoke."
+    },
+    {
+      "id": "cleanup",
+      "title": "Release-test resource and evidence closeout",
+      "mode": "agent",
+      "steps": [
+        "Inventory run-owned Agents, Machines, pods, Jobs, PVC/PVs, archives, GitHub template repos, GCP disks/pools, test credentials and isolated DBs before testing.",
+        "After all tests remove owned resources via normal controllers, verify underlying provider deletion and background work stopped; retain evidence and failure/recovery notes. Audit git worktrees, clean/pushed branches and task disk usage."
+      ],
+      "expected": [
+        "Zero orphaned run-owned resources; unresolved cleanup blocks approval. Canonical checkout and small sanitized evidence only. Test credentials revoked by their owner; authorized shared tooling untouched."
+      ],
+      "cleanup": "This is the cleanup gate itself; list any retained active resource and explicit owner/expiry."
+    }
+  ],
+  "changes": [
+    {
+      "sha": "e1b4b1ab7a3dfb34cf8759c08be74b9990b37bf7",
+      "pr": 302,
+      "subject": "feat(pwa): agent avatars on the Dashboard's Recently active and Terminal peek (#302)",
+      "cases": [
+        "activity",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "048d107a8f29104d0ed78a1442b507599f16b96c",
+      "pr": 308,
+      "subject": "fix(images): task receipts and cron arming survive Claude Code's paste wrapper (#308)",
+      "cases": [
+        "tasks-cron",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "eb6e3c4459e06b3d89d5b65c9c8e38a1c08b529a",
+      "pr": 309,
+      "subject": "fix(lifecycle): recover agents after node replacement (#309)",
+      "cases": [
+        "lifecycle",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "4deeea732a476302441d68320273fe778a958702",
+      "pr": 310,
+      "subject": "feat(console): clarify Hermes OpenRouter source and spend (MAT-107) (#310)",
+      "cases": [
+        "hermes-route",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "c45c83b51eb8680a46c5705a71ce12c6200b1730",
+      "pr": 312,
+      "subject": "docs: Ori Eval workflow spike and cost gate (MAT-109) (#312)",
+      "cases": [
+        "eval-docs",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1709aad49bdb9bcf9647a93d6553331eb9d24013",
+      "pr": 313,
+      "subject": "docs: assess Ori Code runtime fit (MAT-111) (#313)",
+      "cases": [
+        "eval-docs",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "cd517ba717d0a01c53496e17a753ec4fce65b62e",
+      "pr": 317,
+      "subject": "fix(codex): surface endpoint 401 as NeedsAuth (#317)",
+      "cases": [
+        "codex-routes",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "0feca827519064ac504825bdcc474e9237976d3c",
+      "pr": 266,
+      "subject": "fix(hermes): look up the custom provider under the key Hermes actually uses (#266)",
+      "cases": [
+        "hermes-route",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "ca14daabdea6c7df1a3b9ffac255fcc8d9f2a52d",
+      "pr": 306,
+      "subject": "chore(deps): Bump astral-sh/uv in /images/hermes (#306)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "15d7663225a7dc8377cf77e82e51531e89de525d",
+      "pr": 305,
+      "subject": "chore(deps): Bump the k8s group across 1 directory with 4 updates (#305)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1f8b750454f1db4d3860b79e9d5620ec87047ee7",
+      "pr": 307,
+      "subject": "chore(deps): Bump the go-minor-patch group across 1 directory with 8 updates (#307)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "3cb7df8da8bd20fd7d6170d25257f38e13a1e16d",
+      "pr": 294,
+      "subject": "chore(deps-dev): Bump vitest from 4.1.11 to 5.0.1 (#294)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "34a058d9bbaf6640874d7b7f729a254dbed30d9a",
+      "pr": 303,
+      "subject": "chore(deps): Bump undici from 8.10.0 to 8.11.2 (#303)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "0fd30d1c6e924d83e40929a656002f680a125f7e",
+      "pr": 314,
+      "subject": "chore(deps): Bump source-map-js from 1.2.1 to 1.2.2 (#314)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "9c957f73f03e6f71c27a1ddabe4a8744406d78fb",
+      "pr": 315,
+      "subject": "chore(deps): Bump brace-expansion (#315)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "2cbce70d3dce6e3621b09f4bee92138454882ac5",
+      "pr": 316,
+      "subject": "feat(eval): opt-in external Ori comparison job (MAT-110) (#316)",
+      "cases": [
+        "eval-docs",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "80ad1cbe482aa45b7eb90d931d7251ab84705534",
+      "pr": 318,
+      "subject": "MAT-113: detect live Codex endpoint credential rejection (#318)",
+      "cases": [
+        "codex-routes",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "d22c3c1d41eab3a565152612fe9135c5f745c494",
+      "pr": 311,
+      "subject": "docs(spike): Ori Harness compatibility matrix and canary plan (MAT-106) (#311)",
+      "cases": [
+        "eval-docs",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "d5dc0fc79c8e795d40386342ba4a699f531e7bd0",
+      "pr": 321,
+      "subject": "Refresh provider rates and repair refresh PR detection (#321)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "bd54516c61cb1a75a9fe47bac4c35d989d79d971",
+      "pr": 320,
+      "subject": "Fix Codex endpoint auth recovery in NeedsAuth (#320)",
+      "cases": [
+        "codex-routes",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "3d50b12024825b568597191af3c57dfffbacfc95",
+      "pr": 322,
+      "subject": "MAT-108: Expose direct Codex OpenRouter route (#322)",
+      "cases": [
+        "codex-routes",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "87f8de1a14487611008b7f7abdcae94495acb90b",
+      "pr": 323,
+      "subject": "MAT-114: keep capabilities current after hot jobs edits (#323)",
+      "cases": [
+        "tasks-cron",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "b99aafba77e68ebb52e4c5ba2c4439b55b17ac44",
+      "pr": 325,
+      "subject": "test(codex): record route error classification evidence (#325)",
+      "cases": [
+        "tasks-cron",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "c48c8d7caa9e707925c37fe18f1dc1ed51320c88",
+      "pr": 326,
+      "subject": "MAT-115: Show bounded Codex OpenRouter model evidence (#326)",
+      "cases": [
+        "codex-routes",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "ee8a662c513dda38b247eca80808089d27eb406f",
+      "pr": 327,
+      "subject": "MAT-115: Correct GPT-4.1 Mini cancellation evidence and acknowledgment guidance (#327)",
+      "cases": [
+        "tasks-cron",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "b3034ca3b7243736bfe175cf3d3a48f4eafd5635",
+      "pr": 328,
+      "subject": "MAT-118: Omit mutation-only cancel applied from task reads (#328)",
+      "cases": [
+        "tasks-cron",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "6b977d6c48b677ec2ed5066cc58165bf07c1cabe",
+      "pr": 329,
+      "subject": "fix(codex): report unreachable inference endpoint at boot (#329)",
+      "cases": [
+        "codex-routes",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "83ccb57805406a45b0e291bd73b97fe5d25a4943",
+      "pr": 324,
+      "subject": "docs(metrics): propose local usage metadata contract (MAT-117) (#324)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "d3c51b2d9d84008708ac8a54ea9c7b2a2aca11e1",
+      "pr": 330,
+      "subject": "MAT-119: Normalize local usage evidence from harness records (#330)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1e97f9b9f2f58e7202ab030f32ac98e4eee3049c",
+      "pr": 331,
+      "subject": "MAT-120: Persist usage evidence and durable source acknowledgments (#331)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1dd1fa0ddbf6db99959da6ebb044706c48e0b832",
+      "pr": 332,
+      "subject": "MAT-120: Maintain corrected daily usage aggregates and retention (#332)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "c99ad128cbf9b27db6b2e55bf9499f3f864f2e38",
+      "pr": 333,
+      "subject": "MAT-123: Assign opaque per-Agent usage route IDs (#333)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "29e731a49f21fd0d00d4084c06e37d5df7eaf061",
+      "pr": 334,
+      "subject": "MAT-121: Capture Claude finalized usage with durable cursors (#334)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1e07259a08769c45df94fb4bc09289bb60b57c84",
+      "pr": 335,
+      "subject": "MAT-123: Stamp agent pods with configured usage route (#335)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "2b01d7152efa70a56719059c08c4c922446968b7",
+      "pr": 339,
+      "subject": "MAT-121: Ingest Claude finalized usage with durable ACKs (#339)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "90a826f59754a430f9ccc43cd6e151a16bd4cbaa",
+      "pr": 337,
+      "subject": "feat(metrics): collect Hermes calls with durable usage cursors (#337)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "160bf76a9649b82c8e365f749975c4af02ee4619",
+      "pr": 338,
+      "subject": "MAT-122: Derive Codex usage from durable rollout totals (#338)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "cafc3e7fe898cfaf2996980cb22083e6bc35dd36",
+      "pr": 343,
+      "subject": "feat(usage): expose authorized event and daily reads with stable cursors (#343)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "3d31335c1236fdf4129dfeba9ba81b9be2411173",
+      "pr": 341,
+      "subject": "MAT-117: Show observed usage without dollar estimates (#341)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "72ce3f3212f99438c5421c86e3b12a287651f038",
+      "pr": 342,
+      "subject": "MAT-117: Remove LiteLLM pricing and legacy token cost path (#342)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "7d8d4c9d17383e8a6459a66c8cd2a0d3417c5902",
+      "pr": 347,
+      "subject": "docs(metrics): close out MAT-117 design and correct panel sources (#347)",
+      "cases": [
+        "usage",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "27672710d9c8a0734f40e3fb842b798a0edc284c",
+      "pr": 352,
+      "subject": "fix(chart): allow GCE PD volume expansion (#352)",
+      "cases": [
+        "disk-expand",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "696fd0df7b45255e3046c10fc339177fee8bf911",
+      "pr": 353,
+      "subject": "MAT-133: safe agent CPU and memory reallocation (#353)",
+      "cases": [
+        "resources",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "c6625b80e72ccfc12cd8512f1ec20a746594cd36",
+      "pr": 355,
+      "subject": "MAT-132: Increase Agent disks safely in place (#355)",
+      "cases": [
+        "disk-expand",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "e784369ac9e097c1440530a4bd1c77a24440eb3c",
+      "pr": 357,
+      "subject": "fix: restrict installation key rotation to administrators (#357)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "d8fb0e9b718f7cebcb594d222d5ad41dbd0f9d5d",
+      "pr": 358,
+      "subject": "fix: deny restricted credentials on unclassified operator routes (#358)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "39bb69eae197468522b73d5cb0dfe41c025311a3",
+      "pr": 359,
+      "subject": "feat: show operator credentials and effective access in Settings (#359)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "73de466fb45c022a0871c979a1b617631bf3a79e",
+      "pr": 360,
+      "subject": "feat: authorize terminals by exact Agent and Machine grants (#360)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "a42d01a3a7f7c0ee5696c6da4ab96aac081f7ed6",
+      "pr": 361,
+      "subject": "MAT-95: enforce explicit sensitive-data permissions (#361)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "a9b2482d7fce1a4925f06be15b96b0d780620e14",
+      "pr": 362,
+      "subject": "MAT-97: add durable security audit persistence (#362)",
+      "cases": [
+        "audit",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "5f20929ccd4d41f822496f23cccfa9bb9a156a52",
+      "pr": 351,
+      "subject": "chore(deps-dev): Bump vite from 8.2.2 to 8.3.5 (#351)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "7abdf7a734cc7828d069e9e5a382b777f9fcf3d7",
+      "pr": 354,
+      "subject": "chore(deps): Bump @vitest/mocker and vitest (#354)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "2170df83a8c3c159da9b0f9281efe4af7e61880d",
+      "pr": 364,
+      "subject": "Audit sensitive access before backend effects (#364)",
+      "cases": [
+        "audit",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "ed2da0e751182da25a0eb38184cb8ae9eee365bc",
+      "pr": 366,
+      "subject": "fix(deps): patch fast-uri host normalization (#366)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "79c63b6cde4431bc2e96ee19fdc22cff76a30a55",
+      "pr": 367,
+      "subject": "Add administrator security history API (#367)",
+      "cases": [
+        "audit",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "56509f46dbea45f7d4e0d6fd0c88a5e503123dd5",
+      "pr": 368,
+      "subject": "Show recent operator access in Settings (#368)",
+      "cases": [
+        "audit",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "06be23bd53a0ba835766e2a3dc4e8d50861c322d",
+      "pr": 369,
+      "subject": "Add operator credential store foundation (#369)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "9a74e51d65873d29a817dd4ef21679512589f6a4",
+      "pr": 370,
+      "subject": "Bind operator credential adoption to durable registry identity (#370)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "453b0a194bf0681e0ae10cf1833155fa742b5219",
+      "pr": 371,
+      "subject": "Resolve current credential grants and isolate browser sessions by key (#371)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "572f3a579687674477ad4a2963f43cc4387b57e2",
+      "pr": 372,
+      "subject": "Enforce current operator access on active streams (#372)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "21a22c7db9859b5acedb8716ebff752e2538d51f",
+      "pr": 373,
+      "subject": "Bind archive downloads to current operator credential access (#373)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "89107f5ed4bd92f1182d9ae324f10450505e2ac0",
+      "pr": 376,
+      "subject": "Require durable audit for management and archive operations (#376)",
+      "cases": [
+        "audit",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "a84978ebf3e0ccd4336991c3ccee97cade8d0783",
+      "pr": 377,
+      "subject": "Reserve credential maintenance before binding authority (#377)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "3d59aa75acee54ce33d01297d38eb4aac1ed5af4",
+      "pr": 378,
+      "subject": "Keep upgrade dry-run credentials out of Job logs (#378)",
+      "cases": [
+        "credential-management",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "6f1f58c6af22090e25ebf5c7d1bed6075dff1b41",
+      "pr": 379,
+      "subject": "Prepare guarded upgrades and rollback for credential adoption (#379)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "04ab518ac0d7e65b487c1a4bb1ce38fb89221d2d",
+      "pr": 380,
+      "subject": "Prepare safe credential adoption and uncertain-write fencing (#380)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "7bd2d518da205cd3cada1a11464aa13007762b10",
+      "pr": 381,
+      "subject": "Persist credential change admission and recovery outcomes atomically (#381)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "8ac7878ce84b29eac76ea1d25de5f859b8b08b7e",
+      "pr": 382,
+      "subject": "Add audited operator key management and interrupted-change recovery (#382)",
+      "cases": [
+        "credential-management",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "943138bd6920bac415879a935a0a9948dc7ceab0",
+      "pr": 383,
+      "subject": "Add staged admin key management and recovery UI (#383)",
+      "cases": [
+        "credential-management",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "a6e3d2171497bea218ce83c837ef1fabf4e7f904",
+      "pr": 384,
+      "subject": "Confirm credential audit delivery before compacting recovery records (#384)",
+      "cases": [
+        "credential-management",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1a9a4e953c6407228e0543ac9df5b6d281f6a0f1",
+      "pr": 386,
+      "subject": "Show observed operator key activity and coverage (#386)",
+      "cases": [
+        "audit",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "ca31b992981d11868340de1ce74e8809f40ced7d",
+      "pr": 387,
+      "subject": "Show credential maintenance blocks in Settings (#387)",
+      "cases": [
+        "credential-management",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "3480cc2e3888b94855cc2a7a51e0217c65571a25",
+      "pr": 388,
+      "subject": "Build verified recovery for credential maintenance (#388)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "fc194f09636d0dc58f6ee88d364d35dedcd0dc76",
+      "pr": 389,
+      "subject": "Retain credential maintenance evidence until verified release (#389)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "6d0589e7fd85b38abc772597927f70ea1e4b6ab1",
+      "pr": 391,
+      "subject": "Expose current credential identity and grants for adoption verification (#391)",
+      "cases": [
+        "access",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "7a9f3a99417f2a94e791674345e04683a9b414d2",
+      "pr": 392,
+      "subject": "Stage private version-pinned credential source snapshots (#392)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "4cefef89c00ffc0c9603f41c21b9e4aa21d0c787",
+      "pr": 393,
+      "subject": "Preserve adoption identities when reconstructing an interrupted handoff (#393)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "de02930e803ef4454c889ad26463fd0b16d5393c",
+      "pr": 394,
+      "subject": "Verify loaded credential access before adoption (#394)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "72850da1dda9957c004651c88c6417b0c3019036",
+      "pr": 395,
+      "subject": "Journal credential adoption and uncertain create outcomes (#395)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "8e652363d42fd4e352120c51f65121e5f2d80f85",
+      "pr": 396,
+      "subject": "Complete explicit operator key setup and supervised recovery (#396)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "17321efd774b61decf5cea946901559cdf7f2378",
+      "pr": 397,
+      "subject": "Align operator key guides with managed credentials and enforced access (#397)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "9d382ead5b73526fb4691acd5a0875cd6e31b6d0",
+      "pr": 398,
+      "subject": "Clarify completed API-key documentation and historical plans (#398)",
+      "cases": [
+        "credential-adoption",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "e6741894fe48323873b7d5f3643ba3028f71d929",
+      "pr": 402,
+      "subject": "Preserve native Codex reasoning-effort catalog evidence (#402)",
+      "cases": [
+        "reasoning",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "c249cb55faefe621325b0364de43dafb15146b16",
+      "pr": 403,
+      "subject": "fix(chart): cloudflared 2024.10.0 -> 2026.10.3 (compromised eMudhra intermediates) (#403)",
+      "cases": [
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "e64a6c5b351766bae3c760338522c87150f311d0",
+      "pr": 404,
+      "subject": "feat: add native reasoning effort controls (MAT-48) (#404)",
+      "cases": [
+        "reasoning",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "ad1b2fe827820cb4d5e58deade3ad275ffb03dc4",
+      "pr": 405,
+      "subject": "chore(deps): Bump github.com/go-jose/go-jose/v4 from 4.1.4 to 4.1.6 (#405)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "8dbb8d72be1fa90490adac89ca8146dea9ccd539",
+      "pr": 374,
+      "subject": "chore(deps): Bump undici from 8.11.2 to 8.12.3 (#374)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "7f0d1aaa1446e35dcadae85ac9b61ad95323d874",
+      "pr": 375,
+      "subject": "chore(deps-dev): Bump serialize-javascript from 7.0.5 to 7.1.4 (#375)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "0d9480e7e7b94f9ef61d9ffa1d6b546a1124b34a",
+      "pr": 406,
+      "subject": "docs: require Holocron verification for shared UI delivery (#406)",
+      "cases": [
+        "delivery",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "1f8f83d3f03c8fa30ae6e6cfb4afe0fcbbff1dee",
+      "pr": 407,
+      "subject": "fix(ui): place reasoning effort in agent Runtime settings (#407)",
+      "cases": [
+        "reasoning",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "de28cf4bb985e1a5ab1166bc34eb856c52e67c39",
+      "pr": 409,
+      "subject": "Require coverage of every registered harness for shared Agent changes (#409)",
+      "cases": [
+        "source-conformance",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "fd60a9b3bf109f66ad03977e497331ae11ac6925",
+      "pr": 408,
+      "subject": "Fix native reasoning effort across Codex, Claude Code and Hermes (#408)",
+      "cases": [
+        "reasoning",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "77da83114463495fddc1d8eece8d80fc0ff9ec6e",
+      "pr": 412,
+      "subject": "Replace vulnerable Rollup defaults merger with a bounded clone adapter (#412)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "bcd30657942506768ef411381b5219343b34c242",
+      "pr": 414,
+      "subject": "Upgrade Workbox glob to a patched matcher with manifest compatibility coverage (#414)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "b2bb908489e0e87c5c98c156832f6207776f25c9",
+      "pr": 416,
+      "subject": "fix(storage): exclude external agent PVCs from machine disk capacity (#416)",
+      "cases": [
+        "machine-disk",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "0caa54d04968dd4a655e49704b661d910f9eaea1",
+      "pr": 418,
+      "subject": "fix(identity): configure template sources independently of repository owners (#418)",
+      "cases": [
+        "templates",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "58cffafbf8fbbd23e969a402843f70bc7d72e3d8",
+      "pr": 421,
+      "subject": "chore(deps): Bump go.opentelemetry.io/otel/sdk from 1.46.0 to 1.47.0 (#421)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "c87bfdedb36850a2ba52f7ec66de59540ee79383",
+      "pr": 428,
+      "subject": "fix(pwa): collapse oversized migration checklist details (#428)",
+      "cases": [
+        "restore-ui",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "2f0217676ee9ad939acea52226a41abaae192ceb",
+      "pr": 430,
+      "subject": "fix(pwa): remove permanent migration notices from General (#430)",
+      "cases": [
+        "restore-ui",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "226ad35b3da3f153110a57d72487baf408c15995",
+      "pr": 431,
+      "subject": "fix(activity): report native work across all runtimes and group dashboard activity (#431)",
+      "cases": [
+        "activity",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "37089ced594bd25bcc2e39257cb747cbb4e1f38b",
+      "pr": 435,
+      "subject": "fix(pwa): keep populated dashboard cards inside mobile screens (#435)",
+      "cases": [
+        "mobile",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "2cb962077a19da4a83433df877e0f229a4a07b3c",
+      "pr": 439,
+      "subject": "chore(deps): Bump react-router and react-router-dom (#439)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "2598678baca7c2d981cd4517da2c23837ae14fe8",
+      "pr": 441,
+      "subject": "fix(deps): patch Workbox glob ignore expansion (#441)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "6bad1822e12a18bc51efd9d37f50ded0f0098728",
+      "pr": 443,
+      "subject": "chore(deps): Bump minimatch from 11.0.5 to 11.0.10 (#443)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "a70b264f3d7ceb61b6016e1f3d5a4d63ce158c22",
+      "pr": 442,
+      "subject": "chore(deps): Bump terser from 5.47.1 to 5.51.4 (#442)",
+      "cases": [
+        "source-ui",
+        "dependency-runtime",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    },
+    {
+      "sha": "3ace6ff53314d913770c467f2a5f04a89beb2161",
+      "pr": 444,
+      "subject": "feat(pwa): add native harness sign-in recovery for mobile (#444)",
+      "cases": [
+        "signin",
+        "source-go",
+        "source-integration",
+        "candidate-ci",
+        "upgrade"
+      ]
+    }
+  ]
+}
