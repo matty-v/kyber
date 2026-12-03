@@ -78,7 +78,7 @@ export function AuthorizationCodeFields({ auth, providerName, session, onChange,
           Open {providerName} login ↗
         </a>
       ) : !error && <p role="status" className="text-sm text-text-muted">Preparing sign-in…</p>}
-      <p className="text-xs text-text-muted">Sign in on the provider’s page, copy the authorization code, then return here. Keep this Kyber tab open. No shell is needed.</p>
+      <p className="text-xs text-text-muted">The provider opens in a new tab. Sign in, copy the authorization code, then return here. Keep this Kyber tab open. No shell is needed.</p>
       {ready && <>
         <label htmlFor={id} className="block text-xs font-medium text-text-muted">Paste authorization code</label>
         <textarea disabled={disabled} id={id} value={session.code} rows={3} autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
@@ -86,13 +86,13 @@ export function AuthorizationCodeFields({ auth, providerName, session, onChange,
           placeholder="code#state or full callback URL"
           className="block w-full min-w-0 resize-y rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-base text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none sm:text-sm" />
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => void paste()}>Paste code</Button>
-          <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => { setPrepared(undefined); onChange({ verifier: '', state: '', code: '' }) }}>Start again</Button>
+          <Button type="button" variant="secondary" size="lg" disabled={disabled} onClick={() => void paste()}>Paste code</Button>
+          <Button type="button" variant="ghost" size="lg" disabled={disabled} onClick={() => { setPrepared(undefined); onChange({ verifier: '', state: '', code: '' }) }}>Start again</Button>
         </div>
       </>}
       {error && <div role="alert" className="space-y-2 text-xs text-danger">
         <p>{error}</p>
-        {!ready && <Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => setRetry(value => value + 1)}>Try again</Button>}
+        {!ready && <Button type="button" variant="secondary" size="lg" disabled={disabled} onClick={() => setRetry(value => value + 1)}>Try again</Button>}
       </div>}
     </div>
   )

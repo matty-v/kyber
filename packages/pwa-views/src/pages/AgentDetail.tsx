@@ -628,6 +628,15 @@ export function AgentDetail() {
     return () => { authScope.current++ }
   }, [name, agent?.runtime, agent?.authType, authConnection?.id, authConnection?.baseURL, authConnection?.apiKey])
 
+  useEffect(() => {
+    if (agent?.phase !== 'NeedsAuth') return
+    setReauthSuccess(false)
+    setReauthVerifier('')
+    setReauthState('')
+    setReauthCode('')
+    setReauthError(null)
+  }, [agent?.phase])
+
   const startAgent = useStartAgent()
   const stopAgent = useStopAgent()
   const restartAgent = useRestartAgent()
@@ -672,6 +681,7 @@ export function AgentDetail() {
 
   async function executeAction() {
     if (!pending) return
+    const actionScope = authScope.current
     try {
       // Lifecycle kinds resolve to their API sub-action through
       // lifecycleActionEndpoint, which owns the kind→endpoint mapping beside
@@ -686,9 +696,8 @@ export function AgentDetail() {
       if (action === 'restart-session') await restartAgentSession.mutateAsync(name)
       if (action === 'compact-session') await compactAgentSession.mutateAsync(name)
       if (action === 'sign-in') {
-        const scope = authScope.current
         await forceNeedsAuthAgent.mutateAsync(name)
-        if (scope !== authScope.current) return
+        if (actionScope !== authScope.current) return
         selectSection('overview')
       }
       if (action === 'force-needs-auth') await forceNeedsAuthAgent.mutateAsync(name)
@@ -722,7 +731,7 @@ export function AgentDetail() {
         return
       }
     } finally {
-      setPending(null)
+      if (actionScope === authScope.current) setPending(null)
     }
   }
 
@@ -909,7 +918,7 @@ export function AgentDetail() {
                         Sign in and resume
                       </Button>
                       {reauthError && (
-                        <p className="text-xs text-danger bg-danger/10 rounded-lg px-3 py-2">
+                        <p role="alert" className="text-xs text-danger bg-danger/10 rounded-lg px-3 py-2">
                           {reauthError}
                         </p>
                       )}

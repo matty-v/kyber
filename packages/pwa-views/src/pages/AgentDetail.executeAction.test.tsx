@@ -465,3 +465,24 @@ it('ignores a sign-in completion after switching cluster connections', async () 
   expect(screen.getByRole('heading', { name: 'Re-authorization required' })).toBeInTheDocument()
   expect(screen.getByLabelText('Paste authorization code')).toHaveValue('')
 })
+
+it('offers a fresh login after an agent needs authentication a second time', async () => {
+  vi.clearAllMocks()
+  const user = userEvent.setup()
+  reauthorizeOAuth.mutateAsync.mockResolvedValueOnce(undefined)
+  const snapshot = (phase: Agent['phase']) => ({ data: { ...needsAuthAgent, authType: 'oauth', phase }, isLoading: false, error: null }) as ReturnType<typeof useAPIModule.useAgent>
+  vi.mocked(useAPIModule.useAgent).mockReturnValue(snapshot('NeedsAuth'))
+  function View() { return <MemoryRouter initialEntries={['/agents/lando']}><Routes><Route path="/agents/:name" element={<AgentDetail />} /></Routes></MemoryRouter> }
+  const { rerender } = render(<View />)
+  const oldURL = (await screen.findByRole('link', { name: /Open Claude Code login/ })).getAttribute('href')!
+  await user.type(screen.getByLabelText('Paste authorization code'), 'example-code#' + new URL(oldURL).searchParams.get('state'))
+  await user.click(screen.getByRole('button', { name: 'Sign in and resume' }))
+  expect(await screen.findByText(/Re-authorized successfully/)).toBeInTheDocument()
+  vi.mocked(useAPIModule.useAgent).mockReturnValue(snapshot('Running'))
+  rerender(<View />)
+  vi.mocked(useAPIModule.useAgent).mockReturnValue(snapshot('NeedsAuth'))
+  rerender(<View />)
+  await waitFor(() => expect(screen.getByRole('link', { name: /Open Claude Code login/ }).getAttribute('href')).not.toBe(oldURL))
+  expect(screen.queryByText(/Re-authorized successfully/)).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Paste authorization code')).toHaveValue('')
+})
