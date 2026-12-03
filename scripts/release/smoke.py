@@ -85,7 +85,9 @@ def probe(context, key):
     # No proxy credential forwarding, redirects, cookies, payload logging or mutations.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     for path in ('/healthz', '/readyz', '/api/v1/version'):
-        headers = {'Authorization': f'Bearer {key}'} if path.endswith('/version') else {}
+        headers = {'User-Agent': 'kyber-release-smoke/1.0'}
+        if path.endswith('/version'):
+            headers['Authorization'] = f'Bearer {key}'
         req = urllib.request.Request(context['url'] + path, headers=headers)
         try:
             with opener.open(req, timeout=15) as response:
@@ -229,7 +231,8 @@ def main(argv=None):
         return 0
     if args.action == 'plan':
         for case in m['cases']:
-            print(f"[ ] {case['id']} ({case['mode']}): {case['title']}")
+            label = f"Operator {case['operator_number']}" if 'operator_number' in case else case.get('classification', 'prerequisite')
+            print(f"[ ] {label}: {case['id']} ({case['mode']}): {case['title']}")
         return 0
     if args.action == 'init':
         directory = Path(args.run_dir)
