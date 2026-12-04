@@ -144,4 +144,17 @@ describe('Layout — NavLink/Link under react-router-dom', () => {
     renderLayout('/agents')
     expect(screen.queryByTestId('back-to-host')).toBeNull()
   })
+
+  it('lets the mobile cluster identifier shrink in embedded and hosted headers', () => {
+    for (const backTo of [undefined, { href: '/clusters', label: 'Clusters' }]) {
+      const { unmount } = renderLayout('/agents', backTo)
+      const header = screen.getByRole('banner')
+      const cluster = header.querySelector('[data-testid="cluster-identifier"]')
+
+      expect(cluster).not.toBeNull()
+      expect(cluster).toHaveClass('min-w-0', 'flex-1')
+      expect(cluster?.firstElementChild).toHaveClass('min-w-0', 'truncate')
+      unmount()
+    }
+  })
 })
