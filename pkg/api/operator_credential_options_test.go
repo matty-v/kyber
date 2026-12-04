@@ -3,13 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"github.com/google/uuid"
-	"github.com/matty-v/kyber/pkg/securityaudit"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/matty-v/kyber/pkg/securityaudit"
 )
 
 func TestManagedCredentialPermissionChoicesAreValidAndUnique(t *testing.T) {
@@ -118,6 +120,11 @@ func TestManagedCredentialChoiceAndPendingHTTPRequireCurrentAdmin(t *testing.T) 
 				var options operatorCredentialOptions
 				if json.Unmarshal(w.Body.Bytes(), &options) != nil || options.Version != 1 || options.Namespace != "kyber-system" || len(options.Permissions) != len(managedPermissionLabels) {
 					t.Fatal("invalid permission catalog")
+				}
+				if !slices.ContainsFunc(options.Permissions, func(option operatorCredentialPermissionOption) bool {
+					return option.Scope == string(ScopeUsageRead) && option.Target == "agent"
+				}) {
+					t.Fatal("usage permission must request an Agent target")
 				}
 			}
 			if strings.Contains(w.Body.String(), "fixture") {

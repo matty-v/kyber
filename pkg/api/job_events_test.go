@@ -298,9 +298,12 @@ func TestInternalAPI_JobEvent_Concurrent(t *testing.T) {
 		WithObjects(agent).
 		Build()
 
-	srv := api.NewInternalServer(briefstore.NewMemoryStore(), api.WithKubeClient(fakeClient, "kyber-system"))
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	replicas := make([]*httptest.Server, 2)
+	for i := range replicas {
+		srv := api.NewInternalServer(briefstore.NewMemoryStore(), api.WithKubeClient(fakeClient, "kyber-system"))
+		replicas[i] = httptest.NewServer(srv.Handler())
+		t.Cleanup(replicas[i].Close)
+	}
 
 	const parallel = 20
 	var wg sync.WaitGroup
@@ -312,7 +315,7 @@ func TestInternalAPI_JobEvent_Concurrent(t *testing.T) {
 			// Unique startedAt per call so tests don't accidentally count a single
 			// append twice if dedup logic were ever added.
 			body := fmt.Sprintf(`{"jobName":"morning","startedAt":"2026-04-20T09:%02d:00Z","finishedAt":"2026-04-20T09:%02d:01Z","outcome":"success"}`, i, i)
-			resp, err := http.Post(ts.URL+"/internal/agents/chewie/job-events", "application/json", bytes.NewBufferString(body))
+			resp, err := http.Post(replicas[i%len(replicas)].URL+"/internal/agents/chewie/job-events", "application/json", bytes.NewBufferString(body))
 			if err != nil {
 				errs <- err
 				return
