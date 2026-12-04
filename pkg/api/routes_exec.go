@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/remotecommand"
 )
@@ -123,15 +122,13 @@ func (s *Server) handleMachineExec(w http.ResponseWriter, r *http.Request, name 
 		return
 	}
 
-	// Find node-agent pod.
-	podList, err := s.Clientset.CoreV1().Pods(s.Namespace).List(r.Context(), metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/name=node-agent,kyber.io/machine=" + name,
-	})
+	podName, err := findMachineNodeAgentPod(r.Context(), s.Clientset, s.Namespace, machine.Status.NodeName)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to list pods")
+		slog.Error("failed to find node-agent pod for machine", "name", name, "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to find node-agent pod")
 		return
 	}
-	if len(podList.Items) == 0 {
+	if podName == "" {
 		writeJSONError(w, http.StatusNotFound, "not_found",
 			"no node-agent pod found for machine '"+name+"'")
 		return
@@ -140,7 +137,7 @@ func (s *Server) handleMachineExec(w http.ResponseWriter, r *http.Request, name 
 	// node-agent DaemonSet pod has a single container named "node-agent"
 	// (deploy/helm/kyber/templates/node-agent/daemonset.yaml). Pass it
 	// explicitly so the exec path is single-container-agnostic.
-	s.execIntoPod(w, r, podList.Items[0].Name, "node-agent")
+	s.execIntoPod(w, r, podName, "node-agent")
 }
 
 // execStreamParams returns the standard query-param set for the k8s exec
