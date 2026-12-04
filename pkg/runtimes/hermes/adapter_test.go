@@ -3,6 +3,7 @@ package hermes
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,8 +97,12 @@ func TestSessionCommands(t *testing.T) {
 	if got := strings.Join(a.LivenessProbe().Exec.Command, " "); !strings.Contains(got, "[h]ermes.*chat") {
 		t.Fatalf("LivenessProbe() can match its own probe process: %q", got)
 	}
-	if got := a.LivenessProbe().InitialDelaySeconds; got < 600 {
-		t.Fatalf("LivenessProbe().InitialDelaySeconds = %d, want enough time for durable rootfs migration", got)
+	startup, live := a.StartupProbe(), a.LivenessProbe()
+	if startup.InitialDelaySeconds+startup.PeriodSeconds*startup.FailureThreshold != 1800 {
+		t.Fatalf("StartupProbe() = %+v, want a 30-minute boot window", startup)
+	}
+	if !slices.Equal(startup.Exec.Command, live.Exec.Command) || live.InitialDelaySeconds != 0 || live.FailureThreshold != 3 {
+		t.Fatalf("expected matching process checks and normal liveness after startup; startup=%+v live=%+v", startup, live)
 	}
 }
 
