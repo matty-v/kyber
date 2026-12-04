@@ -103,7 +103,7 @@ kyber_write_managed_config() {
     fi
     kyber_ensure_mode "$_dir" 0755 || return 1
     if kyber_managed_config_writable "$_target"; then
-        cat > "$_target"
+        cat > "$_target" || return 1
     else
         sudo tee "$_target" >/dev/null || return 1
     fi
@@ -115,7 +115,7 @@ kyber_write_managed_config() {
 kyber_append_managed_config() {
     _target="$1"
     if kyber_managed_config_writable "$_target"; then
-        cat >> "$_target"
+        cat >> "$_target" || return 1
     else
         sudo tee -a "$_target" >/dev/null || return 1
     fi
@@ -430,7 +430,7 @@ unset _device_auth_pending
 # durable integration could never be established. Observed on `atlas` with an
 # Atlassian MCP, repeatedly, across restarts.
 #
-# /etc/codex/managed_config.toml is read by Codex underneath the user config,
+# /etc/codex/managed_config.toml takes precedence over user config,
 # is owned by Kyber rather than the agent, and can be rewritten freely because
 # nothing else writes it. Settings placed here also apply to a bare `codex`
 # the agent runs itself, which command-line flags would not cover.
@@ -610,9 +610,14 @@ then
             { kyber_append_managed_config "$KYBER_MANAGED_CODEX_CONFIG"; } || \
             echo "[kyber] WARNING: could not record the model in $KYBER_MANAGED_CODEX_CONFIG" >&2
     fi
+    # The shared app server reads this setting itself. Passing it via -c
+    # would force embedded mode and hide the live session from work inventory.
     if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
         printf 'model_reasoning_effort = "%s"\n' "$KYBER_REASONING_EFFORT" | \
-            { kyber_append_managed_config "$KYBER_MANAGED_CODEX_CONFIG"; } || exit 43
+            { kyber_append_managed_config "$KYBER_MANAGED_CODEX_CONFIG"; } || {
+                echo "[kyber] Could not write reasoning effort to $KYBER_MANAGED_CODEX_CONFIG" >&2
+                exit 43
+            }
     fi
     if [ -n "$KYBER_CODEX_PROVIDER_TOML" ]; then
         printf '%s' "$KYBER_CODEX_PROVIDER_TOML" | \
@@ -629,7 +634,11 @@ then
     fi
     echo "[kyber] Codex managed settings written to $KYBER_MANAGED_CODEX_CONFIG"
 else
-    # Non-fatal: the launch command below still passes --ask-for-approval and
+    if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
+        echo "[kyber] Could not write reasoning effort to $KYBER_MANAGED_CODEX_CONFIG" >&2
+        exit 43
+    fi
+    # With default effort, the launch command below still passes --ask-for-approval and
     # --sandbox explicitly, so a Kyber-started session is unaffected. Only a
     # bare `codex` the agent runs itself would fall back to defaults.
     echo "[kyber] WARNING: could not write $KYBER_MANAGED_CODEX_CONFIG; Codex settings apply to Kyber-launched sessions only" >&2
@@ -890,9 +899,6 @@ fi
 CODEX_ARGS=(--ask-for-approval never --sandbox danger-full-access)
 if [ -n "${CODEX_MODEL:-}" ]; then
     CODEX_ARGS=(--model "$CODEX_MODEL" "${CODEX_ARGS[@]}")
-fi
-if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
-    CODEX_ARGS+=(-c "model_reasoning_effort=\"$KYBER_REASONING_EFFORT\"")
 fi
 if [ -n "${KYBER_STARTUP_PROMPT:-}" ]; then
     CODEX_ARGS+=(-- "$KYBER_STARTUP_PROMPT")

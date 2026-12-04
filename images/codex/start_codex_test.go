@@ -2257,10 +2257,30 @@ func TestStartCodexEffortOverrideAndResetPreserveUserConfig(t *testing.T) {
 	if err := os.WriteFile(userPath, user, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	path := stubBin(t)
+	tmux := filepath.Join(strings.SplitN(path, ":", 2)[0], "tmux")
+	if err := os.WriteFile(tmux, []byte("#!/bin/bash\nprintf '%s\\n' \"$@\" > \"$TMUX_LOG\"\nexit 99\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, effort := range []string{"high", "max", ""} {
-		out, err := runBoot(t, home, "", stubBin(t), "OPENAI_API_KEY=fixture-no-network", "KYBER_REQUESTED_CODEX_VERSION=0.146.0", "KYBER_REASONING_EFFORT="+effort, "KYBER_MANAGED_CODEX_CONFIG="+config, "CODEX_MODEL=gpt-5.6-sol", "KYBER_CODEX_EFFORT_PROBE="+effortProbe(t, 0))
-		if err != nil {
-			t.Fatalf("effort %q: %v\n%s", effort, err, out)
+		persist := t.TempDir()
+		log := filepath.Join(persist, "tmux.log")
+		out, err := runBoot(t, home, "", path, "OPENAI_API_KEY=fixture-no-network",
+			"KYBER_REQUESTED_CODEX_VERSION=0.146.0", "KYBER_REASONING_EFFORT="+effort,
+			"KYBER_MANAGED_CODEX_CONFIG="+config, "CODEX_MODEL=gpt-5.6-sol",
+			"KYBER_CODEX_EFFORT_PROBE="+effortProbe(t, 0), "KYBER_PERSIST_ROOT="+persist,
+			"SKIP_CODEX_LAUNCH=", "TMUX_LOG="+log, "KYBER_SESSION_RESUME=1")
+		if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 99 {
+			t.Fatalf("effort %q did not reach tmux: %v\n%s", effort, err, out)
+		}
+		for _, name := range []string{"tmux.log", "last-codex-launch.sh"} {
+			launch, err := os.ReadFile(filepath.Join(persist, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(launch), "model_reasoning_effort") {
+				t.Fatalf("%s passes effort on the command line, disabling shared work inventory:\n%s", name, launch)
+			}
 		}
 		data, err := os.ReadFile(config)
 		if err != nil {
@@ -2277,6 +2297,18 @@ func TestStartCodexEffortOverrideAndResetPreserveUserConfig(t *testing.T) {
 		if err != nil || string(original) != string(user) {
 			t.Fatal("agent-owned configuration was modified")
 		}
+	}
+}
+
+func TestStartCodexExplicitEffortRequiresWritableManagedConfig(t *testing.T) {
+	out, err := runBoot(t, t.TempDir(), "", stubBin(t), "OPENAI_API_KEY=fixture-no-network",
+		"KYBER_REASONING_EFFORT=high", "CODEX_MODEL=gpt-5.6-sol", "KYBER_CODEX_EFFORT_PROBE="+effortProbe(t, 0),
+		"KYBER_MANAGED_CODEX_CONFIG=/proc/kyber-not-a-real-dir/managed_config.toml")
+	if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 43 {
+		t.Fatalf("boot without managed effort config: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "Could not write reasoning effort") {
+		t.Fatalf("missing managed effort error:\n%s", out)
 	}
 }
 
