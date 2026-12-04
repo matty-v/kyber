@@ -39,7 +39,7 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(f.STATE, {'mode': 'ok', 'requests': 1, 'rejected': 1})
 
     def test_three_protocols_return_marker_and_usage(self):
-        for path in ('/v1/responses', '/v1/messages', '/v1/chat/completions'):
+        for path in ('/v1/responses', '/v1/messages', '/v1/messages?beta=true', '/v1/chat/completions'):
             with self.subTest(path=path):
                 status, body = self.request(path, {'model': 'fixture-model'}, {'Authorization': 'Bearer ' + f.KEY})
                 self.assertEqual(status, 200)

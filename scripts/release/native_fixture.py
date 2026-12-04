@@ -31,6 +31,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        self.path = self.path.split("?", 1)[0]
         if self.path == '/healthz':
             return self.reply(200, {'fixture': True})
         if self.path == '/stats':
@@ -40,6 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {'error': {'message': 'fixture route not found'}})
 
     def do_POST(self):
+        self.path = self.path.split("?", 1)[0]
         if self.path.startswith('/control/'):
             if self.headers.get('X-Release-Smoke-Control') != 'fixture-control':
                 return self.reply(403, {'error': 'fixture control required'})
