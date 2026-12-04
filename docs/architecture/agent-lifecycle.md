@@ -196,7 +196,7 @@ stateDiagram-v2
     Creating --> Failed: PodScheduleFailed
 
     Starting --> Running: PodReady
-    Starting --> Failed: StartupTimeout / PodScheduleFailed / PodDied / AuthServiceFailed / CredentialSyncFailed
+    Starting --> Failed: StartupTimeout / PodDied / AuthServiceFailed / CredentialSyncFailed
     Starting --> NeedsAuth: OAuthRefreshFailed
     Starting --> MemoryExhausted: OOMKilled
     Starting --> WaitingForMachine: MachinePreempted
@@ -280,7 +280,6 @@ is the authoritative table; it mirrors the `transitions` map in
 | `Creating` | `PodScheduleFailed` | `LogAndEmitEvent` | `Failed` |
 | `Starting` | `PodReady` | `UpdateStatus` | `Running` |
 | `Starting` | `StartupTimeout` | `KillPodAndEmitEvent` | `Failed` |
-| `Starting` | `PodScheduleFailed` | `LogAndEmitEvent` | `Failed` |
 | `Starting` | `PodDied` | `LogAndEmitEvent` | `Failed` |
 | `Starting` | `OAuthRefreshFailed` | `UpdateStatus` | `NeedsAuth` |
 | `Starting` | `AuthServiceFailed` | `EmitEventAutoRestart` | `Failed` |
@@ -585,7 +584,7 @@ silently.
 | Failure | Detected by (event) | Resulting phase / response |
 |---|---|---|
 | Scheduler can't place the pod | `PodScheduleFailed` | `Failed` (log + event) |
-| Pod never becomes Ready in 120s | `StartupTimeout` | `Failed` (kill pod + event) |
+| Scheduled pod exceeds its startup budget | `StartupTimeout` | `Failed` (delete pod, report the budget, charge a retry) |
 | Pod dies unexpectedly while Running | `PodDied` | `Failed` → auto-restart (under retry limit) |
 | Agent container OOM-killed | `OOMKilled` | `MemoryExhausted` (no auto-restart) |
 | Native **sidecar** OOM-killed / flapping (transcript-tailer, kyber-status-sidecar) | reconciler pod-status scan `sidecarOOMOrFlapping` (kyber#584 Phase C) | best-effort **`SidecarOOMRestart` warning alert** via the existing path → `WebhookAlertSink` → Echo Base / Telegram, deduped per escalation. The sidecar still self-heals under `restartPolicy:Always` (kyber#575) — this surfaces it so a memory regression can't hide behind the auto-restart (closes the #575 masking that hid #584). Threshold: restartCount ≥ 3 or an OOMKilled (current or last) termination. Does **not** change agent phase. **Delivery** (kyber#586): the alert is pushed to a receiver only when `KYBER_ALERT_WEBHOOK_URL` is configured; otherwise it is log-only and the control plane warns loudly at startup. The receiver contract (payload/transport/auth) is in `docs/operator/telemetry.md` |

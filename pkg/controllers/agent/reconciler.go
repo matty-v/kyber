@@ -943,10 +943,16 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			message = "The runtime authentication provider or network is unavailable. Kyber will retry within the bounded restart policy; replacing credentials is not the indicated fix."
 		case EventCredentialSyncFailed:
 			message = "The runtime refreshed its credential but could not persist it to Kyber. Kyber will retry within the bounded restart policy; reauthorization may be required if the rotated credential cannot be recovered."
+		case EventStartupTimeout:
+			message = startupTimeoutMessage(pod)
 		case EventRetryLimitReached:
 			message = strings.Replace(agent.Status.Message,
 				"Kyber will retry within the bounded restart policy;",
 				"Automatic retries are exhausted;", 1)
+			if strings.HasPrefix(message, "Agent pod did not become Ready within") &&
+				!strings.Contains(message, "retry limit") {
+				message += " Automatic retry limit reached."
+			}
 		}
 	}
 	if err := r.updatePhase(ctx, agent, result.NextPhase, message, event, pod); err != nil {
@@ -1293,7 +1299,7 @@ func (r *AgentReconciler) classifyEvent(
 			if r.isMachinePreempted(ctx, agent, pod) {
 				return EventMachinePreempted, nil
 			}
-			return EventPodScheduleFailed, nil
+			return EventPodDied, nil
 		}
 		// Pod entered a terminal state during startup (e.g. overlay mount failure,
 		// OAuth token refresh failure, OOM). Detect early instead of waiting for
@@ -1340,10 +1346,8 @@ func (r *AgentReconciler) classifyEvent(
 		if isPodReady(pod) {
 			return EventPodReady, nil
 		}
-		// Check startup timeout. Never preempt the container's declared
-		// liveness budget: large runtimes may be doing a bounded durable-root
-		// migration before their process can exist. Readiness still holds them
-		// out of service throughout that grace period.
+		// Large runtimes may be merging the durable root before their process
+		// can exist. Honor their startup budget while readiness gates service.
 		if agent.Status.LastTransition != nil {
 			if time.Since(agent.Status.LastTransition.Time) > startupTimeoutForPod(pod) {
 				pending, err := r.runtimeAuthenticationPending(ctx, agent)
@@ -1610,7 +1614,7 @@ func (r *AgentReconciler) executeAction(
 
 	case ActionKillPodAndEmitEvent:
 		r.Recorder.Eventf(agent, corev1.EventTypeWarning, "StartupTimeout",
-			"Agent pod did not become Ready within %s", startupTimeoutSeconds)
+			"%s", startupTimeoutMessage(pod))
 		if pod != nil {
 			if err := r.deletePod(ctx, pod, false); err != nil {
 				return 0, err
@@ -2913,6 +2917,10 @@ func (r *AgentReconciler) updatePhase(
 	}
 	agent.Status.Phase = newPhase
 	agent.Status.LastTransition = &now
+	if event == EventStartupTimeout {
+		// Commit the retry charge together with the Failed phase.
+		agent.Status.RestartCount++
+	}
 	if newPhase == kyberv1.AgentPhaseNeedsAuth && event == EventOAuthRefreshFailed &&
 		agent.Spec.Runtime == "codex" && agent.Spec.Inference != nil {
 		// Startup rejects the endpoint key before the live-turn activity
@@ -3350,28 +3358,30 @@ func isPodReady(pod *corev1.Pod) bool {
 	return false
 }
 
-// startupTimeoutForPod keeps the controller's Starting timeout aligned with
-// the kubelet contract. A runtime with a longer liveness grace is explicitly
-// declaring that useful bounded boot work can happen before its process is
-// probeable; deleting the pod sooner guarantees a restart loop.
+func startupTimeoutMessage(pod *corev1.Pod) string {
+	return fmt.Sprintf("Agent pod did not become Ready within %s after startup began.", startupTimeoutForPod(pod))
+}
+
+// startupTimeoutForPod honors a runtime's startup probe or, for existing pods
+// without one, the declared liveness probe budget.
 func startupTimeoutForPod(pod *corev1.Pod) time.Duration {
-	timeout := startupTimeoutSeconds
-	if pod == nil {
-		return timeout
-	}
-	for i := range pod.Spec.Containers {
-		container := &pod.Spec.Containers[i]
-		if container.Name != AgentContainerName || container.LivenessProbe == nil {
-			continue
+	if pod != nil {
+		for _, container := range pod.Spec.Containers {
+			if container.Name != AgentContainerName {
+				continue
+			}
+			probe := container.StartupProbe
+			if probe == nil {
+				probe = container.LivenessProbe
+			}
+			if probe != nil {
+				budget := time.Duration(probe.InitialDelaySeconds+probe.PeriodSeconds*probe.FailureThreshold) * time.Second
+				return max(startupTimeoutSeconds, budget)
+			}
+			break
 		}
-		probe := container.LivenessProbe
-		budget := time.Duration(probe.InitialDelaySeconds+probe.PeriodSeconds*probe.FailureThreshold) * time.Second
-		if budget > timeout {
-			timeout = budget
-		}
-		break
 	}
-	return timeout
+	return startupTimeoutSeconds
 }
 
 // shouldThrottleRestart returns the remaining backoff duration and true if the reconciler

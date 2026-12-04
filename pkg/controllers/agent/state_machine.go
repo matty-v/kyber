@@ -29,7 +29,7 @@ const (
 	EventPodScheduleFailed Event = "PodScheduleFailed"
 	// EventPodReady fires when the pod's readiness probe passes.
 	EventPodReady Event = "PodReady"
-	// EventStartupTimeout fires when the pod has not become Ready within the startup window (120s).
+	// EventStartupTimeout fires when the pod has not become Ready within its startup budget.
 	EventStartupTimeout Event = "StartupTimeout"
 	// EventDesiredStopped fires when an operator sets spec.desiredPhase to
 	// Stopped — the authoritative kill switch (#468). Honored from every phase an
@@ -216,15 +216,6 @@ func NextPhase(current kyberv1.AgentPhase, event Event) (TransitionResult, error
 		},
 		{phase: kyberv1.AgentPhaseStarting, event: EventStartupTimeout}: {
 			Action:    ActionKillPodAndEmitEvent,
-			NextPhase: kyberv1.AgentPhaseFailed,
-		},
-		// If the pod disappears or fails to schedule while Starting (e.g. the
-		// pod was deleted externally, the node went away, or PVC provisioning
-		// failed), transition to Failed so the retry/backoff logic can recreate.
-		// Without these transitions the reconciler hits "invalid transition" and
-		// the agent is permanently stuck.
-		{phase: kyberv1.AgentPhaseStarting, event: EventPodScheduleFailed}: {
-			Action:    ActionLogAndEmitEvent,
 			NextPhase: kyberv1.AgentPhaseFailed,
 		},
 		// A pod that dies DURING startup is a crash like any other, so it takes

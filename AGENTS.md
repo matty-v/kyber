@@ -517,6 +517,12 @@ restarts with full filesystem continuity — though on `local-path` volumes the
 root does NOT survive node replacement. `kubectl exec` does NOT land inside the
 agent's chroot — use nsenter.
 
+Hermes uses a bounded 30-minute startup probe to allow durable-root migration.
+After native startup, its regular liveness probe takes over. The controller uses
+the startup probe budget (or the liveness grace for older pods), charges a retry
+on timeout, and reports that budget in the event and Agent status. Durable-root
+merge progress is in the agent container log.
+
 Identity repos are optional (MAT-53). `Server.identityRepoCapability`
 (`pkg/api/identity_repo_capability.go`) is the one source for both
 `GET /api/v1/config` `identity.supportedModes` and create-time validation;

@@ -303,13 +303,20 @@ upgrade_rootfs() {
         # avoid. A non-empty directory is reported as a conflict instead.
         if [ -d "$root/$p" ] && [ ! -L "$root/$p" ]; then
             rmdir "${root:?}/$p" 2>/dev/null || return 1
-        else
-            rm -f "${root:?}/$p" 2>/dev/null || true
         fi
-        cp -a --parents "$p" "$root/" 2>/dev/null
+        # Replace the directory entry without following a destination symlink
+        # or writing through a hard link the agent created. One copy command
+        # avoids launching a separate rm for every changed image file.
+        cp -a --remove-destination --parents "$p" "$root/" 2>/dev/null
     }
 
+    local examined=0 total="${#new_entry[@]}"
+    log "durable-root migration: checking $total image paths"
     for path in "${!new_entry[@]}"; do
+        examined=$((examined + 1))
+        if (( examined % 5000 == 0 )); then
+            log "durable-root migration: checked $examined/$total image paths"
+        fi
         new="${new_entry[$path]}"
         old="${old_entry[$path]:-}"
         if [ -z "$old" ]; then
@@ -345,7 +352,8 @@ upgrade_rootfs() {
     # nothing to show it happened. Sorting deepest-first means every child is
     # judged on its own first, and rmdir then refuses to remove a directory that
     # still holds anything the agent kept.
-    local removal
+    local removal separators
+    log "durable-root migration: removing obsolete image paths"
     while IFS= read -r path; do
         [ -n "$path" ] || continue
         if agent_untouched "$path"; then
@@ -361,7 +369,9 @@ upgrade_rootfs() {
     done < <(
         for removal in "${!old_entry[@]}"; do
             [ -n "${new_entry[$removal]:-}" ] && continue   # still shipped
-            printf '%s\t%s\n' "$(awk -F/ '{print NF}' <<<"$removal")" "$removal"
+            # Count separators in Bash to avoid spawning awk per removed path.
+            separators="${removal//[^\/]/}"
+            printf '%s\t%s\n' "${#separators}" "$removal"
         done | sort -rn -k1,1 | cut -f2-
     )
 
