@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,9 +107,7 @@ exit 0
 	// curl stub: records the URL it was invoked against.
 	writeStub(t, filepath.Join(stubBin, "curl"), `#!/bin/bash
 echo "curl $*" >> "`+curlLog+`"
-# Consume stdin (the request body) so the caller's pipe doesn't SIGPIPE.
-cat >/dev/null
-exit 0
+printf '%s' "${CURL_STUB_STATUS:-204}"
 `)
 
 	// Resolve required real binaries up front so PATH prep can point at them.
@@ -286,7 +287,7 @@ func TestKyberJobDispatch_Success(t *testing.T) {
 		t.Errorf("expected Enter send-keys call, got:\n%s", tmuxOut)
 	}
 
-	if !strings.Contains(h.curlContents(), "http://cp.test/internal/agents/chewie/job-events") {
+	if !strings.Contains(h.curlContents(), "http://127.0.0.1:8091/job-events") {
 		t.Errorf("expected POST to job-events endpoint, got:\n%s", h.curlContents())
 	}
 }
@@ -421,8 +422,8 @@ func TestKyberJobDispatch_StdinSuccess(t *testing.T) {
 		t.Errorf("expected Enter send-keys call, got:\n%s", tmuxOut)
 	}
 
-	if !strings.Contains(h.curlContents(), "http://cp.test/internal/agents/chewie/job-events") {
-		t.Errorf("expected POST to job-events endpoint, got:\n%s", h.curlContents())
+	if got := h.curlContents(); got != "" {
+		t.Errorf("inbound dispatch already has its own receipt, got job-event request:\n%s", got)
 	}
 }
 
@@ -644,6 +645,85 @@ func TestKyberJobDispatch_NoSentinelWritesNoPendingMarker(t *testing.T) {
 	}
 	if !strings.Contains(h.logContents(), "runtime_capability_unavailable") {
 		t.Errorf("dispatch must report the missing hook, log: %s", h.logContents())
+	}
+}
+
+func TestKyberJobDispatch_CronReportsFailureWithoutControlPlaneEnv(t *testing.T) {
+	h := setupDispatchHarness(t)
+	if _, err := os.ReadFile(dispatcherScriptPath(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h.stubBin, "curl")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl required")
+	}
+	type jobEvent struct {
+		JobName   string
+		Outcome   string
+		Error     string
+		StartedAt time.Time
+	}
+	events := make(chan jobEvent, 2)
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/job-events" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		var event jobEvent
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			http.Error(w, "bad event", http.StatusBadRequest)
+			return
+		}
+		events <- event
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sidecar.Close()
+
+	// An existing Hermes schedule lacks the turn-hook sentinel. Its cron
+	// fire fails before tmux, but the receipt must still reach the sidecar.
+	_, code := h.run([]string{"--clear-context-after", "legacy"},
+		"KYBER_CONTROL_PLANE_INTERNAL_URL=", "KYBER_JOB_EVENT_URL="+sidecar.URL+"/job-events")
+	if code != 4 {
+		t.Fatalf("exit=%d, want capability denial", code)
+	}
+	select {
+	case event := <-events:
+		if event.JobName != "legacy" || event.Outcome != "failed" || event.Error != "runtime_capability_unavailable" || event.StartedAt.IsZero() {
+			t.Fatalf("unexpected receipt: %+v", event)
+		}
+	default:
+		t.Fatalf("scheduled failure did not reach the sidecar: %s", h.logContents())
+	}
+	if _, err := os.Stat(h.tmuxLog); !os.IsNotExist(err) {
+		t.Fatalf("unsupported job reached tmux: %v", err)
+	}
+}
+
+func TestKyberJobDispatch_ReceiptFallbackAndFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status       string
+		wantFallback bool
+	}{
+		{"404", true},
+		{"502", false},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			h := setupDispatchHarness(t)
+			h.writePrompt("basic", "send a digest")
+			out, code := h.run([]string{"basic"}, "CURL_STUB_STATUS="+tc.status)
+			if code != 0 {
+				t.Fatalf("receipt delivery changed the dispatch exit status: %d (%s)", code, out)
+			}
+			fallback := strings.Contains(h.curlContents(), "http://cp.test/internal/agents/chewie/job-events")
+			if fallback != tc.wantFallback {
+				t.Fatalf("unexpected fallback behavior: %s", h.curlContents())
+			}
+			if !tc.wantFallback && !strings.Contains(h.logContents(), "event=receipt_failed http_status=502") {
+				t.Fatalf("receipt failure was swallowed: %s", h.logContents())
+			}
+		})
 	}
 }
 

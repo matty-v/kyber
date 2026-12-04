@@ -18,6 +18,7 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
+	"github.com/matty-v/kyber/pkg/runtimes"
 )
 
 // Exit statuses kyber-job-dispatch uses in --run-now mode.
@@ -27,6 +28,32 @@ const (
 )
 
 var runNowReasonRe = regexp.MustCompile(`outcome=\S+ reason=(\S+)`)
+
+// An unavailable integration still permits retaining a job as-is, pausing
+// it, removing it, or editing it to remove the dependency on turn hooks.
+func validateJobTurnHooks(agent *kyberv1.Agent, jobs []kyberv1.AgentJob) error {
+	availability := runtimes.AvailabilityFor(agent, runtimes.JobTurnHooks, time.Now())
+	if availability.State == "available" {
+		return nil
+	}
+	previous := make(map[string]kyberv1.AgentJob, len(agent.Spec.Jobs))
+	for _, job := range agent.Spec.Jobs {
+		previous[job.Name] = job
+	}
+	for _, job := range jobs {
+		if !job.Exclusive && !job.ClearContextAfter {
+			continue
+		}
+		old := previous[job.Name]
+		if job.Paused {
+			old.Paused = true
+		}
+		if job != old {
+			return fmt.Errorf("job %q requires available runtime turn hooks for Exclusive or Clear context after (%s)", job.Name, availability.Reason)
+		}
+	}
+	return nil
+}
 
 // handleAgentJobAction dispatches sub-paths under /api/v1/agents/{name}/jobs/.
 // Currently the only supported sub-path is "{jobName}/run" (POST).
@@ -76,6 +103,14 @@ func (s *Server) handleAgentJobAction(w http.ResponseWriter, r *http.Request, ag
 		writeJSONError(w, http.StatusConflict, "job_paused",
 			"job '"+jobName+"' is paused; resume it before running it")
 		return
+	}
+
+	if job.Exclusive || job.ClearContextAfter {
+		if availability := runtimes.AvailabilityFor(agent, runtimes.JobTurnHooks, time.Now()); availability.State != "available" {
+			writeJSONError(w, http.StatusConflict, "runtime_capability_unavailable",
+				fmt.Sprintf("job %q requires available runtime turn hooks (%s)", jobName, availability.Reason))
+			return
+		}
 	}
 
 	exec := s.jobDispatchExec

@@ -103,7 +103,7 @@ kyber_write_managed_config() {
     fi
     kyber_ensure_mode "$_dir" 0755 || return 1
     if kyber_managed_config_writable "$_target"; then
-        cat > "$_target"
+        cat > "$_target" || return 1
     else
         sudo tee "$_target" >/dev/null || return 1
     fi
@@ -115,7 +115,7 @@ kyber_write_managed_config() {
 kyber_append_managed_config() {
     _target="$1"
     if kyber_managed_config_writable "$_target"; then
-        cat >> "$_target"
+        cat >> "$_target" || return 1
     else
         sudo tee -a "$_target" >/dev/null || return 1
     fi
@@ -430,7 +430,7 @@ unset _device_auth_pending
 # durable integration could never be established. Observed on `atlas` with an
 # Atlassian MCP, repeatedly, across restarts.
 #
-# /etc/codex/managed_config.toml is read by Codex underneath the user config,
+# /etc/codex/managed_config.toml takes precedence over user config,
 # is owned by Kyber rather than the agent, and can be rewritten freely because
 # nothing else writes it. Settings placed here also apply to a bare `codex`
 # the agent runs itself, which command-line flags would not cover.
@@ -610,9 +610,14 @@ then
             { kyber_append_managed_config "$KYBER_MANAGED_CODEX_CONFIG"; } || \
             echo "[kyber] WARNING: could not record the model in $KYBER_MANAGED_CODEX_CONFIG" >&2
     fi
+    # The shared app server reads this setting itself. Passing it via -c
+    # would force embedded mode and hide the live session from work inventory.
     if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
         printf 'model_reasoning_effort = "%s"\n' "$KYBER_REASONING_EFFORT" | \
-            { kyber_append_managed_config "$KYBER_MANAGED_CODEX_CONFIG"; } || exit 43
+            { kyber_append_managed_config "$KYBER_MANAGED_CODEX_CONFIG"; } || {
+                echo "[kyber] Could not write reasoning effort to $KYBER_MANAGED_CODEX_CONFIG" >&2
+                exit 43
+            }
     fi
     if [ -n "$KYBER_CODEX_PROVIDER_TOML" ]; then
         printf '%s' "$KYBER_CODEX_PROVIDER_TOML" | \
@@ -629,7 +634,11 @@ then
     fi
     echo "[kyber] Codex managed settings written to $KYBER_MANAGED_CODEX_CONFIG"
 else
-    # Non-fatal: the launch command below still passes --ask-for-approval and
+    if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
+        echo "[kyber] Could not write reasoning effort to $KYBER_MANAGED_CODEX_CONFIG" >&2
+        exit 43
+    fi
+    # With default effort, the launch command below still passes --ask-for-approval and
     # --sandbox explicitly, so a Kyber-started session is unaffected. Only a
     # bare `codex` the agent runs itself would fall back to defaults.
     echo "[kyber] WARNING: could not write $KYBER_MANAGED_CODEX_CONFIG; Codex settings apply to Kyber-launched sessions only" >&2
@@ -891,9 +900,6 @@ CODEX_ARGS=(--ask-for-approval never --sandbox danger-full-access)
 if [ -n "${CODEX_MODEL:-}" ]; then
     CODEX_ARGS=(--model "$CODEX_MODEL" "${CODEX_ARGS[@]}")
 fi
-if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
-    CODEX_ARGS+=(-c "model_reasoning_effort=\"$KYBER_REASONING_EFFORT\"")
-fi
 if [ -n "${KYBER_STARTUP_PROMPT:-}" ]; then
     CODEX_ARGS+=(-- "$KYBER_STARTUP_PROMPT")
 fi
@@ -926,22 +932,6 @@ esac
 codex_has_prior_session() {
     [ -n "$(find "$CODEX_HOME/sessions" -name '*.jsonl' -print -quit 2>/dev/null)" ]
 }
-
-# Test hook, mirroring SKIP_CLAUDE_LAUNCH in start-claude.sh: run the whole boot
-# path (credential seeding, identity repo, config render) and stop before
-# anything long-lived starts, so tests can assert on the resulting filesystem
-# without a reporter process or a tmux session to reap.
-if [ -n "${SKIP_CODEX_LAUNCH:-}" ]; then
-    echo "[kyber] SKIP_CODEX_LAUNCH set — boot path complete, not launching"
-    exit 0
-fi
-
-# Report adapter-owned boot observations through the authenticated sidecar.
-if [ -x /usr/local/bin/kyber-runtime-capabilities ]; then
-    nohup /usr/local/bin/kyber-runtime-capabilities codex "${CODEX_VERSION}" /usr/local/bin/kyber-probe-capabilities >/dev/null 2>&1 &
-fi
-
-nohup /usr/local/bin/kyber-codex-reporter >> "$PERSIST_ROOT/var/log/kyber-codex-reporter.log" 2>&1 &
 
 cat > "$PERSIST_ROOT/last-codex-launch.sh" <<EOF
 #!/usr/bin/env bash
@@ -983,6 +973,20 @@ fi
 "\${TMUX[@]}" new-session -d -s agent -c $(printf '%q' "$LAUNCH_DIR") "\$RELAUNCH_CMD" 9>&-
 EOF
 chmod 0755 "$PERSIST_ROOT/last-codex-launch.sh"
+
+# Let bootstrap tests inspect the managed config and generated launch commands
+# before starting reporters or tmux.
+if [ -n "${SKIP_CODEX_LAUNCH:-}" ]; then
+    echo "[kyber] SKIP_CODEX_LAUNCH set — boot path complete, not launching"
+    exit 0
+fi
+
+# Report adapter-owned boot observations through the authenticated sidecar.
+if [ -x /usr/local/bin/kyber-runtime-capabilities ]; then
+    nohup /usr/local/bin/kyber-runtime-capabilities codex "${CODEX_VERSION}" /usr/local/bin/kyber-probe-capabilities >/dev/null 2>&1 &
+fi
+
+nohup /usr/local/bin/kyber-codex-reporter >> "$PERSIST_ROOT/var/log/kyber-codex-reporter.log" 2>&1 &
 
 BOOT_LAUNCH_CMD="$CODEX_LAUNCH_CMD"
 if [ "$SESSION_RESUME_ENABLED" = "1" ] && codex_has_prior_session; then

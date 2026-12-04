@@ -65,7 +65,7 @@ function OutcomeBadge({ run }: { run: AgentJobRun | undefined }) {
   const tooltip = run.error ? `${run.error}` : undefined
   return (
     <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs ${cls}`} title={tooltip}>
-      {label}
+      {label}{run.error === 'runtime_capability_unavailable' && ' · Turn hooks unavailable'}
     </span>
   )
 }
@@ -81,6 +81,11 @@ function PausedBadge() {
 }
 
 const PAUSED_RUN_TITLE = 'Paused; resume the job to run it'
+const TURN_HOOKS_REQUIRED = 'Exclusive and Clear context after require available runtime turn hooks.'
+
+function requiresTurnHooks(job: AgentJob): boolean {
+  return !!(job.exclusive || job.clearContextAfter)
+}
 
 function truncate(s: string, n: number): string {
   if (s.length <= n) return s
@@ -97,6 +102,7 @@ function JobCard({
   job,
   lastRun,
   runDisabled,
+  hooksBlocked,
   toggleDisabled,
   onRun,
   onTogglePaused,
@@ -106,6 +112,7 @@ function JobCard({
   job: AgentJob
   lastRun: AgentJobRun | undefined
   runDisabled: boolean
+  hooksBlocked: boolean
   toggleDisabled: boolean
   onRun: () => void
   onTogglePaused: () => void
@@ -160,9 +167,9 @@ function JobCard({
             variant="secondary"
             size="sm"
             onClick={onRun}
-            disabled={runDisabled || !!job.paused}
+            disabled={runDisabled || !!job.paused || hooksBlocked}
             aria-label="Run now"
-            title={job.paused ? PAUSED_RUN_TITLE : 'Run now'}
+            title={hooksBlocked ? TURN_HOOKS_REQUIRED : job.paused ? PAUSED_RUN_TITLE : 'Run now'}
           >
             <Play className="h-4 w-4" />
           </Button>
@@ -170,8 +177,9 @@ function JobCard({
             variant="secondary"
             size="sm"
             onClick={onTogglePaused}
-            disabled={toggleDisabled}
+            disabled={toggleDisabled || (!!job.paused && hooksBlocked)}
             aria-label={job.paused ? 'Resume' : 'Pause'}
+            title={job.paused && hooksBlocked ? TURN_HOOKS_REQUIRED : undefined}
           >
             {job.paused ? <CirclePlay className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
           </Button>
@@ -194,6 +202,7 @@ export function JobsTab({ agentName }: Props) {
 
   const jobs: AgentJob[] = agent?.jobs ?? []
   const runs: AgentJobRun[] | undefined = agent?.lastJobRuns
+  const turnHooksAvailable = agent?.runtimeCapabilities?.['job-turn-hooks']?.state === 'available'
 
   const [editing, setEditing] = useState<{ mode: 'create' } | { mode: 'edit'; index: number } | null>(null)
   const [draft, setDraft] = useState<DraftJob>(emptyDraft())
@@ -234,6 +243,9 @@ export function JobsTab({ agentName }: Props) {
     }
     if (d.prompt.trim() === '') {
       return 'Prompt is required'
+    }
+    if (!turnHooksAvailable && requiresTurnHooks(d)) {
+      return TURN_HOOKS_REQUIRED
     }
     const duplicate = jobs.findIndex((j, i) => j.name === d.name && i !== editingIndex)
     if (duplicate !== -1) {
@@ -327,12 +339,14 @@ export function JobsTab({ agentName }: Props) {
         <div className="space-y-3 md:hidden">
           {jobs.map((j, i) => {
             const last = runByName(runs, j.name)
+            const hooksBlocked = !turnHooksAvailable && requiresTurnHooks(j)
             return (
               <JobCard
                 key={j.name}
                 job={j}
                 lastRun={last}
                 runDisabled={runJob.isPending}
+                hooksBlocked={hooksBlocked}
                 toggleDisabled={patchJobs.isPending}
                 onRun={() => runJob.mutate({ name: agentName, jobName: j.name })}
                 onTogglePaused={() => togglePaused(i)}
@@ -359,6 +373,7 @@ export function JobsTab({ agentName }: Props) {
               {jobs.map((j, i) => {
                 const last = runByName(runs, j.name)
                 const human = humanizeCron(j.schedule)
+                const hooksBlocked = !turnHooksAvailable && requiresTurnHooks(j)
                 return (
                   <tr key={j.name} className="border-b border-border last:border-b-0">
                     <td className="p-3 font-mono">
@@ -396,8 +411,9 @@ export function JobsTab({ agentName }: Props) {
                           variant="ghost"
                           size="sm"
                           onClick={() => runJob.mutate({ name: agentName, jobName: j.name })}
-                          disabled={runJob.isPending || !!j.paused}
-                          title={j.paused ? PAUSED_RUN_TITLE : 'Run now'}
+                          disabled={runJob.isPending || !!j.paused || hooksBlocked}
+                          aria-label="Run now"
+                          title={hooksBlocked ? TURN_HOOKS_REQUIRED : j.paused ? PAUSED_RUN_TITLE : 'Run now'}
                         >
                           <Play className="h-4 w-4" />
                         </Button>
@@ -405,8 +421,9 @@ export function JobsTab({ agentName }: Props) {
                           variant="ghost"
                           size="sm"
                           onClick={() => togglePaused(i)}
-                          disabled={patchJobs.isPending}
-                          title={j.paused ? 'Resume' : 'Pause'}
+                          disabled={patchJobs.isPending || (!!j.paused && hooksBlocked)}
+                          aria-label={j.paused ? 'Resume' : 'Pause'}
+                          title={j.paused && hooksBlocked ? TURN_HOOKS_REQUIRED : j.paused ? 'Resume' : 'Pause'}
                         >
                           {j.paused ? <CirclePlay className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
                         </Button>
@@ -472,6 +489,7 @@ export function JobsTab({ agentName }: Props) {
             <input
               type="checkbox"
               checked={draft.exclusive}
+              disabled={!turnHooksAvailable && !draft.exclusive}
               onChange={(e) => setDraft({ ...draft, exclusive: e.target.checked })}
             />
             <span>
@@ -483,12 +501,14 @@ export function JobsTab({ agentName }: Props) {
             <input
               type="checkbox"
               checked={draft.clearContextAfter}
+              disabled={!turnHooksAvailable && !draft.clearContextAfter}
               onChange={(e) => setDraft({ ...draft, clearContextAfter: e.target.checked })}
             />
             <span>
               Clear context after — start each fire from a clean conversation.
             </span>
           </label>
+          {!turnHooksAvailable && <p className="text-xs text-text-secondary">{TURN_HOOKS_REQUIRED}</p>}
           {formError ? <div className="text-xs text-danger">{formError}</div> : null}
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={closeEditor} disabled={patchJobs.isPending}>

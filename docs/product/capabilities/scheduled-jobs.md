@@ -12,7 +12,7 @@ A job can also clear the agent's context once it finishes the turn that job star
 
 Exclusive and clearing are independent, and both are worth having on a job that pulls its own work: exclusive stops a second fire landing on an agent that is still working the first, and clearing keeps each fire's context to just that piece of work.
 
-Advanced job controls depend on healthy runtime capability evidence. Kyber rejects exclusive or clearing controls when the native integration needed to verify them is unavailable.
+Advanced job controls require current turn-hook evidence from the running runtime. Hermes supports basic schedules. To repair an existing job with unavailable controls, turn off both flags. The Jobs tab displays the latest dispatch outcome, including a failure when a scheduled job’s turn hooks are unavailable.
 
 ## Cron that persists
 

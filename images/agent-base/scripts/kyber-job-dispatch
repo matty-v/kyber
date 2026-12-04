@@ -81,7 +81,7 @@ CRON_PENDING_DIR="${KYBER_CRON_PENDING_DIR:-/persist/var/run/kyber-cron-pending}
 # Written by the runtime's start script when it registers kyber-cron-postrun.
 # Absent means nothing will ever clear a pending marker — so we must not write
 # one, or an --exclusive job would skip forever. This is what keeps the feature
-# inert on runtimes with no Stop-hook equivalent (Codex today) instead of
+# inert on runtimes with no Stop-hook equivalent instead of
 # wedging their schedules.
 POSTRUN_SENTINEL="${KYBER_CRON_POSTRUN_SENTINEL:-/persist/var/run/kyber-cron-postrun-enabled}"
 # A pending marker older than this is treated as abandoned — the agent died
@@ -221,29 +221,49 @@ emit_event() {
     local finished_at="$(date -Iseconds)"
     echo "ts=$finished_at job=$JOB_NAME event=$outcome${err:+ error=$err}" >> "$LOG_FILE"
     [ -z "$RUN_OUTCOME_FILE" ] || printf '%s %s\n' "$outcome" "$err" > "$RUN_OUTCOME_FILE"
-    if [ -z "$CONTROL_PLANE_URL" ]; then
-        return 0
-    fi
-    local pod_token=""
-    if [ -r "$POD_TOKEN_FILE" ]; then
-        pod_token="$(cat "$POD_TOKEN_FILE")"
-    fi
+    # Inbound prompts have separate receipts; --stdin is also used by
+    # older control planes for Run now, so keep reporting named jobs.
+    case "$JOB_NAME" in inbound-*) return 0 ;; esac
     # jq encodes the values safely — prompts can contain any char but we
     # don't send the prompt here, just the outcome + timestamps + error.
-    local body
-    body=$(jq -n \
+    local body status curl_rc=0
+    if ! body=$(jq -n \
         --arg jn "$JOB_NAME" \
         --arg sa "$STARTED_AT" \
         --arg fa "$finished_at" \
         --arg oc "$outcome" \
         --arg er "$err" \
-        '{jobName:$jn, startedAt:$sa, finishedAt:$fa, outcome:$oc, error:$er}')
-    curl -sS --max-time 5 \
-        -H "Authorization: Bearer $pod_token" \
-        -H "Content-Type: application/json" \
-        -X POST \
-        "$CONTROL_PLANE_URL/internal/agents/$AGENT_NAME/job-events" \
-        -d "$body" >/dev/null 2>&1 || true
+        '{jobName:$jn, startedAt:$sa, finishedAt:$fa, outcome:$oc, error:$er}'); then
+        echo "ts=$finished_at job=$JOB_NAME event=receipt_failed reason=encode_error" >> "$LOG_FILE"
+        return 0
+    fi
+
+    # Use the status sidecar's authenticated route. This works from cron's
+    # minimal environment and keeps the request outside the agent chroot.
+    status="$(curl --disable --noproxy '*' -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+        -H 'Content-Type: application/json' --data-binary "$body" \
+        "${KYBER_JOB_EVENT_URL:-http://127.0.0.1:8091/job-events}" 2>/dev/null)" || curl_rc=$?
+    if [ "$curl_rc" = 0 ] && [ "$status" = 204 ]; then
+        return 0
+    fi
+
+    # Older sidecars do not expose this route. Fall back only when the
+    # request could not have reached the handler, to avoid duplicate events.
+    if { [ "$status" = 404 ] || [ "$curl_rc" = 7 ]; } && [ -n "$CONTROL_PLANE_URL" ]; then
+        local pod_token=""
+        if [ -r "$POD_TOKEN_FILE" ]; then
+            pod_token="$(cat "$POD_TOKEN_FILE")"
+        fi
+        if curl --disable -fsS --max-time 5 \
+            -H "Authorization: Bearer $pod_token" \
+            -H "Content-Type: application/json" \
+            --data-binary "$body" \
+            "$CONTROL_PLANE_URL/internal/agents/$AGENT_NAME/job-events" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    echo "ts=$finished_at job=$JOB_NAME event=receipt_failed http_status=$status curl_exit=$curl_rc" >> "$LOG_FILE"
+    return 0
 }
 
 # Advanced controls are an explicit capability claim, not a best-effort hint.

@@ -9,13 +9,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/matty-v/kyber/pkg/api"
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
+	"github.com/matty-v/kyber/pkg/briefstore"
+	"github.com/matty-v/kyber/pkg/runtimes"
 )
 
 // TestAgentAPI_PatchJobs_ReplacesSpecJobs verifies a PATCH with a Jobs
@@ -29,7 +33,7 @@ func TestAgentAPI_PatchJobs_ReplacesSpecJobs(t *testing.T) {
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
-	body := `{"jobs":[{"name":"morning","schedule":"0 9 * * *","prompt":"hello","exclusive":true}]}`
+	body := `{"jobs":[{"name":"morning","schedule":"0 9 * * *","prompt":"hello"}]}`
 	req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/agents/chewie", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
@@ -50,8 +54,8 @@ func TestAgentAPI_PatchJobs_ReplacesSpecJobs(t *testing.T) {
 	if len(got.Spec.Jobs) != 1 {
 		t.Fatalf("spec.jobs len: got %d, want 1", len(got.Spec.Jobs))
 	}
-	if got.Spec.Jobs[0].Name != "morning" || got.Spec.Jobs[0].Schedule != "0 9 * * *" || !got.Spec.Jobs[0].Exclusive {
-		t.Errorf("spec.jobs[0]: got %+v, want {morning, 0 9 * * *, exclusive=true}", got.Spec.Jobs[0])
+	if got.Spec.Jobs[0].Name != "morning" || got.Spec.Jobs[0].Schedule != "0 9 * * *" {
+		t.Errorf("spec.jobs[0]: got %+v, want {morning, 0 9 * * *}", got.Spec.Jobs[0])
 	}
 }
 
@@ -119,51 +123,115 @@ func TestAgentAPI_PatchJobs_Rejects(t *testing.T) {
 	}
 }
 
-// TestAgentAPI_GetAgent_IncludesJobs verifies GET returns jobs + lastJobRuns.
-// LastJobRuns should carry one entry per name, picking the LATER entry when
-// duplicates exist in status.jobs (oldest-first order → index-based last-wins).
-func TestAgentAPI_GetAgent_IncludesJobs(t *testing.T) {
+func TestAgentAPI_PatchJobs_RequiresTurnHooks(t *testing.T) {
+	for _, runtime := range runtimes.Descriptors() {
+		t.Run(runtime.ID, func(t *testing.T) {
+			agent := sampleAgentCRD("chewie")
+			agent.Spec.Runtime = runtime.ID
+			agent.Status.Phase = kyberv1.AgentPhaseRunning
+			agent.Status.Runtime = kyberv1.AgentRuntimeStatus{
+				Runtime: runtime.ID, InstalledVersion: "1.2.3",
+				Capabilities: &kyberv1.RuntimeCapabilitiesObservation{
+					ContractVersion: runtimes.ContractVersion, InstalledVersion: "1.2.3",
+					ObservedAt: metav1.Now(),
+					Features:   map[string]bool{string(runtimes.JobTurnHooks): true},
+				},
+			}
+			handler, _ := buildAgentHandler(t, agent)
+			for _, flag := range []string{"exclusive", "clearContextAfter"} {
+				req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/chewie",
+					strings.NewReader(`{"jobs":[{"name":"nightly","schedule":"0 0 * * *","prompt":"hello","`+flag+`":true}]}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+testAPIKey)
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, req)
+				want := http.StatusConflict
+				if runtime.Supports(runtimes.JobTurnHooks) {
+					want = http.StatusOK
+				}
+				if resp.Code != want {
+					t.Fatalf("%s: status %d, want %d: %s", flag, resp.Code, want, resp.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAgentAPI_PatchJobs_RecoversLegacyAdvancedJobs(t *testing.T) {
 	agent := sampleAgentCRD("chewie")
+	agent.Spec.Runtime = "hermes"
 	agent.Spec.Jobs = []kyberv1.AgentJob{
-		{Name: "morning", Schedule: "0 9 * * *", Prompt: "hi"},
+		{Name: "legacy", Schedule: "0 0 * * *", Prompt: "hello", Exclusive: true, ClearContextAfter: true},
 	}
-	now := metav1.Now()
-	older := metav1.NewTime(now.Add(-1e9))
-	agent.Status.Jobs = []kyberv1.AgentJobRun{
-		{JobName: "morning", StartedAt: &older, Outcome: kyberv1.AgentJobOutcomeFailed},
-		{JobName: "morning", StartedAt: &now, Outcome: kyberv1.AgentJobOutcomeSuccess},
-	}
-
 	handler, _ := buildAgentHandler(t, agent)
-	ts := httptest.NewServer(handler)
-	defer ts.Close()
+	for _, step := range []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{"add basic alongside legacy", `{"jobs":[{"name":"legacy","schedule":"0 0 * * *","prompt":"hello","exclusive":true,"clearContextAfter":true},{"name":"basic","schedule":"0 0 * * *","prompt":"hello"}]}`, 200},
+		{"pause legacy", `{"jobs":[{"name":"legacy","schedule":"0 0 * * *","prompt":"hello","exclusive":true,"clearContextAfter":true,"paused":true}]}`, 200},
+		{"reject legacy resume", `{"jobs":[{"name":"legacy","schedule":"0 0 * * *","prompt":"hello","exclusive":true,"clearContextAfter":true}]}`, 409},
+		{"remove flags", `{"jobs":[{"name":"legacy","schedule":"0 0 * * *","prompt":"hello","paused":true}]}`, 200},
+		{"resume basic", `{"jobs":[{"name":"legacy","schedule":"0 0 * * *","prompt":"hello"}]}`, 200},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/chewie", strings.NewReader(step.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testAPIKey)
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != step.status {
+				t.Fatalf("status %d, want %d: %s", resp.Code, step.status, resp.Body.String())
+			}
+		})
+	}
+}
 
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/agents/chewie", nil)
+func TestAgentAPI_GetAgent_ReturnsNewestJobDispatch(t *testing.T) {
+	agent := sampleAgentCRD("chewie")
+	agent.Spec.Jobs = []kyberv1.AgentJob{{Name: "morning", Schedule: "0 9 * * *", Prompt: "hi"}}
+	start := time.Date(2026, 12, 4, 2, 56, 1, 0, time.UTC)
+	older := metav1.NewTime(start.Add(-time.Minute))
+	agent.Status.Jobs = []kyberv1.AgentJobRun{
+		{JobName: "morning", StartedAt: &older, Outcome: kyberv1.AgentJobOutcomeSuccess},
+	}
+
+	store := fake.NewClientBuilder().WithScheme(newJobEventsScheme(t)).
+		WithStatusSubresource(agent).WithObjects(agent).Build()
+	server := &api.Server{K8sClient: store, Namespace: agent.Namespace, APIKey: testAPIKey}
+	handler := server.BuildHandler()
+	internal := api.NewInternalServer(briefstore.NewMemoryStore(), api.WithKubeClient(store, agent.Namespace))
+	for _, body := range []string{
+		`{"jobName":"morning","startedAt":"2026-12-04T02:56:01+00:00","finishedAt":"2026-12-04T02:56:01+00:00","outcome":"failed","error":"runtime_capability_unavailable"}`,
+		`{"jobName":"morning","startedAt":"2026-12-04T02:55:30+00:00","outcome":"success"}`,
+	} {
+		resp := httptest.NewRecorder()
+		internal.Handler().ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/internal/agents/chewie/job-events", strings.NewReader(body)))
+		if resp.Code != http.StatusNoContent {
+			t.Fatalf("POST receipt: status %d: %s", resp.Code, resp.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/chewie", nil)
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("GET: %v", err)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("GET agent: status %d: %s", resp.Code, resp.Body.String())
 	}
-	defer resp.Body.Close()
-
-	var body struct {
-		Jobs        []api.AgentJobRequest `json:"jobs"`
-		LastJobRuns []struct {
-			JobName string `json:"jobName"`
-			Outcome string `json:"outcome"`
-		} `json:"lastJobRuns"`
-	}
+	var body api.AgentResponse
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
+		t.Fatal(err)
 	}
 	if len(body.Jobs) != 1 || body.Jobs[0].Name != "morning" {
 		t.Errorf("jobs: %+v", body.Jobs)
 	}
 	if len(body.LastJobRuns) != 1 {
-		t.Fatalf("lastJobRuns: want 1 entry, got %d", len(body.LastJobRuns))
+		t.Fatalf("lastJobRuns: want one entry, got %+v", body.LastJobRuns)
 	}
-	if body.LastJobRuns[0].Outcome != "success" {
-		t.Errorf("lastJobRuns[0].Outcome: got %q, want success (later entry should win)", body.LastJobRuns[0].Outcome)
+	run := body.LastJobRuns[0]
+	if run.Outcome != "failed" || run.Error != "runtime_capability_unavailable" || run.StartedAt != start.Format(time.RFC3339) {
+		t.Errorf("last run: got %+v, want the newer scheduled failure", run)
 	}
 }
 

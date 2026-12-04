@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -16,6 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
+	"github.com/matty-v/kyber/pkg/runtimes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type recordedDispatch struct {
@@ -36,6 +39,17 @@ func runNowServer(t *testing.T, job kyberv1.AgentJob, stdout string, err error) 
 	agent := &kyberv1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "chewie", Namespace: "kyber-system"},
 		Spec:       kyberv1.AgentSpec{Runtime: "claude-code", Jobs: []kyberv1.AgentJob{job}},
+		Status: kyberv1.AgentStatus{
+			Phase: kyberv1.AgentPhaseRunning,
+			Runtime: kyberv1.AgentRuntimeStatus{
+				Runtime: "claude-code", InstalledVersion: "2.1.336",
+				Capabilities: &kyberv1.RuntimeCapabilitiesObservation{
+					InstalledVersion: "2.1.336", ContractVersion: runtimes.ContractVersion,
+					ObservedAt: metav1.Now(),
+					Features:   map[string]bool{string(runtimes.JobTurnHooks): true},
+				},
+			},
+		},
 	}
 	rec := &recordedDispatch{}
 	s := &Server{
@@ -91,6 +105,37 @@ func TestRunNowReportsDispatchOutcome(t *testing.T) {
 			rr := postRunNow(s, "tick")
 			if rr.Code != tc.want || !strings.Contains(rr.Body.String(), tc.reason) {
 				t.Fatalf("status=%d body=%s, want %d naming %s", rr.Code, rr.Body.String(), tc.want, tc.reason)
+			}
+		})
+	}
+}
+
+func TestRunNowRejectsUnavailableTurnHooksBeforeExec(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		runtime    string
+		observedAt time.Time
+	}{
+		{"unsupported", "hermes", time.Now()},
+		{"stale", "claude-code", time.Now().Add(-2 * runtimes.ObservationTTL)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := kyberv1.AgentJob{Name: "weekly", ClearContextAfter: true}
+			s, rec := runNowServer(t, job, "", nil)
+			agent := &kyberv1.Agent{}
+			ctx := context.Background()
+			if err := s.K8sClient.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: "chewie"}, agent); err != nil {
+				t.Fatal(err)
+			}
+			agent.Spec.Runtime = tc.runtime
+			agent.Status.Runtime.Runtime = tc.runtime
+			agent.Status.Runtime.Capabilities.ObservedAt = metav1.NewTime(tc.observedAt)
+			if err := s.K8sClient.Update(ctx, agent); err != nil {
+				t.Fatal(err)
+			}
+			rr := postRunNow(s, job.Name)
+			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "runtime_capability_unavailable") || rec.pod != "" {
+				t.Fatalf("status=%d body=%s dispatch=%+v", rr.Code, rr.Body.String(), rec)
 			}
 		})
 	}

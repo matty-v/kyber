@@ -1254,7 +1254,7 @@ export function AgentDetail() {
             )}
             {targetRuntime && agent.jobs?.some((job) => job.exclusive || job.clearContextAfter) &&
               !computeConfig?.runtimes?.find((runtime) => runtime.id === targetRuntime)?.features.includes('job-turn-hooks') && (
-                <p className="mt-3 text-xs text-warn">Scheduled jobs stay configured, but exclusive and clear context after are inert on this harness.</p>
+                <p className="mt-3 text-xs text-warn">Turn off Exclusive and Clear context after to run affected scheduled jobs on this harness.</p>
               )}
             <div className="mt-4 flex justify-end gap-3">
               <Button variant="ghost" size="sm" onClick={() => setPending(null)} disabled={isActing}>Cancel</Button>

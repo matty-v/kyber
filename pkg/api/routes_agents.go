@@ -653,12 +653,15 @@ func agentToResponse(a *kyberv1.Agent) AgentResponse {
 		})
 	}
 	// Collapse status.jobs[] to "last run per name" for the response — full
-	// history is available via kubectl if operators need it. status.jobs is
-	// oldest-first (per appendJobRunCapped), so the later entry wins.
+	// history is available via kubectl. Delayed delivery of an older dispatch
+	// must not hide a newer one. Break timestamp ties by arrival order.
 	if len(a.Status.Jobs) > 0 {
 		byName := map[string]kyberv1.AgentJobRun{}
 		for _, r := range a.Status.Jobs {
-			byName[r.JobName] = r
+			previous, exists := byName[r.JobName]
+			if !exists || previous.StartedAt == nil || (r.StartedAt != nil && !r.StartedAt.Before(previous.StartedAt)) {
+				byName[r.JobName] = r
+			}
 		}
 		names := make([]string, 0, len(byName))
 		for n := range byName {
@@ -1841,6 +1844,10 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request, name string)
 		jobs, err := validateJobsRequest(*req.Jobs)
 		if err != nil {
 			writeJSONErrorWithField(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), "jobs")
+			return
+		}
+		if err := validateJobTurnHooks(agent, jobs); err != nil {
+			writeJSONErrorWithField(w, http.StatusConflict, "runtime_capability_unavailable", err.Error(), "jobs")
 			return
 		}
 		agent.Spec.Jobs = jobs

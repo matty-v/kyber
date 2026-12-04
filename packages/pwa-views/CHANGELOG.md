@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.85.2
+
+- Gate advanced scheduled job controls on runtime turn-hook availability and show capability failures in the last-run column.
+
 ## 0.85.1
 
 - Constrain the mobile cluster identifier to the available header width so long cluster names and versions cannot widen embedded or hosted pages.

@@ -94,6 +94,12 @@ one-hour PostgreSQL read snapshots. Repeat the same filters on every page.
 Coverage reports detected gaps but never promises every upstream call was
 captured. Agent deletion invalidates all usage read snapshots.
 
+Job dispatch receipts use the authenticated status sidecar so cron can report
+outcomes from its minimal environment. Keep the legacy direct URL as a fallback
+for older sidecars. Job edits and manual runs gate Exclusive and Clear context
+after on current turn-hook evidence. Existing jobs can be paused, deleted, or
+repaired by removing both flags.
+
 Machine recovery resumes observation of an existing controlled, active pod on
 the current Machine node before trying to create another pod. Failed Agents
 waiting on that pod's scheduler follow its watch events and poll Machine
@@ -164,7 +170,9 @@ wrapper, preserving native background handoff and stdio MCP argument handling.
 Never replace that wrapper with a global shell prefix or tool.call/tool.run
 interceptor. Unknown child scheduling or uncorrelated native jobs is incomplete
 coverage. Baked defaults are Claude Code 2.1.330 and Codex 0.171.0; explicit older
-pins remain unchanged and unsupported native methods fail closed.
+pins remain unchanged and unsupported native methods fail closed. Keep Codex
+reasoning effort in managed config: passing `-c` on fresh or resumed TUI
+launches bypasses the shared app server and disables work inventory.
 Runtime image path filters include `pkg/activity/**` alongside `pkg/tokenreport/**`
 so changes to their shared observation wire contract rebuild all three images. Do not activate or ship the new dashboard
 as a complete reporting fix until native inventory producers and trusted
@@ -1093,6 +1101,8 @@ heartbeat. Cursor replay captures signing material once while the independent
 watcher enforces revocation. Read
 `docs/design/2026-10-24-operator-stream-access.md` before changing cancellation,
 write deadlines, WebSocket close behavior or completion outcome handling.
+Once an HTTP connection is hijacked, the upgraded protocol owns its deadlines.
+The live-access watcher retains its independent socket-close fallback.
 
 Public archive download capabilities use signed V2 claims bound to one job,
 Agent/namespace, credential identity and a private-keyed material proof. Resolve
