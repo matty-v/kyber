@@ -49,6 +49,9 @@ const (
 	// maxRestartRetries is the number of auto-restart attempts before staying in Failed.
 	maxRestartRetries = int32(3)
 
+	// agentPodConfigHashAnnotation identifies the Agent pod config applied at creation.
+	agentPodConfigHashAnnotation = "kyber.io/pod-config-hash"
+
 	// startupTimeoutSeconds is how long the controller waits for Starting → Running.
 	startupTimeoutSeconds = 120 * time.Second
 
@@ -558,6 +561,10 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if pod != nil && (agent.Status.Phase == kyberv1.AgentPhaseFailed || agent.Status.Phase == kyberv1.AgentPhaseWaitingForMachine) &&
+		!metav1.IsControlledBy(pod, agent) {
+		return ctrl.Result{}, fmt.Errorf("pod %s is not controlled by agent %s", pod.Name, agent.Name)
+	}
 	diskRequeue, err := r.reconcileDiskExpansion(ctx, agent, pod)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("reconciling Agent disk expansion: %w", err)
@@ -812,7 +819,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 					}
 				}
 			}
-		case kyberv1.AgentPhaseWaitingForMachine:
+		case kyberv1.AgentPhaseWaitingForMachine, kyberv1.AgentPhaseFailed:
+			// A Failed Agent held on a current-node pending pod still needs to
+			// notice Machine changes even when the scheduler emits no updates.
 			base = 15 * time.Second
 		case kyberv1.AgentPhaseDiskExhausted:
 			// PVC expansion is asynchronous. Poll as a fallback in addition to
@@ -943,10 +952,16 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			message = "The runtime authentication provider or network is unavailable. Kyber will retry within the bounded restart policy; replacing credentials is not the indicated fix."
 		case EventCredentialSyncFailed:
 			message = "The runtime refreshed its credential but could not persist it to Kyber. Kyber will retry within the bounded restart policy; reauthorization may be required if the rotated credential cannot be recovered."
+		case EventStartupTimeout:
+			message = startupTimeoutMessage(pod)
 		case EventRetryLimitReached:
 			message = strings.Replace(agent.Status.Message,
 				"Kyber will retry within the bounded restart policy;",
 				"Automatic retries are exhausted;", 1)
+			if strings.HasPrefix(message, "Agent pod did not become Ready within") &&
+				!strings.Contains(message, "retry limit") {
+				message += " Automatic retry limit reached."
+			}
 		}
 	}
 	if err := r.updatePhase(ctx, agent, result.NextPhase, message, event, pod); err != nil {
@@ -1222,6 +1237,27 @@ func (r *AgentReconciler) classifyEvent(
 	// RetryLimitReached alert instead of hammering the node. The counter resets
 	// itself after 5 stable minutes in Running (step 4 of Reconcile).
 	case kyberv1.AgentPhaseFailed:
+		if pod != nil {
+			// A scheduling failure can clear after the Machine comes back, or
+			// creation can succeed while its phase update fails. Resume the
+			// existing workload before spending a retry or deleting it.
+			applied := pod.Annotations[agentPodConfigHashAnnotation] == agent.PodConfigHash()
+			explicitRetry := desired == kyberv1.AgentPhaseRunning && restartRequestedSinceLastPod(agent)
+			if (!explicitRetry || applied) && r.isMachineReady(ctx, agent) && archiveHold(agent) == "" {
+				node, err := r.resolveNodeName(ctx, agent)
+				if err != nil {
+					return "", err
+				}
+				if canResumePodOnNode(pod, node) {
+					if podUnschedulable(pod) {
+						// Keep watching the scheduler's existing pod. A pending pod
+						// can become schedulable without a new Agent retry.
+						return "", nil
+					}
+					return EventExistingPod, nil
+				}
+			}
+		}
 		if desired == kyberv1.AgentPhaseRunning {
 			changed, err := r.restartRequestChanged(ctx, agent)
 			if err != nil {
@@ -1270,13 +1306,8 @@ func (r *AgentReconciler) classifyEvent(
 		}
 		switch pod.Status.Phase {
 		case corev1.PodPending:
-			// Check if unschedulable.
-			for _, cond := range pod.Status.Conditions {
-				if cond.Type == corev1.PodScheduled &&
-					cond.Status == corev1.ConditionFalse &&
-					cond.Reason == corev1.PodReasonUnschedulable {
-					return EventPodScheduleFailed, nil
-				}
+			if podUnschedulable(pod) {
+				return EventPodScheduleFailed, nil
 			}
 			// Still pending — wait.
 			return "", nil
@@ -1293,7 +1324,7 @@ func (r *AgentReconciler) classifyEvent(
 			if r.isMachinePreempted(ctx, agent, pod) {
 				return EventMachinePreempted, nil
 			}
-			return EventPodScheduleFailed, nil
+			return EventPodDied, nil
 		}
 		// Pod entered a terminal state during startup (e.g. overlay mount failure,
 		// OAuth token refresh failure, OOM). Detect early instead of waiting for
@@ -1340,10 +1371,8 @@ func (r *AgentReconciler) classifyEvent(
 		if isPodReady(pod) {
 			return EventPodReady, nil
 		}
-		// Check startup timeout. Never preempt the container's declared
-		// liveness budget: large runtimes may be doing a bounded durable-root
-		// migration before their process can exist. Readiness still holds them
-		// out of service throughout that grace period.
+		// Large runtimes may be merging the durable root before their process
+		// can exist. Honor their startup budget while readiness gates service.
 		if agent.Status.LastTransition != nil {
 			if time.Since(agent.Status.LastTransition.Time) > startupTimeoutForPod(pod) {
 				pending, err := r.runtimeAuthenticationPending(ctx, agent)
@@ -1481,10 +1510,19 @@ func (r *AgentReconciler) classifyEvent(
 		return "", nil
 
 	case kyberv1.AgentPhaseWaitingForMachine:
-		if r.isMachineReady(ctx, agent) {
-			return EventMachineReady, nil
+		if !r.isMachineReady(ctx, agent) {
+			return "", nil
 		}
-		return "", nil
+		if pod != nil {
+			node, err := r.resolveNodeName(ctx, agent)
+			if err != nil {
+				return "", err
+			}
+			if canResumePodOnNode(pod, node) && archiveHold(agent) == "" {
+				return EventExistingPod, nil
+			}
+		}
+		return EventMachineReady, nil
 
 	// NeedsAuth and MemoryExhausted both mean "a human must supply something
 	// before a retry can possibly help". Neither may leave on the bare
@@ -1610,7 +1648,7 @@ func (r *AgentReconciler) executeAction(
 
 	case ActionKillPodAndEmitEvent:
 		r.Recorder.Eventf(agent, corev1.EventTypeWarning, "StartupTimeout",
-			"Agent pod did not become Ready within %s", startupTimeoutSeconds)
+			"%s", startupTimeoutMessage(pod))
 		if pod != nil {
 			if err := r.deletePod(ctx, pod, false); err != nil {
 				return 0, err
@@ -2514,6 +2552,7 @@ func (r *AgentReconciler) createPod(ctx context.Context, agent *kyberv1.Agent) e
 			Namespace: agent.Namespace,
 			Labels:    AgentPodLabels(agent, adapter),
 			Annotations: map[string]string{
+				agentPodConfigHashAnnotation:    agent.PodConfigHash(),
 				DiscordConfigRevisionAnnotation: agent.Annotations[DiscordConfigRevisionAnnotation],
 				SlackConfigRevisionAnnotation:   agent.Annotations[SlackConfigRevisionAnnotation],
 				A2AConfigRevisionAnnotation:     a2aConfigRevision(agent.Spec.A2APeers),
@@ -2541,6 +2580,9 @@ func (r *AgentReconciler) createPod(ctx context.Context, agent *kyberv1.Agent) e
 	podKey := types.NamespacedName{Name: pod.Name, Namespace: pod.Namespace}
 	switch err := r.Get(ctx, podKey, existing); {
 	case err == nil:
+		if !metav1.IsControlledBy(existing, agent) {
+			return fmt.Errorf("cannot create pod %s: existing pod is not controlled by agent %s", pod.Name, agent.Name)
+		}
 		if existing.Status.Phase != corev1.PodFailed && existing.Status.Phase != corev1.PodSucceeded {
 			// A replacement pod can be created while the Machine still reports
 			// its old node. If that pod cannot schedule and the Machine later
@@ -2629,6 +2671,11 @@ func (r *AgentReconciler) stampInferenceCredentialVersion(ctx context.Context, a
 	return nil
 }
 
+func restartRequestedSinceLastPod(agent *kyberv1.Agent) bool {
+	return agent.SpecChangedSinceLastPod() &&
+		agent.Annotations[kyberv1.AnnotationPassiveConfigGeneration] != strconv.FormatInt(agent.Generation, 10)
+}
+
 // restartRequestChanged reports whether the operator has issued a NEW
 // instruction to a Failed agent since the last one this controller acted on,
 // and claims that instruction so it cannot be acted on twice.
@@ -2647,10 +2694,7 @@ func (r *AgentReconciler) stampInferenceCredentialVersion(ctx context.Context, a
 // no event: the reconcile requeues, the agent stays Failed, and the retry cap
 // still governs. Same shape as recoveryInputChanged (kyber#684).
 func (r *AgentReconciler) restartRequestChanged(ctx context.Context, agent *kyberv1.Agent) (bool, error) {
-	if agent.Annotations[kyberv1.AnnotationPassiveConfigGeneration] == strconv.FormatInt(agent.Generation, 10) {
-		return false, nil
-	}
-	if !agent.SpecChangedSinceLastPod() {
+	if !restartRequestedSinceLastPod(agent) {
 		return false, nil
 	}
 	patch := client.MergeFrom(agent.DeepCopy())
@@ -2820,6 +2864,35 @@ func (r *AgentReconciler) isOrphanedTerminating(ctx context.Context, pod *corev1
 	return true
 }
 
+// canResumePodOnNode requires an active pod on (or pinned to) the Machine's
+// current node. Callers check controller ownership and Machine readiness.
+func canResumePodOnNode(pod *corev1.Pod, node string) bool {
+	if node == "" || podTerminating(pod) || isAgentContainerTerminated(pod) {
+		return false
+	}
+	switch pod.Status.Phase {
+	case corev1.PodRunning:
+		return pod.Spec.NodeName == node
+	case corev1.PodPending, "":
+		if pod.Spec.NodeName != "" {
+			return pod.Spec.NodeName == node
+		}
+		return podRequiredHostname(pod) == node
+	default:
+		return false
+	}
+}
+
+func podUnschedulable(pod *corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse &&
+			condition.Reason == corev1.PodReasonUnschedulable {
+			return true
+		}
+	}
+	return false
+}
+
 // isStaleNodePendingPod identifies an agent pod that cannot schedule because
 // its immutable hostname affinity still points to the Machine's former node.
 // Replacing any other Pending pod could cause churn during a capacity shortage.
@@ -2829,15 +2902,7 @@ func (r *AgentReconciler) isStaleNodePendingPod(ctx context.Context, agent *kybe
 		!r.isMachineReady(ctx, agent) {
 		return false
 	}
-	unschedulable := false
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse &&
-			condition.Reason == corev1.PodReasonUnschedulable {
-			unschedulable = true
-			break
-		}
-	}
-	if !unschedulable {
+	if !podUnschedulable(pod) {
 		return false
 	}
 	oldNode := podRequiredHostname(pod)
@@ -2902,7 +2967,16 @@ func (r *AgentReconciler) updatePhase(
 		return nil // nothing to update
 	}
 	// Capture the patch base BEFORE mutating — all mutations below appear in the diff.
-	patch := client.MergeFrom(agent.DeepCopy())
+	before := agent.DeepCopy()
+	patch := client.MergeFrom(before)
+	if event == EventExistingPod {
+		// Re-evaluate adoption if Agent intent or status changed concurrently.
+		patch = client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+		if hash := agent.PodConfigHash(); pod.Annotations[agentPodConfigHashAnnotation] == hash {
+			agent.Status.ObservedGeneration = agent.Generation
+			agent.Status.ObservedPodConfigHash = hash
+		}
+	}
 	now := metav1.Now()
 	if newPhase == kyberv1.AgentPhaseWaitingForMachine && message == "" {
 		agent.Status.Message = fmt.Sprintf("Waiting for machine %s to recover. Kyber will resume this agent automatically.", agent.Spec.Machine)
@@ -2913,6 +2987,10 @@ func (r *AgentReconciler) updatePhase(
 	}
 	agent.Status.Phase = newPhase
 	agent.Status.LastTransition = &now
+	if event == EventStartupTimeout {
+		// Commit the retry charge together with the Failed phase.
+		agent.Status.RestartCount++
+	}
 	if newPhase == kyberv1.AgentPhaseNeedsAuth && event == EventOAuthRefreshFailed &&
 		agent.Spec.Runtime == "codex" && agent.Spec.Inference != nil {
 		// Startup rejects the endpoint key before the live-turn activity
@@ -3350,28 +3428,30 @@ func isPodReady(pod *corev1.Pod) bool {
 	return false
 }
 
-// startupTimeoutForPod keeps the controller's Starting timeout aligned with
-// the kubelet contract. A runtime with a longer liveness grace is explicitly
-// declaring that useful bounded boot work can happen before its process is
-// probeable; deleting the pod sooner guarantees a restart loop.
+func startupTimeoutMessage(pod *corev1.Pod) string {
+	return fmt.Sprintf("Agent pod did not become Ready within %s after startup began.", startupTimeoutForPod(pod))
+}
+
+// startupTimeoutForPod honors a runtime's startup probe or, for existing pods
+// without one, the declared liveness probe budget.
 func startupTimeoutForPod(pod *corev1.Pod) time.Duration {
-	timeout := startupTimeoutSeconds
-	if pod == nil {
-		return timeout
-	}
-	for i := range pod.Spec.Containers {
-		container := &pod.Spec.Containers[i]
-		if container.Name != AgentContainerName || container.LivenessProbe == nil {
-			continue
+	if pod != nil {
+		for _, container := range pod.Spec.Containers {
+			if container.Name != AgentContainerName {
+				continue
+			}
+			probe := container.StartupProbe
+			if probe == nil {
+				probe = container.LivenessProbe
+			}
+			if probe != nil {
+				budget := time.Duration(probe.InitialDelaySeconds+probe.PeriodSeconds*probe.FailureThreshold) * time.Second
+				return max(startupTimeoutSeconds, budget)
+			}
+			break
 		}
-		probe := container.LivenessProbe
-		budget := time.Duration(probe.InitialDelaySeconds+probe.PeriodSeconds*probe.FailureThreshold) * time.Second
-		if budget > timeout {
-			timeout = budget
-		}
-		break
 	}
-	return timeout
+	return startupTimeoutSeconds
 }
 
 // shouldThrottleRestart returns the remaining backoff duration and true if the reconciler

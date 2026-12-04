@@ -122,7 +122,7 @@ The 14 `AgentPhase` constants (`pkg/api/v1/agent_types.go`):
 `DesiredNeedsAuth`, `DesiredRunning`, `PodDied`, `LivenessFailed`,
 `PodTerminated`, `GracePeriodExceeded`, `PodDeleted`, `AutoRestartTriggered`,
 `RetryLimitReached`, `PreemptionNotice`, `MachinePreempted`,
-`MachineReady`, `OAuthRefreshFailed`, `InferenceAuthRejected`,
+`MachineReady`, `ExistingPod`, `OAuthRefreshFailed`, `InferenceAuthRejected`,
 `InferenceCredentialRotated`, `AuthServiceFailed`,
 `CredentialSyncFailed`, `OOMKilled`, `IdentityRepoReady`, `RestoreComplete`.
 
@@ -155,7 +155,10 @@ while the Machine still reported Ready, the reconciler removes it only after
 it is Pending/Unschedulable and its required hostname differs from the
 Machine's current ready Node. `StaleNodePod` parks the Agent briefly in
 `WaitingForMachine` so the next reconcile rebuilds the pod without relying on
-the crash retry budget.
+the crash retry budget. `ExistingPod` resumes observation when an active
+pod controlled by the Agent is already on or targeting the current Node.
+A Failed Agent with a still-unschedulable replacement follows the pod's
+scheduler updates and periodically checks for Machine changes.
 
 > **`LivenessFailed` is defined but not yet wired.** Its transition exists in
 > `NextPhase`, but no reconciler or API code currently emits the event. It
@@ -196,7 +199,7 @@ stateDiagram-v2
     Creating --> Failed: PodScheduleFailed
 
     Starting --> Running: PodReady
-    Starting --> Failed: StartupTimeout / PodScheduleFailed / PodDied / AuthServiceFailed / CredentialSyncFailed
+    Starting --> Failed: StartupTimeout / PodDied / AuthServiceFailed / CredentialSyncFailed
     Starting --> NeedsAuth: OAuthRefreshFailed
     Starting --> MemoryExhausted: OOMKilled
     Starting --> WaitingForMachine: MachinePreempted
@@ -219,7 +222,7 @@ stateDiagram-v2
     Stopped --> Creating: DesiredRunning
     Restarting --> Creating: PodDeleted
 
-    Failed --> Creating: AutoRestartTriggered / DesiredRunning
+    Failed --> Creating: AutoRestartTriggered / ExistingPod / DesiredRunning
     Failed --> Failed: RetryLimitReached
 
     NeedsAuth --> Creating: DesiredRunning
@@ -247,7 +250,7 @@ stateDiagram-v2
     DiskExhausted --> Stopping: DesiredStopped
 
     Draining --> WaitingForMachine: PodDeleted / MachinePreempted
-    WaitingForMachine --> Creating: MachineReady
+    WaitingForMachine --> Creating: MachineReady / ExistingPod
     WaitingForMachine --> Stopped: DesiredStopped
 
     note right of Creating
@@ -280,7 +283,6 @@ is the authoritative table; it mirrors the `transitions` map in
 | `Creating` | `PodScheduleFailed` | `LogAndEmitEvent` | `Failed` |
 | `Starting` | `PodReady` | `UpdateStatus` | `Running` |
 | `Starting` | `StartupTimeout` | `KillPodAndEmitEvent` | `Failed` |
-| `Starting` | `PodScheduleFailed` | `LogAndEmitEvent` | `Failed` |
 | `Starting` | `PodDied` | `LogAndEmitEvent` | `Failed` |
 | `Starting` | `OAuthRefreshFailed` | `UpdateStatus` | `NeedsAuth` |
 | `Starting` | `AuthServiceFailed` | `EmitEventAutoRestart` | `Failed` |
@@ -314,6 +316,7 @@ is the authoritative table; it mirrors the `transitions` map in
 | `Stopped` | `DesiredRunning` | `WriteBriefAndCreatePod` | `Creating` |
 | `Restarting` | `PodDeleted` | `WriteBriefAndCreatePod` | `Creating` |
 | `Failed` | `AutoRestartTriggered` | `WriteBriefAndCreatePod` | `Creating` |
+| `Failed` | `ExistingPod` | `WaitForStart` | `Creating` |
 | `Failed` | `RetryLimitReached` | `StayFailedAndAlert` | `Failed` |
 | `Failed` | `DesiredRunning` | `ResetRetryAndCreatePod` | `Creating` |
 | `NeedsAuth` | `DesiredRunning` | `ResetRetryAndCreatePod` | `Creating` |
@@ -334,6 +337,7 @@ is the authoritative table; it mirrors the `transitions` map in
 | `Draining` | `PodDeleted` | `TransitionToWaiting` | `WaitingForMachine` |
 | `Draining` | `MachinePreempted` | `TransitionToWaiting` | `WaitingForMachine` |
 | `WaitingForMachine` | `MachineReady` | `WriteBriefAndCreatePod` | `Creating` |
+| `WaitingForMachine` | `ExistingPod` | `WaitForStart` | `Creating` |
 
 An Agent created with `desiredPhase: Stopped` provisions both durable claims
 without briefly starting a pod. CPU or memory edits to a stopped Agent keep
@@ -585,7 +589,7 @@ silently.
 | Failure | Detected by (event) | Resulting phase / response |
 |---|---|---|
 | Scheduler can't place the pod | `PodScheduleFailed` | `Failed` (log + event) |
-| Pod never becomes Ready in 120s | `StartupTimeout` | `Failed` (kill pod + event) |
+| Scheduled pod exceeds its startup budget | `StartupTimeout` | `Failed` (delete pod, report the budget, charge a retry) |
 | Pod dies unexpectedly while Running | `PodDied` | `Failed` → auto-restart (under retry limit) |
 | Agent container OOM-killed | `OOMKilled` | `MemoryExhausted` (no auto-restart) |
 | Native **sidecar** OOM-killed / flapping (transcript-tailer, kyber-status-sidecar) | reconciler pod-status scan `sidecarOOMOrFlapping` (kyber#584 Phase C) | best-effort **`SidecarOOMRestart` warning alert** via the existing path → `WebhookAlertSink` → Echo Base / Telegram, deduped per escalation. The sidecar still self-heals under `restartPolicy:Always` (kyber#575) — this surfaces it so a memory regression can't hide behind the auto-restart (closes the #575 masking that hid #584). Threshold: restartCount ≥ 3 or an OOMKilled (current or last) termination. Does **not** change agent phase. **Delivery** (kyber#586): the alert is pushed to a receiver only when `KYBER_ALERT_WEBHOOK_URL` is configured; otherwise it is log-only and the control plane warns loudly at startup. The receiver contract (payload/transport/auth) is in `docs/operator/telemetry.md` |
