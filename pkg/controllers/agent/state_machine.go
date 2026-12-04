@@ -77,6 +77,8 @@ const (
 	// EventStaleNodePod fires when an unschedulable Pending pod is pinned to
 	// the former hostname of an otherwise Ready Machine.
 	EventStaleNodePod Event = "StaleNodePod"
+	// EventExistingPod resumes observation of a replacement pod already on the current Machine.
+	EventExistingPod Event = "ExistingPod"
 	// EventMachineReady fires when a replacement machine is available and the agent can be rescheduled.
 	EventMachineReady Event = "MachineReady"
 	// EventOAuthRefreshFailed fires when the runtime's start script exits with
@@ -352,6 +354,10 @@ func NextPhase(current kyberv1.AgentPhase, event Event) (TransitionResult, error
 			NextPhase: kyberv1.AgentPhaseCreating,
 		},
 		// Failed transitions
+		{phase: kyberv1.AgentPhaseFailed, event: EventExistingPod}: {
+			Action:    ActionWaitForStart,
+			NextPhase: kyberv1.AgentPhaseCreating,
+		},
 		{phase: kyberv1.AgentPhaseFailed, event: EventAutoRestartTriggered}: {
 			Action:    ActionWriteBriefAndCreatePod,
 			NextPhase: kyberv1.AgentPhaseCreating,
@@ -494,6 +500,10 @@ func NextPhase(current kyberv1.AgentPhase, event Event) (TransitionResult, error
 			NextPhase: kyberv1.AgentPhaseWaitingForMachine,
 		},
 		// Recovery: replacement machine is ready — write brief and recreate pod
+		{phase: kyberv1.AgentPhaseWaitingForMachine, event: EventExistingPod}: {
+			Action:    ActionWaitForStart,
+			NextPhase: kyberv1.AgentPhaseCreating,
+		},
 		{phase: kyberv1.AgentPhaseWaitingForMachine, event: EventMachineReady}: {
 			Action:    ActionWriteBriefAndCreatePod,
 			NextPhase: kyberv1.AgentPhaseCreating,

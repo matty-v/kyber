@@ -90,6 +90,12 @@ one-hour PostgreSQL read snapshots. Repeat the same filters on every page.
 Coverage reports detected gaps but never promises every upstream call was
 captured. Agent deletion invalidates all usage read snapshots.
 
+Machine recovery resumes observation of an existing controlled, active pod on
+the current Machine node before trying to create another pod. Failed Agents
+waiting on that pod's scheduler follow its watch events and poll Machine
+readiness. The pod config hash annotation identifies an already-applied spec
+when the pod create succeeded and the Agent status write failed.
+
 An existing Agent changes harness through the lifecycle-write
 `POST /api/v1/agents/{name}/switch-runtime` action, not a bare `spec.runtime`
 edit. It checks the target image, authentication and channels, prepares the
