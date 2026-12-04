@@ -4,6 +4,10 @@
 
 - Gate advanced scheduled job controls on runtime turn-hook availability and show capability failures in the last-run column.
 
+## 0.85.1
+
+- Constrain the mobile cluster identifier to the available header width so long cluster names and versions cannot widen embedded or hosted pages.
+
 ## 0.85.0
 
 - The corresponding control-plane and Claude runtime update also ensures a fresh browser login supersedes an untracked legacy local login once, while preserving native token-rotation recovery on subsequent boots.

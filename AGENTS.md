@@ -96,6 +96,12 @@ for older sidecars. Job edits and manual runs gate Exclusive and Clear context
 after on current turn-hook evidence. Existing jobs can be paused, deleted, or
 repaired by removing both flags.
 
+Machine recovery resumes observation of an existing controlled, active pod on
+the current Machine node before trying to create another pod. Failed Agents
+waiting on that pod's scheduler follow its watch events and poll Machine
+readiness. The pod config hash annotation identifies an already-applied spec
+when the pod create succeeded and the Agent status write failed.
+
 An existing Agent changes harness through the lifecycle-write
 `POST /api/v1/agents/{name}/switch-runtime` action, not a bare `spec.runtime`
 edit. It checks the target image, authentication and channels, prepares the
@@ -524,6 +530,12 @@ See `docs/design/agent-pod-isolation.md` and
 restarts with full filesystem continuity — though on `local-path` volumes the
 root does NOT survive node replacement. `kubectl exec` does NOT land inside the
 agent's chroot — use nsenter.
+
+Hermes uses a bounded 30-minute startup probe to allow durable-root migration.
+After native startup, its regular liveness probe takes over. The controller uses
+the startup probe budget (or the liveness grace for older pods), charges a retry
+on timeout, and reports that budget in the event and Agent status. Durable-root
+merge progress is in the agent container log.
 
 Identity repos are optional (MAT-53). `Server.identityRepoCapability`
 (`pkg/api/identity_repo_capability.go`) is the one source for both

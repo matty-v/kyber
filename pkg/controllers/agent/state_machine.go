@@ -29,7 +29,7 @@ const (
 	EventPodScheduleFailed Event = "PodScheduleFailed"
 	// EventPodReady fires when the pod's readiness probe passes.
 	EventPodReady Event = "PodReady"
-	// EventStartupTimeout fires when the pod has not become Ready within the startup window (120s).
+	// EventStartupTimeout fires when the pod has not become Ready within its startup budget.
 	EventStartupTimeout Event = "StartupTimeout"
 	// EventDesiredStopped fires when an operator sets spec.desiredPhase to
 	// Stopped — the authoritative kill switch (#468). Honored from every phase an
@@ -77,6 +77,8 @@ const (
 	// EventStaleNodePod fires when an unschedulable Pending pod is pinned to
 	// the former hostname of an otherwise Ready Machine.
 	EventStaleNodePod Event = "StaleNodePod"
+	// EventExistingPod resumes observation of a replacement pod already on the current Machine.
+	EventExistingPod Event = "ExistingPod"
 	// EventMachineReady fires when a replacement machine is available and the agent can be rescheduled.
 	EventMachineReady Event = "MachineReady"
 	// EventOAuthRefreshFailed fires when the runtime's start script exits with
@@ -218,15 +220,6 @@ func NextPhase(current kyberv1.AgentPhase, event Event) (TransitionResult, error
 			Action:    ActionKillPodAndEmitEvent,
 			NextPhase: kyberv1.AgentPhaseFailed,
 		},
-		// If the pod disappears or fails to schedule while Starting (e.g. the
-		// pod was deleted externally, the node went away, or PVC provisioning
-		// failed), transition to Failed so the retry/backoff logic can recreate.
-		// Without these transitions the reconciler hits "invalid transition" and
-		// the agent is permanently stuck.
-		{phase: kyberv1.AgentPhaseStarting, event: EventPodScheduleFailed}: {
-			Action:    ActionLogAndEmitEvent,
-			NextPhase: kyberv1.AgentPhaseFailed,
-		},
 		// A pod that dies DURING startup is a crash like any other, so it takes
 		// the same action as {Running, PodDied}: it increments restartCount.
 		// It used to share ActionLogAndEmitEvent with the row above, which
@@ -361,6 +354,10 @@ func NextPhase(current kyberv1.AgentPhase, event Event) (TransitionResult, error
 			NextPhase: kyberv1.AgentPhaseCreating,
 		},
 		// Failed transitions
+		{phase: kyberv1.AgentPhaseFailed, event: EventExistingPod}: {
+			Action:    ActionWaitForStart,
+			NextPhase: kyberv1.AgentPhaseCreating,
+		},
 		{phase: kyberv1.AgentPhaseFailed, event: EventAutoRestartTriggered}: {
 			Action:    ActionWriteBriefAndCreatePod,
 			NextPhase: kyberv1.AgentPhaseCreating,
@@ -503,6 +500,10 @@ func NextPhase(current kyberv1.AgentPhase, event Event) (TransitionResult, error
 			NextPhase: kyberv1.AgentPhaseWaitingForMachine,
 		},
 		// Recovery: replacement machine is ready — write brief and recreate pod
+		{phase: kyberv1.AgentPhaseWaitingForMachine, event: EventExistingPod}: {
+			Action:    ActionWaitForStart,
+			NextPhase: kyberv1.AgentPhaseCreating,
+		},
 		{phase: kyberv1.AgentPhaseWaitingForMachine, event: EventMachineReady}: {
 			Action:    ActionWriteBriefAndCreatePod,
 			NextPhase: kyberv1.AgentPhaseCreating,

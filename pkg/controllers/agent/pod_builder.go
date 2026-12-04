@@ -526,6 +526,11 @@ func BuildPodSpec(agent *kyberv1.Agent, adapter pkgruntimes.Adapter, nodeName st
 		Stdin: true,
 	}
 
+	// A runtime can request a separate, bounded cold-start budget.
+	if startup, ok := adapter.(interface{ StartupProbe() *corev1.Probe }); ok {
+		container.StartupProbe = startup.StartupProbe()
+	}
+
 	// preStop hook (runtime-specific, optional). The Claude Code runtime uses it
 	// to release the Telegram plugin's getUpdates slot before the pod dies —
 	// see runtimes.Adapter.PreStopCommand. Nil for runtimes that need no action.

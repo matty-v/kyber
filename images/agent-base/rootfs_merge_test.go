@@ -193,6 +193,26 @@ func TestRootfs_UpgradeTakesImageVersionWhenAgentDidNotTouchIt(t *testing.T) {
 	}
 }
 
+func TestRootfs_UpgradeDoesNotWriteThroughAgentHardLink(t *testing.T) {
+	e := newRootfsEnv(t)
+	v1 := time.Now().Add(-72 * time.Hour)
+	e.writeImage("etc/motd", "image v1\n", v1)
+	e.prepare()
+
+	if err := os.Link(filepath.Join(e.root, "etc/motd"), filepath.Join(e.root, "etc/backup")); err != nil {
+		t.Fatal(err)
+	}
+	e.writeImage("etc/motd", "image v2\n", v1.Add(time.Hour))
+	e.prepare()
+
+	if got, _ := e.rootContent("etc/motd"); got != "image v2\n" {
+		t.Errorf("updated image file = %q, want image v2", got)
+	}
+	if got, _ := e.rootContent("etc/backup"); got != "image v1\n" {
+		t.Errorf("agent's hard link = %q, want image v1", got)
+	}
+}
+
 // The other half: Kyber never silently overwrites the agent's work.
 func TestRootfs_UpgradeKeepsAgentVersionAndLogsTheConflict(t *testing.T) {
 	e := newRootfsEnv(t)
@@ -464,7 +484,7 @@ func TestRootfs_DroppedDirectoryDoesNotTakeAgentFilesWithIt(t *testing.T) {
 	v1 := time.Now().Add(-72 * time.Hour)
 	e.writeImage("etc/motd", "image v1\n", v1)
 	e.writeImage("opt/tool/config", "image config\n", v1)
-	e.writeImage("opt/tool/readme", "image readme\n", v1)
+	e.writeImage("opt/tool/docs/old/readme", "image readme\n", v1)
 	e.prepare()
 
 	// The agent edits one file inside that directory, and adds one of its own.
@@ -473,7 +493,12 @@ func TestRootfs_DroppedDirectoryDoesNotTakeAgentFilesWithIt(t *testing.T) {
 
 	// The image drops the whole directory.
 	e.removeImage("opt/tool/config")
-	e.removeImage("opt/tool/readme")
+	e.removeImage("opt/tool/docs/old/readme")
+	for _, path := range []string{"opt/tool/docs/old", "opt/tool/docs"} {
+		if err := os.Remove(filepath.Join(e.image, path)); err != nil {
+			t.Fatalf("removing image path %s: %v", path, err)
+		}
+	}
 	if err := os.Remove(filepath.Join(e.image, "opt", "tool")); err != nil {
 		t.Fatalf("removing the image directory: %v", err)
 	}
@@ -488,9 +513,9 @@ func TestRootfs_DroppedDirectoryDoesNotTakeAgentFilesWithIt(t *testing.T) {
 	if got, ok := e.rootContent("opt/tool/mine"); !ok || got != "agent created this\n" {
 		t.Errorf("opt/tool/mine = %q (present=%v), want the agent's own file kept", got, ok)
 	}
-	// The file the agent never touched is the image's to remove.
-	if _, ok := e.rootContent("opt/tool/readme"); ok {
-		t.Error("opt/tool/readme should have been removed: the image dropped it and the agent never touched it")
+	// The untouched subtree requires child-first removal at every depth.
+	if _, err := os.Stat(filepath.Join(e.root, "opt/tool/docs")); !os.IsNotExist(err) {
+		t.Errorf("untouched obsolete docs directory should have been removed: %v", err)
 	}
 }
 
