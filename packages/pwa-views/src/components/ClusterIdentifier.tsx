@@ -38,7 +38,7 @@ export function ClusterIdentifier({ inline = false }: Props) {
   if (unreachable) {
     return (
       <span
-        className={`${inline ? '' : 'mt-1 block'} max-w-full truncate font-mono text-[10px] text-text-disabled`}
+        className={`${inline ? 'min-w-0 flex-1' : 'mt-1 block max-w-full'} truncate font-mono text-[10px] text-text-disabled`}
         title={`${name} · version unavailable`}
         data-testid="cluster-identifier"
       >
@@ -50,10 +50,10 @@ export function ClusterIdentifier({ inline = false }: Props) {
   return (
     <>
       <span
-        className={`${inline ? '' : 'mt-1 block'} flex items-center gap-1 font-mono text-[10px] text-text-muted`}
+        className={`${inline ? 'min-w-0 flex-1' : 'mt-1 block'} flex items-center gap-1 font-mono text-[10px] text-text-muted`}
         data-testid="cluster-identifier"
       >
-        <span className="max-w-full truncate" title={`${name} ${version}`}>
+        <span className="min-w-0 truncate" title={`${name} ${version}`}>
           {name} {version}
         </span>
         {updateAvailable && (
