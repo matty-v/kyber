@@ -695,7 +695,7 @@ debug/replay/rotation surfaces are `pkg/api/routes_inbound_{debug,replay,...}.go
 Push to `main` → `.github/workflows/build.yml` (path-filtered, per-image jobs)
 → GHCR `:latest` + `:<sha>` for explicitly configured development consumers.
 Releases: dispatch `prepare-release.yml` with the approved version. It merges
-chart/install-doc version updates before tagging. `release.yml` builds nine
+chart/install-doc version updates before tagging. `release.yml` builds ten
 images, gates the GitHub Release on A2A conformance, publishes the OCI chart,
 and optionally tags the independently versioned pwa-views package. Chart
 packaging must stamp every built image, including `slackSidecar`. There are no
@@ -887,6 +887,19 @@ Full living list: `docs/contributing/reviewing.md` (append-on-discovery). Highes
 ---
 
 ## 6. How to verify changes (in order)
+
+Release preparation: `docs/releases/v1.10.0-checklist.md` and its JSON manifest
+pin the v1.8.0-to-candidate inventory. `scripts/release/smoke.py` validates every
+commit's coverage and records source/live/agent-driven evidence in an external
+run directory; see `scripts/release/README.md`. It never deploys or publishes.
+Run `python3 -m unittest discover -s scripts/release -p 'test_*.py'` for ledger
+safeguards (also in required CI). The approved operator checklist has 22 real-UI/live-Agent tests; CI/artifact
+prerequisites and the documentation review are separate. AWS live acceptance is
+excluded for this run. Missing tools/assets or skipped required chart tests block
+source acceptance; Go JSON output verifies required package execution.
+Incomplete, blocked and stale cases hold the
+review gate. Passing evidence is not official release approval; a changed
+candidate requires a reviewed inventory update and a fresh execution ledger.
 
 ```bash
 make build                      # go build ./...
