@@ -156,3 +156,15 @@ implied by preparing or passing this checklist.
 Finish cleanup case before asking for approval. Save only small sanitized
 reports, then remove task-owned dependencies/builds/worktrees and cloud fixtures;
 verify no uncommitted/unpushed work or underlying disk/pool is left behind.
+
+## Controlled native upstream fixture
+
+`native_fixture.py` serves fixed synthetic Anthropic Messages, OpenAI Responses
+and Chat Completions replies for disposable native-client/fault tests. It never
+proxies a model, logs request bodies/headers, or accepts a real provider key.
+Only the literal `release-smoke-fixture-only` credential is accepted. It reports
+fixed synthetic token counts, which are not real provider billing evidence.
+Use real native processes and the real Kyber UI; this does not mock the frontend
+or substitute for real-account/provider acceptance. Network-policy exceptions
+must select only run-owned Agents and the fixture pod/port; clean them up with
+the fixture. Do not expose it publicly or point production Agents at it.
