@@ -202,7 +202,7 @@ func TestScopedLiveAgentAndMachineLogsAreNotCacheable(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/pods") {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "fixture-node-agent"}}}})
+			_ = json.NewEncoder(w).Encode(corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "fixture-node-agent", Labels: map[string]string{"app.kubernetes.io/component": "node-agent"}}, Spec: corev1.PodSpec{NodeName: "worker-1"}}}})
 			return
 		}
 		_, _ = w.Write([]byte("operational log fixture\n"))
@@ -214,7 +214,9 @@ func TestScopedLiveAgentAndMachineLogsAreNotCacheable(t *testing.T) {
 	}
 	for _, browser := range []bool{false, true} {
 		for _, tc := range []struct{ scope, path string }{{"logs:read", "/api/v1/agents/alpha/logs"}, {"machines:logs:read", "/api/v1/machines/worker-1/logs"}} {
-			c := fake.NewClientBuilder().WithScheme(mustNewScheme(t)).WithObjects(sampleAgentCRD("alpha"), defaultMachine()).Build()
+			machine := defaultMachine()
+			machine.Status.NodeName = "worker-1"
+			c := fake.NewClientBuilder().WithScheme(mustNewScheme(t)).WithObjects(sampleAgentCRD("alpha"), machine).Build()
 			s := &api.Server{SecurityAudit: testutil.NewSecurityAudit(), APIKey: testAPIKey, Namespace: "kyber-system", K8sClient: c, Clientset: clientset, Callers: []api.ScopedCaller{sensitiveFixtureCaller(tc.scope)}}
 			h := s.BuildHandler()
 			res := httptest.NewRecorder()
