@@ -117,9 +117,10 @@ def record(directory, context, case_id, status, summary, **extra):
           candidate=context['candidate'], run_id=context['run_id'], time=now(), summary=summary, **extra))
 
 
-def go_coverage(output, case):
+def go_coverage(output, case, validate=True):
     """Require actual execution, rather than a green suite with missing coverage."""
     passed, skipped, completed = set(), set(), set()
+    failures = []
     for line in output:
         try:
             event = json.loads(line)
@@ -130,10 +131,19 @@ def go_coverage(output, case):
             (passed if test else completed).add(package)
         if event.get('Action') == 'skip':
             skipped.add(package)
-    for package in case.get('required_go_packages', []):
-        require(package in passed and package in completed, 'required Go package did not execute tests')
-    require(not skipped.intersection(case.get('no_skip_go_packages', [])), 'required tests skipped')
-    return {'passed_packages': len(completed), 'packages_with_skips': sorted(skipped)}
+        if event.get('Action') == 'fail':
+            failures.append({'package': package, 'test': test})
+    if validate:
+        for package in case.get('required_go_packages', []):
+            require(package in passed and package in completed, 'required Go package did not execute tests')
+        require(not skipped.intersection(case.get('no_skip_go_packages', [])), 'required tests skipped')
+    return {'passed_packages': len(completed), 'packages_with_skips': sorted(skipped), 'failures': failures}
+
+
+class SourceCheckError(ValueError):
+    def __init__(self, details):
+        super().__init__('source command failed')
+        self.details = details
 
 
 def source(case):
@@ -170,9 +180,10 @@ def source(case):
             coverage = {}
             if argv[:2] == ['go', 'test'] and '-json' in argv:
                 output.seek(0)
-                coverage = go_coverage(output, case)
+                coverage = go_coverage(output, case, validate=code == 0)
         # Deliberately do not persist raw test output (fixtures may contain secrets).
-        require(code == 0, f'source command exited {code}; rerun locally for diagnostics')
+        if code != 0:
+            raise SourceCheckError({'argv': argv, 'exit_code': code, 'output_sha256': fingerprint, **coverage})
         fingerprints.append({'argv': argv, 'output_sha256': fingerprint, **coverage})
     return 'All source commands exited zero; this is not live capability evidence.', fingerprints
 
@@ -282,9 +293,10 @@ def main(argv=None):
                 summary, fingerprints = source(case)
                 extra = {'commands': fingerprints, 'source_sha': git('rev-parse', 'HEAD')}
             record(directory, context, case['id'], 'passed', summary, **extra)
-        except Exception:
+        except Exception as error:
             # Error strings from HTTP/children can contain sensitive data: record only the type.
-            record(directory, context, case['id'], 'failed', 'Automated check failed; inspect prerequisites and rerun without logging credentials.')
+            record(directory, context, case['id'], 'failed', 'Automated check failed; inspect prerequisites and rerun without logging credentials.',
+                   diagnostics=error.details if isinstance(error, SourceCheckError) else {})
             raise
     print(f"Recorded {case['id']}; use report to inspect the whole gate.")
     return 0
