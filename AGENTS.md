@@ -1097,6 +1097,8 @@ heartbeat. Cursor replay captures signing material once while the independent
 watcher enforces revocation. Read
 `docs/design/2026-10-24-operator-stream-access.md` before changing cancellation,
 write deadlines, WebSocket close behavior or completion outcome handling.
+Once an HTTP connection is hijacked, the upgraded protocol owns its deadlines.
+The live-access watcher retains its independent socket-close fallback.
 
 Public archive download capabilities use signed V2 claims bound to one job,
 Agent/namespace, credential identity and a private-keyed material proof. Resolve

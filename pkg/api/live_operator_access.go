@@ -170,6 +170,7 @@ type liveOperatorWriter struct {
 	http.ResponseWriter
 	ctx        context.Context
 	deadlineMu sync.Mutex
+	hijacked   bool
 }
 
 func (w *liveOperatorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -179,6 +180,9 @@ func (w *liveOperatorWriter) Unwrap() http.ResponseWriter { return w.ResponseWri
 func (w *liveOperatorWriter) SetReadDeadline(deadline time.Time) error {
 	w.deadlineMu.Lock()
 	defer w.deadlineMu.Unlock()
+	if w.hijacked {
+		return http.ErrNotSupported
+	}
 	if w.accessCancelled() {
 		deadline = time.Now()
 	}
@@ -187,6 +191,9 @@ func (w *liveOperatorWriter) SetReadDeadline(deadline time.Time) error {
 func (w *liveOperatorWriter) SetWriteDeadline(deadline time.Time) error {
 	w.deadlineMu.Lock()
 	defer w.deadlineMu.Unlock()
+	if w.hijacked {
+		return http.ErrNotSupported
+	}
 	if w.accessCancelled() {
 		deadline = time.Now()
 	}
@@ -240,6 +247,8 @@ func (w *liveOperatorWriter) Flush() {
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 func (w *liveOperatorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.deadlineMu.Lock()
+	defer w.deadlineMu.Unlock()
 	if err := w.ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -251,6 +260,9 @@ func (w *liveOperatorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// The upgraded protocol owns the connection deadlines. An HTTP deadline
+	// set during cancellation can race its close-frame write.
+	w.hijacked = true
 	// The protocol handler has a short opportunity to send a close frame.
 	// Closing the socket independently also interrupts a backpressured writer
 	// or a handler waiting on remote I/O. Completion always cancels this context.

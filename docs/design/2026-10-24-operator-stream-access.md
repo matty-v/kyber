@@ -18,11 +18,11 @@ or definitively revoked. Known access changes cancel separately. Writers stop
 accepting new bytes; read/write deadlines interrupt stalled uploads and network
 backpressure. Hijacked sockets close independently after a short grace period.
 Terminal handlers attempt policy-change (1008) or temporary-unavailability
-(1013) close frames. Healthy transfers retain their existing timeout behavior;
-deadlines are forced only when live access is cancelled. The wrapper interrupts
-again at teardown so a handler cannot leave a later deadline in place after
-cancellation. The target is closure within ten seconds, using the supported direct
-authority reader and server
+(1013) close frames. The upgraded protocol owns the socket deadlines so HTTP
+cancellation cannot interrupt the close-frame write. Healthy HTTP transfers keep
+their existing timeouts. The wrapper forces HTTP deadlines on access
+cancellation and repeats the interruption at teardown. The target is closure
+within ten seconds using the supported direct authority reader and server
 transport. Closing a terminal cannot undo commands it already ran.
 
 Sensitive denials retain the original attributable operation and exact target;

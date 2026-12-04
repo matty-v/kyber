@@ -1,7 +1,11 @@
 package api
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -94,5 +98,43 @@ func TestLiveAccessCancellationWinsInFlightDeadlineChange(t *testing.T) {
 	}
 	if recorded.read.IsZero() || recorded.read.After(time.Now()) {
 		t.Fatal("in-flight handler deadline revived cancelled access")
+	}
+}
+
+type hijackableOperatorDeadlines struct {
+	*recordedOperatorDeadlines
+	conn net.Conn
+}
+
+func (w *hijackableOperatorDeadlines) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+func TestLiveAccessCancellationLeavesHijackedDeadlinesToProtocol(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	recorded := &recordedOperatorDeadlines{ResponseRecorder: httptest.NewRecorder()}
+	writer := &liveOperatorWriter{
+		ResponseWriter: &hijackableOperatorDeadlines{recordedOperatorDeadlines: recorded, conn: conn},
+		ctx:            ctx,
+	}
+	controller := http.NewResponseController(writer)
+	if _, _, err := controller.Hijack(); err != nil {
+		t.Fatal(err)
+	}
+	cancel(errOperatorAuthorityUnavailable)
+	req := httptest.NewRequest(http.MethodGet, "/exec", nil).WithContext(ctx)
+	interruptOperatorTransport(writer, req)
+	if !recorded.read.IsZero() || !recorded.write.IsZero() {
+		t.Fatal("HTTP cancellation changed the upgraded connection deadlines")
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("socket was not closed by the transport fallback: %v", err)
 	}
 }
