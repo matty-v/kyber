@@ -142,8 +142,8 @@ class LedgerTest(unittest.TestCase):
                 smoke.source(dict(requires_env=['KUBEBUILDER_ASSETS'], commands=[['go', 'test', './...']]))
 
     def test_source_strips_injected_credentials_and_preserves_results(self):
-        cmd = ['python3', '-c', 'import os; assert not any(k.startswith("USER_") for k in os.environ); assert "GH_TOKEN" not in os.environ; assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"']
-        with patch.dict(os.environ, {'USER_DUMMY': 'fixture', 'GH_TOKEN': 'fixture'}):
+        cmd = ['python3', '-c', 'import os; assert not any(k.startswith("USER_") for k in os.environ); assert "GH_TOKEN" not in os.environ; assert "AGENT_NAME" not in os.environ; assert "KYBER_AGENT_NAME" not in os.environ; assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"']
+        with patch.dict(os.environ, {'USER_DUMMY': 'fixture', 'GH_TOKEN': 'fixture', 'AGENT_NAME': 'runner', 'KYBER_AGENT_NAME': 'runner'}):
             _, rows = smoke.source(dict(commands=[cmd, ['python3', '-c', 'pass']]))
         self.assertEqual(len(rows), 2)
         self.assertEqual(len(rows[0]['output_sha256']), 64)

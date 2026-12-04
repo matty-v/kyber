@@ -145,8 +145,10 @@ def source(case):
         for binary in ('etcd', 'kube-apiserver'):
             require(os.access(Path(os.environ['KUBEBUILDER_ASSETS']) / binary, os.X_OK), 'envtest assets missing')
     # Source suites do not need injected operator credentials or pod identity.
-    env = {k: v for k, v in os.environ.items() if not k.startswith('USER_') and k not in
-           ('GH_TOKEN', 'GITHUB_TOKEN', 'KUBECONFIG', 'KYBER_POD_TOKEN', 'KYBER_API_KEY', 'KYBER_SMOKE_API_KEY')}
+    test_environment = {'KYBER_PG_DSN', 'KYBER_REDIS_ADDR'}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith('USER_') and (not k.startswith('KYBER_') or k in test_environment)
+           and k not in ('GH_TOKEN', 'GITHUB_TOKEN', 'KUBECONFIG', 'AGENT_NAME')}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     fingerprints = []
     for argv in case['commands']:
