@@ -184,9 +184,9 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, name st
 //
 // GET /api/v1/machines/{name}/logs
 //
-// The node-agent pod is identified by the label selector
-// "app.kubernetes.io/name=node-agent,kyber.io/machine=<name>".
-// If no such pod is found, 404 is returned.
+// The node-agent pod is identified by the Machine's bound node name and the
+// chart's app.kubernetes.io/component=node-agent label. If no such pod is
+// found, 404 is returned.
 func (s *Server) handleMachineLogs(w http.ResponseWriter, r *http.Request, name string) {
 	if !s.requireSensitiveResource(w, r, name, ScopeMachineLogsRead) {
 		return
