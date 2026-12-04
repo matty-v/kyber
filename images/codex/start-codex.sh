@@ -933,22 +933,6 @@ codex_has_prior_session() {
     [ -n "$(find "$CODEX_HOME/sessions" -name '*.jsonl' -print -quit 2>/dev/null)" ]
 }
 
-# Test hook, mirroring SKIP_CLAUDE_LAUNCH in start-claude.sh: run the whole boot
-# path (credential seeding, identity repo, config render) and stop before
-# anything long-lived starts, so tests can assert on the resulting filesystem
-# without a reporter process or a tmux session to reap.
-if [ -n "${SKIP_CODEX_LAUNCH:-}" ]; then
-    echo "[kyber] SKIP_CODEX_LAUNCH set — boot path complete, not launching"
-    exit 0
-fi
-
-# Report adapter-owned boot observations through the authenticated sidecar.
-if [ -x /usr/local/bin/kyber-runtime-capabilities ]; then
-    nohup /usr/local/bin/kyber-runtime-capabilities codex "${CODEX_VERSION}" /usr/local/bin/kyber-probe-capabilities >/dev/null 2>&1 &
-fi
-
-nohup /usr/local/bin/kyber-codex-reporter >> "$PERSIST_ROOT/var/log/kyber-codex-reporter.log" 2>&1 &
-
 cat > "$PERSIST_ROOT/last-codex-launch.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -989,6 +973,20 @@ fi
 "\${TMUX[@]}" new-session -d -s agent -c $(printf '%q' "$LAUNCH_DIR") "\$RELAUNCH_CMD" 9>&-
 EOF
 chmod 0755 "$PERSIST_ROOT/last-codex-launch.sh"
+
+# Let bootstrap tests inspect the managed config and generated launch commands
+# before starting reporters or tmux.
+if [ -n "${SKIP_CODEX_LAUNCH:-}" ]; then
+    echo "[kyber] SKIP_CODEX_LAUNCH set — boot path complete, not launching"
+    exit 0
+fi
+
+# Report adapter-owned boot observations through the authenticated sidecar.
+if [ -x /usr/local/bin/kyber-runtime-capabilities ]; then
+    nohup /usr/local/bin/kyber-runtime-capabilities codex "${CODEX_VERSION}" /usr/local/bin/kyber-probe-capabilities >/dev/null 2>&1 &
+fi
+
+nohup /usr/local/bin/kyber-codex-reporter >> "$PERSIST_ROOT/var/log/kyber-codex-reporter.log" 2>&1 &
 
 BOOT_LAUNCH_CMD="$CODEX_LAUNCH_CMD"
 if [ "$SESSION_RESUME_ENABLED" = "1" ] && codex_has_prior_session; then
