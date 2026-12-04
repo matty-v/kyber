@@ -24,7 +24,7 @@ type operatorCredentialOptions struct {
 // exact-target requirements rather than maintaining a second permission policy.
 func managedPermissionTarget(scope Scope) string {
 	switch scope {
-	case ScopeLifecycleWrite, ScopeLifecycleAdmin, ScopeAgentExec, ScopeSecretsList, ScopeSecretsRead, ScopeSecretsWrite, ScopeLogsRead, ScopeTranscriptsRead, ScopeArchivesAdmin, ScopeRequestsWrite, ScopeTasksCreate, ScopeCapabilitiesWrite:
+	case ScopeUsageRead, ScopeLifecycleWrite, ScopeLifecycleAdmin, ScopeAgentExec, ScopeSecretsList, ScopeSecretsRead, ScopeSecretsWrite, ScopeLogsRead, ScopeTranscriptsRead, ScopeArchivesAdmin, ScopeRequestsWrite, ScopeTasksCreate, ScopeCapabilitiesWrite:
 		return "agent"
 	case ScopeMachineExec, ScopeMachineLogsRead:
 		return "machine"

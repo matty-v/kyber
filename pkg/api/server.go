@@ -582,7 +582,7 @@ func (s *Server) tryAcquireExportSlot() (release func(), ok bool) {
 }
 
 // Start begins listening. It blocks until the context is cancelled or the server errors.
-// Intended to be wrapped in manager.RunnableFunc and added to the controller-runtime manager.
+// The control plane starts it on every API-serving replica.
 func (s *Server) Start(ctx context.Context) error {
 	s.applyDefaults()
 

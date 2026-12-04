@@ -149,6 +149,14 @@ A subsystem-by-subsystem index of `pkg/` lives in
 [`AGENTS.md`](../../AGENTS.md), the maintained repository map. Read the focused
 docs (§ 8) before touching a subsystem that has one.
 
+### Control plane replicas
+
+Every replica serves the public and internal HTTP APIs after the manager cache
+syncs. The manager's readiness probe checks both local listeners. Controllers
+and singleton background workers still require the leadership lease when
+leader election is enabled. Per-replica request accounting runs alongside the
+listeners.
+
 ### API authorization
 
 Operator requests authenticate through API keys or browser sessions bound to
