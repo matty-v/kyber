@@ -43,6 +43,10 @@ code branches by harness, including future runtimes. See
 
 ## 1. Architecture — the 5 core abstractions
 
+The public and internal APIs start on every control-plane replica after manager
+cache sync. Readiness on :8081 checks both local API listeners. Controllers
+and singleton workers retain their leader-election requirement.
+
 ### 1.1 CRDs are the source of truth
 Two CRDs in group `kyber.io/v1` (Go types: `pkg/api/v1/agent_types.go`,
 `pkg/api/v1/machine_types.go`; generated manifests: `deploy/helm/kyber/crds/`):

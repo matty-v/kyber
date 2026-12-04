@@ -858,13 +858,6 @@ func main() {
 		}
 	}
 	internalSrv := internalapi.NewInternalServer(briefStore, internalOpts...)
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		setupLog.Info("starting internal API", "addr", internalapi.DefaultInternalPort)
-		return internalSrv.Start(ctx, internalapi.DefaultInternalPort)
-	})); err != nil {
-		setupLog.Error(err, "unable to register internal API with manager")
-		os.Exit(1)
-	}
 
 	// Mint the node-agent's pod-token Secret at startup (kyber#566). The
 	// node-agent runs as a DaemonSet (not an Agent CR), so it has no reconciler
@@ -1478,6 +1471,7 @@ func main() {
 	}
 
 	publicAPI = &internalapi.Server{
+		Addr:                          internalapi.DefaultPublicPort,
 		AgentStorageClass:             agentStorageClass,
 		OperatorCredentialPodUID:      os.Getenv("KYBER_OPERATOR_USAGE_POD_UID"),
 		SecurityAudit:                 securityHistory,
@@ -1630,7 +1624,7 @@ func main() {
 			setupLog.Info("Operator key activity collection unavailable; authentication remains available")
 		} else {
 			publicAPI.OperatorCredentialUsage = collector
-			if err := mgr.Add(manager.RunnableFunc(func(runCtx context.Context) error { collector.Run(runCtx); return nil })); err != nil {
+			if err := mgr.Add(replicaRunnable(func(runCtx context.Context) error { collector.Run(runCtx); return nil })); err != nil {
 				setupLog.Error(err, "registering operator key activity collector")
 				os.Exit(1)
 			}
@@ -1693,13 +1687,13 @@ func main() {
 		}
 	}
 
-	if err := mgr.Add(manager.RunnableFunc(publicAPI.Start)); err != nil {
-		setupLog.Error(err, "unable to add public API to manager")
+	if err := registerHTTPAPIs(mgr, publicAPI, internalSrv, internalapi.DefaultInternalPort); err != nil {
+		setupLog.Error(err, "unable to register control plane APIs")
 		os.Exit(1)
 	}
 	// Drain in-flight inbound jobs on shutdown so we don't leave half-sent
 	// prompts on the wire when the pod is recycled.
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+	if err := mgr.Add(replicaRunnable(func(ctx context.Context) error {
 		<-ctx.Done()
 		inboundQueue.Stop()
 		return nil
@@ -1710,7 +1704,7 @@ func main() {
 	// Drain pending aggregated Event counters on shutdown so a clean
 	// pod-recycle still surfaces "what we saw in the last partial
 	// minute" to the Events API.
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+	if err := mgr.Add(replicaRunnable(func(ctx context.Context) error {
 		<-ctx.Done()
 		inboundEventAgg.Stop()
 		return nil
@@ -1719,15 +1713,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Register health/ready probes so the controller-runtime health endpoint at
-	// HealthProbeBindAddress (:8081) returns 200. The Helm deployment's liveness and
-	// readiness probes hit this port. Without registered checks, the endpoint returns 404.
+	// Liveness is independent of API listener readiness.
 	if err := mgr.AddHealthzCheck("healthz", func(_ *http.Request) error { return nil }); err != nil {
 		setupLog.Error(err, "unable to set up health check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("readyz", func(_ *http.Request) error { return nil }); err != nil {
-		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
 

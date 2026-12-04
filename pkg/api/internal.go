@@ -96,7 +96,7 @@ type InternalServer struct {
 	server            *http.Server
 	preemptionHandler PreemptionHandler
 	k8sClient         client.Client // for rotation endpoint's secret patch
-	usageAgentReader  client.Reader // direct API read for immutable Agent UID checks
+	usageAgentReader  client.Reader // direct API reads for UID checks and status patch retries
 	namespace         string        // e.g. "kyber-system"
 
 	// identityRepoTokenMinter, when non-nil, lets the
@@ -146,14 +146,6 @@ type InternalServer struct {
 	snapshotMu    sync.Mutex
 	snapshotPrior map[string]map[string]float64 // agentName → state → prior cumulative
 
-	// jobEventMu serializes status.jobs[] writes per agent name. The status
-	// subresource atomically replaces list fields, so two parallel POSTs
-	// against the same agent would otherwise lose an append (both read the
-	// same baseline, each appends locally, last writer wins). Keyed by
-	// agent name; coarse-but-correct — ~1 fire/min per job in practice,
-	// contention is negligible.
-	jobEventMu   map[string]*sync.Mutex
-	jobEventMuMu sync.Mutex
 }
 
 // InternalServerOption is a functional option for NewInternalServer.
@@ -187,8 +179,8 @@ func WithUsageStore(store UsageStore) InternalServerOption {
 }
 
 // WithUsageAgentReader bypasses the informer cache when resolving the current
-// Agent lifetime for usage writes. A stale cached Agent could misattribute an
-// old pod's event after its name has been reused.
+// Agent lifetime for usage writes and when retrying job-history status patches.
+// A stale cached Agent could misattribute an old pod's event after name reuse.
 func WithUsageAgentReader(reader client.Reader) InternalServerOption {
 	return func(s *InternalServer) { s.usageAgentReader = reader }
 }
@@ -288,7 +280,7 @@ func (s *InternalServer) SetRuntimeDetectCache(cache runtimedetect.Cache) {
 // NewInternalServer constructs an InternalServer backed by the given BriefStore.
 // Call Start(addr) to begin listening.
 func NewInternalServer(store briefstore.BriefStore, opts ...InternalServerOption) *InternalServer {
-	s := &InternalServer{store: store, jobEventMu: map[string]*sync.Mutex{}}
+	s := &InternalServer{store: store}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -314,7 +306,7 @@ func (s *InternalServer) Handler() http.Handler {
 }
 
 // Start begins listening on addr. It blocks until the server stops.
-// Intended to be called in a goroutine or via manager.Add(RunnableFunc(...)).
+// The control plane starts it on every API-serving replica.
 func (s *InternalServer) Start(ctx context.Context, addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -1018,30 +1010,14 @@ func (s *InternalServer) handleJobEvent(w http.ResponseWriter, r *http.Request, 
 
 	key := types.NamespacedName{Name: agentName, Namespace: s.namespace}
 
-	// Serialize the read-modify-write per agent. A JSON merge patch against
-	// the status subresource replaces the jobs list atomically; without the
-	// lock two parallel POSTs for the same agent would both read the same
-	// baseline, each append locally, and the second PATCH would drop the
-	// first's append on the floor. Chose an in-process mutex over
-	// MergeFromWithOptimisticLock + RetryOnConflict because the fake client
-	// used in tests doesn't emit 409s on parallel patches, which would mask
-	// regressions in CI.
-	mu := s.jobEventMutex(agentName)
-	mu.Lock()
-	defer mu.Unlock()
-
-	agent := &kyberv1.Agent{}
-	if err := s.k8sClient.Get(r.Context(), key, agent); err != nil {
-		if apierrors.IsNotFound(err) {
-			http.Error(w, "agent lookup failed", http.StatusNotFound)
-			return
-		}
-		http.Error(w, "agent lookup failed", http.StatusInternalServerError)
+	err = patchAgentStatus(r.Context(), s.k8sClient, s.usageAgentReader, key, func(status *kyberv1.AgentStatus) {
+		status.Jobs = appendJobRunCapped(status.Jobs, run, MaxJobRunsPerJob)
+	})
+	if apierrors.IsNotFound(err) {
+		http.Error(w, "agent lookup failed", http.StatusNotFound)
 		return
 	}
-	patch := client.MergeFrom(agent.DeepCopy())
-	agent.Status.Jobs = appendJobRunCapped(agent.Status.Jobs, run, MaxJobRunsPerJob)
-	if err := s.k8sClient.Status().Patch(r.Context(), agent, patch); err != nil {
+	if err != nil {
 		http.Error(w, "status patch failed", http.StatusInternalServerError)
 		return
 	}
@@ -1230,21 +1206,6 @@ func (s *InternalServer) handleRuntimeVersion(w http.ResponseWriter, r *http.Req
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// jobEventMutex returns the per-agent mutex that gates status.jobs writes.
-// Mutexes are allocated lazily and live for the server's lifetime — a few
-// dozen bytes per agent is cheap, and reclaiming them would require an
-// Agent-delete hook that isn't wired into this package.
-func (s *InternalServer) jobEventMutex(agentName string) *sync.Mutex {
-	s.jobEventMuMu.Lock()
-	defer s.jobEventMuMu.Unlock()
-	mu, ok := s.jobEventMu[agentName]
-	if !ok {
-		mu = &sync.Mutex{}
-		s.jobEventMu[agentName] = mu
-	}
-	return mu
 }
 
 // parseJobEventTime accepts either RFC3339 or an int64 Unix millisecond
