@@ -110,7 +110,7 @@ func TestExecGrantedWebSocketUpgradeForBearerAndCookie(t *testing.T) {
 				backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasSuffix(r.URL.Path, "/pods") {
 						w.Header().Set("Content-Type", "application/json")
-						_ = json.NewEncoder(w).Encode(corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "node-agent-test", Namespace: "kyber-system"}}}})
+						_ = json.NewEncoder(w).Encode(corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "node-agent-test", Namespace: "kyber-system", Labels: map[string]string{"app.kubernetes.io/component": "node-agent"}}, Spec: corev1.PodSpec{NodeName: "worker-a"}}}})
 						return
 					}
 					if strings.HasSuffix(r.URL.Path, "/exec") {
@@ -125,7 +125,7 @@ func TestExecGrantedWebSocketUpgradeForBearerAndCookie(t *testing.T) {
 					t.Fatal(err)
 				}
 				agent := sampleAgentForExec("alpha", "agent-alpha")
-				machine := &kyberv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "kyber-system"}}
+				machine := &kyberv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "kyber-system"}, Status: kyberv1.MachineStatus{NodeName: "worker-a"}}
 				scope := "agents:exec"
 				if kind == "machines" {
 					scope = "machines:exec"
