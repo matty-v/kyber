@@ -92,6 +92,11 @@ python3 scripts/release/smoke.py run --run-dir /persist/artifacts/kyber-1.10-smo
 python3 scripts/release/smoke.py run --run-dir /persist/artifacts/kyber-1.10-smoke-RUN --case source-conformance
 ```
 
+For slow test hosts, `run --case source-go --timeout-seconds 7200` raises the
+per-command limit without changing coverage. Set Go's own test timeout separately
+(for example `GOFLAGS='-p=1 -timeout=60m'`). The override is bounded to four hours
+and saved with the command evidence; it cannot change live probe timeouts.
+
 Each command runs sequentially with a timeout and process-group cleanup. Only
 exit results, argv and output hashes are retained; raw output is temporary and
 not copied to transcripts/artifacts. Diagnose failures by rerunning the listed

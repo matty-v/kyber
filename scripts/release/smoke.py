@@ -146,7 +146,10 @@ class SourceCheckError(ValueError):
         self.details = details
 
 
-def source(case):
+def source(case, timeout_seconds=None):
+    if timeout_seconds is not None:
+        require(1 <= timeout_seconds <= 14400, 'source timeout must be 1..14400 seconds')
+    timeout = timeout_seconds if timeout_seconds is not None else case.get('timeout_seconds', 1800)
     for tool in case.get('requires_tools', []):
         require(shutil.which(tool), 'required source tool unavailable')
     for name in case.get('requires_env', []):
@@ -166,7 +169,7 @@ def source(case):
             proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=output,
                                     stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                code = proc.wait(timeout=case.get('timeout_seconds', 1800))
+                code = proc.wait(timeout=timeout)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 os.killpg(proc.pid, signal.SIGTERM)
                 try:
@@ -184,7 +187,7 @@ def source(case):
         # Deliberately do not persist raw test output (fixtures may contain secrets).
         if code != 0:
             raise SourceCheckError({'argv': argv, 'exit_code': code, 'output_sha256': fingerprint, **coverage})
-        fingerprints.append({'argv': argv, 'output_sha256': fingerprint, **coverage})
+        fingerprints.append({'argv': argv, 'timeout_seconds': timeout, 'output_sha256': fingerprint, **coverage})
     return 'All source commands exited zero; this is not live capability evidence.', fingerprints
 
 
@@ -229,6 +232,7 @@ def main(argv=None):
     run = sub.add_parser('run')
     run.add_argument('--run-dir', required=True)
     run.add_argument('--case', required=True)
+    run.add_argument('--timeout-seconds', type=int, help='source command timeout, 1..14400 seconds; recorded with evidence')
     att = sub.add_parser('attest')
     att.add_argument('--run-dir', required=True)
     att.add_argument('--case', required=True)
@@ -284,13 +288,14 @@ def main(argv=None):
         require(case['mode'] != 'agent', 'follow the checklist and attest with evidence; no automatic pass')
         try:
             if case['mode'] == 'live':
+                require(args.timeout_seconds is None, 'source timeout cannot change live probes')
                 key = os.environ.get('KYBER_SMOKE_API_KEY')
                 require(key, 'KYBER_SMOKE_API_KEY required (value is never saved)')
                 summary = probe(context, key)
                 extra = {}
             else:
                 check_source(m['candidate'])
-                summary, fingerprints = source(case)
+                summary, fingerprints = source(case, args.timeout_seconds)
                 extra = {'commands': fingerprints, 'source_sha': git('rev-parse', 'HEAD')}
             record(directory, context, case['id'], 'passed', summary, **extra)
         except Exception as error:

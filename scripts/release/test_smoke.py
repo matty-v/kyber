@@ -117,6 +117,13 @@ class LedgerTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 smoke.source(dict(requires_env=['KYBER_PG_DSN'], commands=[['python3', '-c', 'pass']]))
 
+    def test_source_timeout_override_is_bounded_and_recorded(self):
+        for seconds in (0, 14401):
+            with self.assertRaises(ValueError):
+                smoke.source(dict(commands=[]), seconds)
+        _, rows = smoke.source(dict(commands=[['python3', '-c', 'pass']], timeout_seconds=0.001), 30)
+        self.assertEqual(rows[0]['timeout_seconds'], 30)
+
     def test_source_failure_not_success(self):
         with self.assertRaises(ValueError):
             smoke.source(dict(commands=[['python3', '-c', 'raise SystemExit(1)']]))
