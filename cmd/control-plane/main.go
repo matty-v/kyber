@@ -1471,7 +1471,6 @@ func main() {
 	}
 
 	publicAPI = &internalapi.Server{
-		Addr:                          internalapi.DefaultPublicPort,
 		AgentStorageClass:             agentStorageClass,
 		OperatorCredentialPodUID:      os.Getenv("KYBER_OPERATOR_USAGE_POD_UID"),
 		SecurityAudit:                 securityHistory,
