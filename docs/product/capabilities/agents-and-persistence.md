@@ -55,7 +55,7 @@ its existing Secret and can retry startup directly; they do not need a provider
 key for the new harness. The target starts a fresh session unless it
 already has its own resumable transcript on disk. If scheduled jobs use
 `exclusive` or `clearContextAfter` and the target lacks job turn hooks, those
-flags are inert; the switch response and console call this out.
+jobs need both flags turned off before they can run on the target.
 
 ## Export an agent's disk
 

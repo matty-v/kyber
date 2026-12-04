@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.85.2
+
+- Gate advanced scheduled job controls on runtime turn-hook availability and show capability failures in the last-run column.
+
 ## 0.85.0
 
 - The corresponding control-plane and Claude runtime update also ensures a fresh browser login supersedes an untracked legacy local login once, while preserving native token-rotation recovery on subsequent boots.

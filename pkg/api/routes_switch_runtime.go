@@ -198,7 +198,7 @@ func (s *Server) handleSwitchRuntime(w http.ResponseWriter, r *http.Request, nam
 	if !descriptor.Supports(runtimes.JobTurnHooks) {
 		for _, job := range current.Spec.Jobs {
 			if job.Exclusive || job.ClearContextAfter {
-				jobWarning = "scheduled jobs remain configured, but exclusive and clearContextAfter are inert on this runtime"
+				jobWarning = "scheduled jobs using exclusive or clearContextAfter cannot run on this runtime until both flags are removed"
 				break
 			}
 		}

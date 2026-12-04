@@ -90,6 +90,12 @@ one-hour PostgreSQL read snapshots. Repeat the same filters on every page.
 Coverage reports detected gaps but never promises every upstream call was
 captured. Agent deletion invalidates all usage read snapshots.
 
+Job dispatch receipts use the authenticated status sidecar so cron can report
+outcomes from its minimal environment. Keep the legacy direct URL as a fallback
+for older sidecars. Job edits and manual runs gate Exclusive and Clear context
+after on current turn-hook evidence. Existing jobs can be paused, deleted, or
+repaired by removing both flags.
+
 An existing Agent changes harness through the lifecycle-write
 `POST /api/v1/agents/{name}/switch-runtime` action, not a bare `spec.runtime`
 edit. It checks the target image, authentication and channels, prepares the
