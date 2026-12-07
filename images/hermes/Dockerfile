@@ -24,7 +24,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /build/kyber-skills ./cmd/kyber-skills && \
     CGO_ENABLED=0 GOOS=linux go build -o /build/hermes-reporter ./cmd/hermes-reporter
 
-FROM ghcr.io/astral-sh/uv:0.12.23-python3.13-trixie@sha256:8638cb5839a13bb229746704507a38ea7bfa01d1140aabe85dad35ed27de6ce3 AS uv-source
+FROM ghcr.io/astral-sh/uv:0.13.13-python3.13-trixie@sha256:e7fe543c7e58364a9d051fb639a972e4eefcda9ac175daac717aec35d8819b1d AS uv-source
 
 FROM ${BASE_IMAGE}
 
