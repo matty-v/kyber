@@ -73,7 +73,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /build/kyber-disk-capacity ./cmd/kyber-
 RUN CGO_ENABLED=0 GOOS=linux go build -o /build/kyber-archive-store ./cmd/kyber-archive-store
 
 # Stage 3: minimal runtime image.
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates
 
 # helm, for the self-upgrade Job (kyber-upgrade shells out to it).
