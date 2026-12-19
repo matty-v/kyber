@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,19 +130,35 @@ const defaultRootPrefix = "agents/"
 // stays dedup-off so source=archive is byte-for-byte unchanged.
 const transcriptRootPrefix = "transcripts/"
 
-// extractStableID extracts a transcript line's stable identity for dedup: the
-// first non-empty of the agent-authored JSON's `message.id` (the Claude Code
-// assistant-record id), then `uuid`, then `leafUuid`. It returns ok=false for a
-// line that carries none of them (or is malformed / not a JSON object) so the
-// caller PRESERVES that line rather than collapsing it (kyber#454 AC#2) — an
-// id-less line can never be a known duplicate. The input is untrusted
-// agent-authored JSON: it is parsed into a fixed minimal struct (extra/nested
-// fields ignored) and bounded upstream by the scanner's 4 MiB per-line cap, so
-// there is no parse-cost blowup and the id is only ever used as a map key.
+// extractStableID extracts a transcript line's stable identity for dedup. It
+// returns ok=false for a line that carries no id (or is malformed / not a JSON
+// object) so the caller PRESERVES that line rather than collapsing it
+// (kyber#454 AC#2) — an id-less line can never be a known duplicate.
+//
+// Precedence: `message.id` (the Claude Code assistant-record id), then `uuid`,
+// then `leafUuid`. Claude Code writes ONE LINE PER CONTENT BLOCK of an assistant
+// message (thinking, text, each tool call), and those lines share a single
+// `message.id`. Keying on `message.id` alone therefore collapsed every block
+// after the first as a "re-ship" and the Activity history lost most tool calls
+// (MAT-232). So when the record carries `message.content`, the identity is
+// `message.id` plus a digest of that content: distinct blocks of one message
+// stay distinct, while a true re-ship (byte-identical content) and a resumed
+// session's replay of the same block under a new `uuid` still collapse. A
+// record with `message.id` but no content keeps the bare id.
+//
+// Consequence for consumers: a multi-block message repeats its `message.usage`
+// on every one of its lines. A token or cost tally over this lane must count
+// each `message.id` once, not once per line.
+//
+// The input is untrusted agent-authored JSON: it is parsed into a fixed minimal
+// struct (extra/nested fields ignored) and bounded upstream by the scanner's
+// 4 MiB per-line cap, so there is no parse-cost blowup, the digest is one pass
+// over at most that many bytes, and the id is only ever used as a map key.
 func extractStableID(text string) (string, bool) {
 	var probe struct {
 		Message struct {
-			ID string `json:"id"`
+			ID      string          `json:"id"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		UUID     string `json:"uuid"`
 		LeafUUID string `json:"leafUuid"`
@@ -150,7 +168,11 @@ func extractStableID(text string) (string, bool) {
 	}
 	switch {
 	case probe.Message.ID != "":
-		return probe.Message.ID, true
+		if len(probe.Message.Content) == 0 || string(probe.Message.Content) == "null" {
+			return probe.Message.ID, true
+		}
+		sum := sha256.Sum256(probe.Message.Content)
+		return probe.Message.ID + "#" + hex.EncodeToString(sum[:8]), true
 	case probe.UUID != "":
 		return probe.UUID, true
 	case probe.LeafUUID != "":

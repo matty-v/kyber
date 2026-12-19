@@ -30,11 +30,20 @@ amplification, bounded only by the 30-day lifecycle expiry.
 Per `transcripts/<agent>/<date>/` prefix, it streams the objects (within the
 kyber#456 memory caps — a prefix whose distinct content exceeds the cap is
 **skipped**, never written lossy), dedups lines by the same stable id the read
-path uses (`message.id` → `uuid` → `leafUuid`; id-less lines are always kept),
+path uses (`message.id` plus a content digest → `uuid` → `leafUuid`; id-less
+lines are always kept),
 writes the superset to `compacted.ndjson`, **verifies the written object contains
 every source id (read-back)**, and only then deletes the redundant sources
 (write-then-verify-then-delete). A read over any window returns the same deduped
 set afterward.
+
+> **Releases before the MAT-232 fix merged lossily.** They identified a line by
+> `message.id` alone, so an applied (`apply=true`) compaction kept only the first
+> content block of each multi-block assistant message and deleted the rest from
+> the bucket. Dry-runs changed nothing. If you applied compaction on an earlier
+> release, the affected prefixes cannot be restored from the archive; the
+> original session files may still be on the agent's disk until the transcript
+> pruner removes them (default 7 days).
 
 ## Dry-run (safe, default)
 
