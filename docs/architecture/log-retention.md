@@ -284,7 +284,15 @@ so a transient spike can't SIGKILL before the cap takes effect.
 > transcript read path now **dedupes by stable id** at the `windowScanner`
 > accumulation step: each in-window line's id is the first non-empty of
 > `message.id` → `uuid` → `leafUuid` (`extractStableID`); the first occurrence is
-> kept, exact-id re-ships are dropped, and timestamp order is preserved. An
+> kept, exact-id re-ships are dropped, and timestamp order is preserved.
+> Claude Code writes **one line per content block** of an assistant message
+> (thinking, text, each tool call) under a shared `message.id`, so a line that
+> carries `message.content` is identified by `message.id` plus a digest of that
+> content (MAT-232): every block is kept, and a byte-identical re-ship or
+> resumed-session replay still collapses. Before MAT-232 the bare `message.id`
+> dropped every block after the first, so the Activity history lost most tool
+> calls. Because each of a message's lines repeats `message.usage`, a token or
+> cost tally over this lane must count each `message.id` once. An
 > id-less line (no `message.id`/`uuid`/`leafUuid`) is always kept — dedup only
 > collapses exact repeats, never distinct content. Dedup is **scoped to the
 > transcript root** (`transcripts/`); `source=archive` (`agents/`) runs with

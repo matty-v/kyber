@@ -876,6 +876,7 @@ func TestExtractStableID(t *testing.T) {
 		{"leafUuid when no message.id/uuid", `{"type":"summary","leafUuid":"l3"}`, "l3", true},
 		{"no id fields", `{"type":"system","content":"boot"}`, "", false},
 		{"empty message.id falls back to uuid", `{"message":{"id":""},"uuid":"u4"}`, "u4", true},
+		{"null content keeps the bare message.id", `{"message":{"id":"msg_06","content":null},"uuid":"u6"}`, "msg_06", true},
 		{"malformed json", `not json`, "", false},
 		{"empty object", `{}`, "", false},
 		{"non-object message (string) is preserved", `{"message":"hi","uuid":"u5"}`, "", false},
@@ -890,6 +891,111 @@ func TestExtractStableID(t *testing.T) {
 				t.Errorf("id = %q, want %q", gotID, tc.wantID)
 			}
 		})
+	}
+}
+
+// blockLine is one line of a multi-block Claude Code assistant message: the
+// real on-disk shape writes one line per content block, all sharing message.id
+// (and repeating message.usage) under distinct uuids (MAT-232).
+func blockLine(msgID, uuid, block string, outputTokens int) string {
+	return fmt.Sprintf(`{"type":"assistant","uuid":%q,"message":{"id":%q,"content":[%s],"usage":{"output_tokens":%d}}}`, uuid, msgID, block, outputTokens)
+}
+
+// TestExtractStableID_ContentBlocks pins MAT-232: lines that share a message.id
+// but carry different content are distinct; the same content is the same
+// identity whatever its uuid (a re-ship, or a resumed session's replay).
+func TestExtractStableID_ContentBlocks(t *testing.T) {
+	thinking := blockLine("msg_01", "u1", `{"type":"thinking","thinking":"plan"}`, 40)
+	toolA := blockLine("msg_01", "u2", `{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"ls"}}`, 40)
+	toolB := blockLine("msg_01", "u3", `{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"ls"}}`, 40)
+	replayA := blockLine("msg_01", "u9", `{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"ls"}}`, 40)
+	otherMsg := blockLine("msg_02", "u4", `{"type":"thinking","thinking":"plan"}`, 40)
+
+	id := func(raw string) string {
+		t.Helper()
+		got, ok := extractStableID(raw)
+		if !ok {
+			t.Fatalf("no stable id for %s", raw)
+		}
+		return got
+	}
+	distinct := map[string]string{"thinking": id(thinking), "toolA": id(toolA), "toolB": id(toolB), "otherMsg": id(otherMsg)}
+	seen := map[string]string{}
+	for name, got := range distinct {
+		if prev, dup := seen[got]; dup {
+			t.Errorf("%s and %s share identity %q; distinct blocks must not collapse", name, prev, got)
+		}
+		seen[got] = name
+		if !strings.HasPrefix(got, "msg_0") {
+			t.Errorf("%s identity %q does not keep the message.id prefix", name, got)
+		}
+	}
+	if id(replayA) != id(toolA) {
+		t.Errorf("same block under a new uuid changed identity: %q vs %q", id(replayA), id(toolA))
+	}
+}
+
+// TestReadFromObjects_TranscriptDedup_KeepsEveryContentBlock is the MAT-232
+// regression: a multi-block assistant message survives the transcript read in
+// full, an exact re-ship of the same lines still collapses, and a per-message
+// usage tally stays correct when keyed on message.id.
+func TestReadFromObjects_TranscriptDedup_KeepsEveryContentBlock(t *testing.T) {
+	session := []string{
+		transcriptNDJSON(t, "2026-06-03T10:00:00Z", blockLine("msg_01", "u1", `{"type":"thinking","thinking":"plan"}`, 40)),
+		transcriptNDJSON(t, "2026-06-03T10:00:01Z", blockLine("msg_01", "u2", `{"type":"text","text":"Checking two things."}`, 40)),
+		transcriptNDJSON(t, "2026-06-03T10:00:02Z", blockLine("msg_01", "u3", `{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"ls"}}`, 40)),
+		transcriptNDJSON(t, "2026-06-03T10:00:03Z", blockLine("msg_01", "u4", `{"type":"tool_use","id":"toolu_b","name":"Read","input":{"file_path":"/x"}}`, 40)),
+		transcriptNDJSON(t, "2026-06-03T10:00:04Z", `{"type":"user","uuid":"u5","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"ok"}]}}`),
+		transcriptNDJSON(t, "2026-06-03T10:00:05Z", blockLine("msg_02", "u6", `{"type":"text","text":"Done."}`, 7)),
+	}
+	objects := map[string][]byte{
+		"transcripts/dave/2026-06-03/a.ndjson": []byte(strings.Join(session[:4], "\n")),
+		// A full re-ship from line 1 plus the rest of the session.
+		"transcripts/dave/2026-06-03/b.ndjson": []byte(strings.Join(session, "\n")),
+	}
+	got, err := readFromObjects(objects, "transcripts/", "dave", mustTime(t, "2026-06-03T00:00:00Z"), mustTime(t, "2026-06-03T23:59:59Z"))
+	if err != nil {
+		t.Fatalf("readFromObjects: %v", err)
+	}
+	if len(got) != len(session) {
+		t.Fatalf("want every distinct line once (%d), got %d: %+v", len(session), len(got), got)
+	}
+	var toolCalls []string
+	perMessage := map[string]int{}
+	for _, l := range got {
+		var probe struct {
+			Message struct {
+				ID      string `json:"id"`
+				Content []struct {
+					Type string `json:"type"`
+					ID   string `json:"id"`
+				} `json:"content"`
+				Usage struct {
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(l.Text), &probe); err != nil {
+			t.Fatalf("returned line is not JSON: %q", l.Text)
+		}
+		for _, c := range probe.Message.Content {
+			if c.Type == "tool_use" {
+				toolCalls = append(toolCalls, c.ID)
+			}
+		}
+		if probe.Message.ID != "" {
+			perMessage[probe.Message.ID] = probe.Message.Usage.OutputTokens
+		}
+	}
+	if strings.Join(toolCalls, ",") != "toolu_a,toolu_b" {
+		t.Errorf("tool calls returned = %v, want both toolu_a and toolu_b in order", toolCalls)
+	}
+	var total int
+	for _, n := range perMessage {
+		total += n
+	}
+	if total != 47 {
+		t.Errorf("per-message usage tally = %d, want 47 (each message.id counted once)", total)
 	}
 }
 
@@ -923,7 +1029,8 @@ func TestReadFromObjects_TranscriptDedup_CumulativeReship(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("want 3 deduped lines, got %d: %+v", len(got), got)
 	}
-	// Each id exactly once, ascending by timestamp.
+	// Each id exactly once, ascending by timestamp. assistantLine carries no
+	// message.content, so the identity is the bare message.id.
 	wantIDs := []string{"msg_01", "msg_02", "msg_03"}
 	for i, want := range wantIDs {
 		id, ok := extractStableID(got[i].Text)

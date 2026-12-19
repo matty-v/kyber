@@ -293,6 +293,42 @@ func TestCompactTranscripts_PreservesIdlessLines(t *testing.T) {
 }
 
 // TestDayPrefixOf pins the <agent>/<date>/ grouping.
+// TestCompactTranscripts_KeepsEveryContentBlock is the MAT-232 compaction
+// guard: lines that share a message.id but carry different content blocks all
+// survive a destructive merge, and re-shipped copies are still removed.
+func TestCompactTranscripts_KeepsEveryContentBlock(t *testing.T) {
+	block := func(uuid, ts, content string) string {
+		inner := fmt.Sprintf(`{"type":"assistant","uuid":%q,"message":{"id":"msg_01","content":[%s]}}`, uuid, content)
+		return fmt.Sprintf(`{"timestamp":%q,"message":%q}`, ts, inner)
+	}
+	thinking := block("u1", "2026-05-24T10:00:00Z", `{"type":"thinking","thinking":"plan"}`)
+	toolA := block("u2", "2026-05-24T10:00:01Z", `{"type":"tool_use","id":"toolu_a","name":"Bash","input":{}}`)
+	toolB := block("u3", "2026-05-24T10:00:02Z", `{"type":"tool_use","id":"toolu_b","name":"Read","input":{}}`)
+	store := newFakeStore()
+	store.objects[dayPrefix+"a.ndjson"] = ndjson(thinking, toolA)
+	store.objects[dayPrefix+"b.ndjson"] = ndjson(thinking, toolA, toolB)
+	if _, err := CompactTranscripts(context.Background(), store, CompactOptions{Apply: true}); err != nil {
+		t.Fatalf("CompactTranscripts: %v", err)
+	}
+	var merged []string
+	for key, data := range store.objects {
+		if !strings.HasPrefix(key, dayPrefix) {
+			continue
+		}
+		for _, ln := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if ln != "" {
+				merged = append(merged, ln)
+			}
+		}
+	}
+	sort.Strings(merged)
+	want := []string{thinking, toolA, toolB}
+	sort.Strings(want)
+	if strings.Join(merged, "\n") != strings.Join(want, "\n") {
+		t.Errorf("merged prefix holds %d lines, want the 3 distinct blocks exactly once:\n%s", len(merged), strings.Join(merged, "\n"))
+	}
+}
+
 func TestDayPrefixOf(t *testing.T) {
 	dp, ok := dayPrefixOf("transcripts/", "transcripts/dave/2026-05-24/0001-a.ndjson")
 	if !ok || dp != "transcripts/dave/2026-05-24/" {

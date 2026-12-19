@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- Show every step of an assistant message in Agent Activity history. The transcript read returned only the first content block of each multi-block Claude Code message, so most tool calls were missing. Applied transcript compaction on earlier releases had the same loss; see the compaction runbook.
+
 - Resume tracking an existing replacement Agent pod after a Machine restart. Agents return to Running when their pod is ready, with the same persistent claim.
 
 - Give Hermes upgrades a bounded 30-minute boot window for durable-root migrations. Show migration progress and the effective startup timeout, and stop automatically retrying after the retry limit.
