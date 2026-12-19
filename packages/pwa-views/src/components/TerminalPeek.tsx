@@ -9,8 +9,9 @@ import { usePageVisible } from '../hooks/usePageVisible'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from './ui/select'
 import { AgentGoalLine } from './AgentGoalLine'
 import { AgentAvatar } from './AgentAvatar'
+import { PeekBadge, PeekFrame } from './PeekFrame'
 
-function PeekFrame({
+function TerminalPeekFrame({
   name,
   selector,
   heightClassName,
@@ -24,16 +25,7 @@ function PeekFrame({
   const visible = usePageVisible()
 
   return (
-    <Card>
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-text-muted">
-          Terminal peek
-        </span>
-        {selector}
-        <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success-muted px-2 py-0.5 text-[10px] text-success">
-          <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden /> LIVE · read-only
-        </span>
-      </div>
+    <PeekFrame label="Terminal peek" header={selector} badge={<PeekBadge>LIVE · read-only</PeekBadge>}>
       <AgentGoalLine goal={goal} className="mb-2" />
       {visible ? (
         <ExecTerminal key={name} kind="agent" name={name} mode="attach" heightClassName={heightClassName} />
@@ -42,7 +34,7 @@ function PeekFrame({
           Paused — return to this tab to resume the live view.
         </div>
       )}
-    </Card>
+    </PeekFrame>
   )
 }
 
@@ -86,7 +78,7 @@ export function TerminalPeek({ agents }: { agents: Agent[] }) {
 
   const target = agents.find(agent => agent.id === name)
   if (!target || !activityEligible(target) || !target.status?.podName) return <Card>{selector}<EmptyState title="Terminal unavailable" description="The selected agent has no running pod. Choose a running agent to preview." /></Card>
-  return <PeekFrame name={name} selector={selector} heightClassName="h-64" goal={goal} />
+  return <TerminalPeekFrame name={name} selector={selector} heightClassName="h-64" goal={goal} />
 }
 
 export function AgentTerminalPeek({ agentName, hasPod, goal }: { agentName: string; hasPod: boolean; goal?: AgentGoalStatus }) {
@@ -99,5 +91,5 @@ export function AgentTerminalPeek({ agentName, hasPod, goal }: { agentName: stri
     )
   }
 
-  return <PeekFrame name={agentName} heightClassName="h-56 sm:h-80" goal={goal} />
+  return <TerminalPeekFrame name={agentName} heightClassName="h-56 sm:h-80" goal={goal} />
 }

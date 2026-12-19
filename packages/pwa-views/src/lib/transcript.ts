@@ -479,6 +479,24 @@ export function parseTranscript(jsonl: string): Session[] {
   return [...sessions.values()].sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))
 }
 
+/**
+ * Turns for one subagent's own raw records (the live steps read), in file
+ * order, through the same extraction the history uses so the peek and the
+ * history block render identically. Records other than user/assistant
+ * messages are ignored; a tool result fills in its earlier tool call.
+ */
+export function subagentRecordsToTurns(records: readonly unknown[]): Turn[] {
+  const pendingTools = new Map<string, Extract<Turn, { kind: 'tool' }>>()
+  const turns: Turn[] = []
+  for (const record of records) {
+    if (!record || typeof record !== 'object') continue
+    const line = record as RawLine
+    if (line.type !== 'user' && line.type !== 'assistant') continue
+    for (const t of extractTurns(line, typeof line.timestamp === 'string' ? line.timestamp : '', pendingTools)) turns.push(t)
+  }
+  return turns
+}
+
 /** Header wording for a subagent outcome; undefined for legacy blocks. */
 export function subagentOutcomeLabel(outcome: SubagentOutcome | undefined): string | undefined {
   switch (outcome) {

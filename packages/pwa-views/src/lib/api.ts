@@ -3,7 +3,10 @@ import { recordActivityReceipt } from './activity'
 // from createApiClient(cluster) and uses the cluster's baseURL + apiKey.
 // No globals — multiple clusters can coexist in one React tree.
 
+import { readJsonLines, SubagentRequestError, type SubagentStreamOpen } from './subagents'
 import type {
+  SubagentListStreamLine,
+  SubagentStepsStreamLine,
   OperatorCredentialInventory,
   OperatorCredentialAdoptionPlan, OperatorCredentialAdoptionOperation, OperatorCredentialAdoptionStart,
   OperatorCredentialCurrent,
@@ -283,6 +286,46 @@ export function createApiClient(cluster: Cluster) {
       xhr.onerror = () => reject(new KyberAPIError(0, 'NETWORK', 'upload failed: network error'))
       xhr.send(body)
     })
+  }
+
+  // openSubagentStream sends a subagent stream request and reads its body as
+  // newline-delimited JSON. Mirrors logStream's auth and abort handling.
+  async function openSubagentStream<L extends { type: string }>(
+    path: string,
+    signal: AbortSignal,
+    plainType: 'snapshot' | 'steps',
+  ): Promise<SubagentStreamOpen<L>> {
+    const headers: Record<string, string> = { Accept: 'application/x-ndjson, application/json' }
+    if (cluster.apiKey) headers['Authorization'] = `Bearer ${cluster.apiKey}`
+    const res = await fetch(`${baseURL}${path}`, { headers, signal })
+    if (!res.ok) {
+      const retry = Number(res.headers.get('Retry-After'))
+      const retryAfterMs = Number.isFinite(retry) && retry > 0 ? retry * 1000 : undefined
+      try {
+        await parseResponse(res)
+      } catch (err) {
+        if (err instanceof KyberAPIError) throw new SubagentRequestError(err.status, err.code, err.message, retryAfterMs)
+        throw err
+      }
+      throw new SubagentRequestError(res.status, 'UNKNOWN', `HTTP ${res.status}`, retryAfterMs)
+    }
+    bumpLastApiCall()
+    const contentType = res.headers.get('Content-Type') ?? ''
+    if (!contentType.includes('ndjson') || !res.body) {
+      // A plain JSON answer: the runtime does not report subagents, or a
+      // server that answered once instead of streaming.
+      const body = (await res.json()) as { supported?: boolean }
+      if (body.supported === false) return { kind: 'unsupported' }
+      return { kind: 'stream', read: async (onLine) => onLine({ ...body, type: plainType } as unknown as L) }
+    }
+    const stream = res.body
+    return {
+      kind: 'stream',
+      read: (onLine) =>
+        readJsonLines(stream, (value) => {
+          if (value && typeof value === 'object' && typeof (value as { type?: unknown }).type === 'string') onLine(value as L)
+        }),
+    }
   }
 
   return {
@@ -1040,6 +1083,28 @@ export function createApiClient(cluster: Cluster) {
         },
       })
     },
+
+    // ---- Live native subagents (MAT-231) ----
+
+    // Opens the agent's live subagent list as one long-lived stream (one
+    // audited read per viewing session). Checks before the stream starts
+    // answer as plain JSON: `supported: false` resolves to `unsupported`, an
+    // error body rejects with SubagentRequestError (Retry-After included).
+    openSubagentListStream: (name: string, signal: AbortSignal): Promise<SubagentStreamOpen<SubagentListStreamLine>> =>
+      openSubagentStream<SubagentListStreamLine>(`/api/v1/agents/${encodeURIComponent(name)}/subagents?stream=1`, signal, 'snapshot'),
+
+    // Opens one subagent's steps after the byte cursor `after` as a stream.
+    openSubagentStepsStream: (
+      name: string,
+      id: string,
+      after: number,
+      signal: AbortSignal,
+    ): Promise<SubagentStreamOpen<SubagentStepsStreamLine>> =>
+      openSubagentStream<SubagentStepsStreamLine>(
+        `/api/v1/agents/${encodeURIComponent(name)}/subagents/${encodeURIComponent(id)}/steps?after=${Math.max(0, Math.floor(after))}&stream=1`,
+        signal,
+        'steps',
+      ),
 
     // One-shot windowed read of the agent's structured session transcript
     // (source=transcript, kyber#446). Unlike logStream this uses a plain fetch

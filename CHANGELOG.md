@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- Show an agent's native subagents live in the console: the Activity section lists each running subagent with its type, task, state, elapsed time and tool calls, and a row opens a read-only peek of that subagent's steps as it works. Available for Claude Code agents to viewers with transcript access (MAT-231).
+
 - Add read-only API endpoints for an agent's native subagents while they run: `GET /api/v1/agents/{name}/subagents` (the list) and `GET /api/v1/agents/{name}/subagents/{id}/steps` (one subagent's steps), each with a streamed mode (`stream=1`) that is audited once per viewing session. They require `transcripts:read` on the agent and are available for Claude Code agents; other runtimes answer "not reported by runtime". The transcript pruner no longer deletes the files of the session in use (MAT-231).
 
 - Show how many native subagents an agent is running on the dashboard ("Working · 3 subagents"), linked to the agent's Activity section. A subagent is no longer also counted as a background job. This adds two optional status fields to the Agent CRD (`status.activity.work.foregroundSubagents` and `backgroundSubagents`); apply the updated CRD when upgrading, because Helm does not upgrade CRDs itself. Until then the count stays hidden and nothing else changes (MAT-231).
