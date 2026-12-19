@@ -4,7 +4,9 @@ import { subagentOutcomeLabel, type SubagentTurn } from '../lib/transcript'
 import { formatDuration } from '../lib/duration'
 import { ConversationTurn } from './ConversationTurn'
 
-const OUTCOME_CLASS: Record<string, string> = {
+// Outcome styling, shared with the live subagent list and peek so an outcome
+// looks the same live and in history.
+export const OUTCOME_CLASS: Record<string, string> = {
   done: 'text-success',
   failed: 'rounded-full border border-danger bg-danger-muted px-1.5 py-px font-semibold text-danger',
   stopped: 'rounded-full border border-warning px-1.5 py-px font-semibold text-warning',

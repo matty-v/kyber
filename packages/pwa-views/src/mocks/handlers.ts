@@ -18,7 +18,8 @@ import {
   mockSecrets,
   mockTokenUsage,
 } from './fixtures'
-import { twoSessionJsonl } from '../lib/transcript-fixtures'
+import { subagentFanOutJsonl, twoSessionJsonl } from '../lib/transcript-fixtures'
+import { subagentHandlers } from './subagents'
 
 // The last avatar uploaded in mock mode.
 let mockAvatar: { bytes: ArrayBuffer; type: string } | null = null
@@ -123,7 +124,27 @@ export const handlers = [
     return HttpResponse.json({ exists })
   }),
 
-  http.get('*/api/v1/agents', () => HttpResponse.json(mockAgentList)),
+  // The mock agent is working with subagents, so the dashboard shows
+  // "Working · 2 subagents" (MAT-231). Built per request so the activity
+  // lease is fresh.
+  http.get('*/api/v1/agents', () => {
+    const now = Date.now()
+    return HttpResponse.json({
+      ...mockAgentList,
+      items: mockAgentList.items.map((agent) => agent.id !== MOCK_AGENT_NAME ? agent : {
+        ...agent,
+        activity: {
+          lastHeartbeatAt: new Date(now).toISOString(),
+          work: {
+            state: 'working', serverTime: new Date(now).toISOString(), observedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + 60_000).toISOString(), stateSince: new Date(now - 95_000).toISOString(),
+            lastWorkedAt: new Date(now).toISOString(),
+            foregroundCount: 2, backgroundCount: 1, subagentCount: 2, backgroundSubagentCount: 0,
+          },
+        },
+      }),
+    })
+  }),
   http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}`, () => {
     // Allow screenshot / e2e tests to inject a scheduling-failure status
     // without mutating the global fixture. Set window.__mockAgentScheduling
@@ -153,7 +174,17 @@ export const handlers = [
       jobs: undefined,
       lastJobRuns: undefined,
     } : mockAgent
-    return HttpResponse.json(override ? { ...agent, scheduling: override } : agent)
+    // Only Claude Code reports native subagents (MAT-231).
+    const withCapabilities = {
+      ...agent,
+      runtimeCapabilities: {
+        ...agent.runtimeCapabilities,
+        'subagent-visibility': agent.runtime === 'claude-code'
+          ? { supported: true, state: 'available' as const, reason: 'supported' }
+          : { supported: false, state: 'unavailable' as const, reason: 'unsupported' },
+      },
+    }
+    return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
   }),
   http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/token-usage`, () => {
     const hermes = (window as unknown as { __mockAgentRuntime?: string }).__mockAgentRuntime === 'hermes'
@@ -191,7 +222,7 @@ export const handlers = [
     const url = new URL(request.url)
     const source = url.searchParams.get('source')
     if (source === 'transcript') {
-      return HttpResponse.text(twoSessionJsonl, {
+      return HttpResponse.text(`${twoSessionJsonl}\n${subagentFanOutJsonl}`, {
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       })
     }
@@ -203,6 +234,8 @@ export const handlers = [
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     })
   }),
+
+  ...subagentHandlers(MOCK_AGENT_NAME),
 
   http.get('*/api/v1/machines', () => HttpResponse.json(mockMachineList)),
   http.get(`*/api/v1/machines/${MOCK_MACHINE_NAME}`, () => HttpResponse.json(mockMachine)),

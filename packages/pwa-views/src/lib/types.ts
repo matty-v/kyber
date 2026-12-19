@@ -1841,3 +1841,87 @@ export interface SecurityEventPage {
   coverage: 'partial-sensitive-access'
   warnings: string[]
 }
+
+// ---- Live native subagents (MAT-231) ----
+// Hand-written mirror of SubagentList / SubagentSteps and their stream lines in
+// test/contract/openapi.yaml. Type and task are prompt-derived; both endpoints
+// require transcripts:read.
+
+export type SubagentState = 'running' | 'interrupted' | 'done' | 'failed' | 'stopped' | 'ended'
+
+export interface SubagentRow {
+  id: string
+  type: string | null
+  task: string | null
+  depth: number
+  startedAt: string | null
+  lastActivityAt: string | null
+  toolCalls: number
+  state: SubagentState
+}
+
+export interface SubagentList {
+  supported: true
+  turnStartedAt: string | null
+  harnessStartedAt: string | null
+  truncated: boolean
+  subagents: SubagentRow[]
+  observedAt: string
+}
+
+export interface SubagentsNotReported {
+  supported: false
+  reason: 'not_reported_by_runtime'
+}
+
+export interface SubagentSteps {
+  supported: true
+  /** Raw user/assistant JSONL records, unmodified, in file order. */
+  records: Record<string, unknown>[]
+  nextCursor: number
+  more: boolean
+  omitted: number
+  finished: boolean
+}
+
+export type SubagentStreamEndReason =
+  | 'finished'
+  | 'max_duration'
+  | 'pod_replaced'
+  | 'runtime_unsupported'
+  | 'agent_not_found'
+  | 'agent_not_running'
+  | 'subagent_reader_absent'
+  | 'subagent_not_found'
+  | 'subagent_pruned'
+  | 'cursor_out_of_range'
+  | 'invalid_cursor'
+  | 'invalid_subagent_id'
+
+export type SubagentStreamSnapshot = SubagentList & { type: 'snapshot' }
+export interface SubagentStreamStepsLine {
+  type: 'steps'
+  records: Record<string, unknown>[]
+  nextCursor: number
+  omitted: number
+}
+export interface SubagentStreamHeartbeat {
+  type: 'heartbeat'
+  observedAt: string
+}
+export interface SubagentStreamErrorLine {
+  type: 'error'
+  error: {
+    code: 'subagent_read_failed' | 'subagent_read_timeout' | 'subagent_reader_unavailable' | 'internal_error' | 'service_unavailable'
+    message: string
+  }
+}
+export interface SubagentStreamEnd {
+  type: 'end'
+  reason: SubagentStreamEndReason
+  /** Steps stream only: the cursor to resume from. */
+  nextCursor?: number
+}
+
+export type SubagentListStreamLine = SubagentStreamSnapshot | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
+export type SubagentStepsStreamLine = SubagentStreamStepsLine | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd

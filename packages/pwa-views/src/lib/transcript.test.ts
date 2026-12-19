@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { parseTranscript, transcriptToText, type SubagentTurn } from './transcript'
+import { parseTranscript, subagentRecordsToTurns, transcriptToText, type SubagentTurn } from './transcript'
+import { subagentFanOutJsonl } from './transcript-fixtures'
 
 const line = (o: unknown) => JSON.stringify(o)
 
@@ -454,5 +455,41 @@ describe('transcriptToText — export', () => {
 
   it('returns a header-only string for no sessions', () => {
     expect(transcriptToText([])).toBe('')
+  })
+})
+
+describe('subagentFanOutJsonl fixture', () => {
+  it('renders three subagent blocks: done, failed and stopped', () => {
+    const [fan] = parseTranscript(subagentFanOutJsonl)
+    const blocks = fan.turns.filter((t): t is SubagentTurn => t.kind === 'subagent')
+    expect(blocks.map((b) => [b.name, b.task, b.outcome])).toEqual([
+      ['Explore', 'Find retry sites', 'done'],
+      ['general-purpose', 'Check worker backoff', 'failed'],
+      ['general-purpose', 'Benchmark retries', 'stopped'],
+    ])
+  })
+})
+
+describe('subagentRecordsToTurns', () => {
+  it('turns one subagent\'s raw records into the same turns the history shows', () => {
+    const records = subagentFanOutJsonl
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((r) => r.agentId === 'a1f0c3')
+    // A non-conversation record is ignored.
+    records.splice(1, 0, { type: 'attachment', agentId: 'a1f0c3' })
+    const turns = subagentRecordsToTurns(records)
+    expect(turns.map((t) => t.kind)).toEqual(['user', 'tool', 'assistant'])
+    const tool = turns[1] as Extract<(typeof turns)[number], { kind: 'tool' }>
+    expect(tool.name).toBe('Grep')
+    expect(tool.result).toContain('pkg/api/client.go')
+    const [fan] = parseTranscript(subagentFanOutJsonl)
+    const block = fan.turns.find((t): t is SubagentTurn => t.kind === 'subagent' && t.agentId === 'a1f0c3')
+    // The history drops the prompt (shown as the task); the steps match.
+    expect(block?.turns).toEqual(turns.slice(1))
+  })
+
+  it('skips records that are not objects', () => {
+    expect(subagentRecordsToTurns([null, 3, 'x'])).toEqual([])
   })
 })

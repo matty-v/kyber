@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.88.0
+
+- Show an agent's native subagents live at the top of its Activity section: one row per subagent in launch order, indented by nesting, with type, task, state, elapsed time, tool calls and last activity. Selecting a row opens a read-only subagent peek that follows the subagent's steps with the same rendering as its history block (deep link: `?subagent=<id>`). Uses one streamed read per view that reconnects on its own and pauses while the tab is hidden. Runtimes that do not report subagents show one line saying so. `PeekFrame` is now shared by Terminal peek and Subagent peek.
+
 ## 0.87.0
 
 - Show how many native subagents an agent is running on the dashboard and agents list ("Working · 3 subagents"). The count is its own link to the agent's Activity section, and a subagent is no longer also counted as a background job. Agents whose runtime does not report subagents render as before.
