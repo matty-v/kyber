@@ -67,6 +67,74 @@ class NativeWorkTest(unittest.TestCase):
         helper.publish(self.frame(main=True, agents=agents))
         self.assertFalse(self.snapshot()["complete"])
 
+    def counts(self):
+        s = self.snapshot()
+        return (s["foreground"], s["background"], s["foregroundSubagents"], s["backgroundSubagents"])
+
+    def assert_subsets(self):
+        s = self.snapshot()
+        self.assertTrue(0 <= s["foregroundSubagents"] <= s["foreground"], s)
+        self.assertTrue(0 <= s["backgroundSubagents"] <= s["background"], s)
+
+    def test_subagent_counts_are_subsets_of_unchanged_totals(self):
+        self.native["status"] = "busy"
+        agents = [{"id": "sync", "kind": "local_agent", "status": "running", "background": False},
+                  {"id": "queued", "kind": "local_agent", "status": "pending", "background": True},
+                  {"id": "async", "kind": "local_agent", "status": "running", "background": True},
+                  {"id": "done", "kind": "local_agent", "status": "completed", "background": True},
+                  {"id": "peer", "kind": "in_process_teammate", "status": "running", "background": False},
+                  {"id": "pane", "kind": "in_process_teammate", "status": "running", "background": True}]
+        helper.publish(self.frame(main=True, agents=agents))
+        # Totals keep their meaning: main turn plus every active agent,
+        # teammates included. Subagent counts exclude teammates.
+        self.assertEqual(self.counts(), (3, 3, 1, 2))
+        self.assertTrue(self.snapshot()["complete"])
+        self.assert_subsets()
+
+    def test_unknown_or_missing_kind_is_not_a_subagent_and_changes_nothing_else(self):
+        self.native["status"] = "busy"
+        known = [{"id": "sync", "kind": "local_agent", "status": "running", "background": False},
+                 {"id": "async", "kind": "local_agent", "status": "running", "background": True}]
+        helper.publish(self.frame(main=True, agents=known))
+        baseline = self.snapshot()
+        for kind in (None, "future_kind", 7):
+            unknown = [{**a} for a in known]
+            for a in unknown:
+                if kind is None:
+                    a.pop("kind")
+                else:
+                    a["kind"] = kind
+            helper.publish(self.frame(main=True, agents=unknown))
+            result = self.snapshot()
+            self.assertEqual((result["foreground"], result["background"], result["complete"]),
+                             (baseline["foreground"], baseline["background"], baseline["complete"]))
+            self.assertEqual((result["foregroundSubagents"], result["backgroundSubagents"]), (0, 0))
+
+    def test_unknown_ownership_subagent_is_not_counted_and_stays_incomplete(self):
+        self.native["status"] = "busy"
+        helper.publish(self.frame(main=True, agents=[{"id": "x", "kind": "local_agent", "status": "running"}]))
+        self.assertEqual(self.counts(), (1, 0, 0, 0))
+        self.assertFalse(self.snapshot()["complete"])
+
+    def test_input_wait_zeroes_foreground_subagents_but_keeps_background_ones(self):
+        self.native.update(status="waiting", waitingFor="permission prompt")
+        agents = [{"id": "sync", "kind": "local_agent", "status": "running", "background": False},
+                  {"id": "async", "kind": "local_agent", "status": "running", "background": True}]
+        helper.publish(self.frame(main=True, agents=agents))
+        self.assertTrue(self.snapshot()["needsInput"])
+        self.assertEqual(self.counts(), (0, 1, 0, 1))
+        self.assert_subsets()
+
+    def test_shell_jobs_are_never_counted_as_subagents(self):
+        self.call(background=True)
+        child = self.child()
+        self.native["status"] = "busy"
+        agents = [{"id": "async", "kind": "local_agent", "status": "running", "background": True}]
+        helper.publish(self.frame(main=True, agents=agents))
+        self.assertEqual(self.counts(), (1, 2, 0, 1))
+        child.terminate()
+        child.wait(timeout=5)
+
     def test_return_before_shell_registration_preserves_native_handoff(self):
         self.call()
         helper.returned({"nativePID": str(self.pid), "ids": ["call-1"]})

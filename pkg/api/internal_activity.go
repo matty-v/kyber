@@ -147,6 +147,14 @@ func (s *InternalServer) handleActivityObserver(w http.ResponseWriter, r *http.R
 		old.Background = report.Background
 		old.NeedsInput = report.NeedsInput
 		old.Complete = report.Complete
+		// Optional subagent subsets (validated against their totals above).
+		// An omitted pair, or any incomplete inventory, stores unknown, so a
+		// previous sample's counts never outlive the sample.
+		old.ForegroundSubagents, old.BackgroundSubagents = nil, nil
+		if report.Complete && report.ForegroundSubagents != nil && report.BackgroundSubagents != nil {
+			foreground, background := *report.ForegroundSubagents, *report.BackgroundSubagents
+			old.ForegroundSubagents, old.BackgroundSubagents = &foreground, &background
+		}
 		old.LastWorkedAt = metav1.NewMicroTime(report.LastWorkedAt)
 		if stateChanged {
 			old.StateSince = old.ObservedAt

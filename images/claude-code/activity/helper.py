@@ -22,6 +22,9 @@ ROOT = Path(os.environ.get("KYBER_CLAUDE_WORK_ROOT", "/tmp/kyber-native-activity
 CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
 MAX_JOBS = 1024
 MAX_BYTES = 1 << 20
+# The native agent list's kind for every subagent; a teammate is
+# `in_process_teammate`. Only this exact value is counted as a subagent.
+SUBAGENT_KIND = "local_agent"
 
 
 def process(pid):
@@ -186,10 +189,17 @@ def publish(body):
     foreground = int(main) + sum(a["id"] in active_ids and a.get("background") is False for a in agents)
     background = sum(a["id"] in active_ids and a.get("background") is True for a in agents)
     ownership_known = all(isinstance(a.get("background"), bool) for a in agents if a["id"] in active_ids)
+    # Subagent counts are SUBSETS of the totals above, never extra work. Only
+    # the native subagent kind counts: teammates and any missing or
+    # unrecognised kind stay in the totals but are not subagents.
+    subagents = [a for a in agents if a["id"] in active_ids and a.get("kind") == SUBAGENT_KIND]
+    foreground_subagents = sum(a.get("background") is False for a in subagents)
+    background_subagents = sum(a.get("background") is True for a in subagents)
     needs_input = native.get("status") == "waiting" and native.get("waitingFor") in (
         "permission prompt", "input needed", "goal proposal", "worker request", "sandbox request")
     if needs_input:
         foreground = 0
+        foreground_subagents = 0
     with registry(pid, ticks) as data:
         if body.get("eventGap"):
             data["complete"] = False
@@ -244,7 +254,9 @@ def publish(body):
             complete = True
         data["lastWorkedAt"] = last
         snapshot = {"observedAt": observed_at, "lastWorkedAt": last, "foreground": foreground,
-                    "background": background, "complete": complete, "needsInput": needs_input}
+                    "background": background, "complete": complete, "needsInput": needs_input,
+                    "foregroundSubagents": min(foreground_subagents, foreground),
+                    "backgroundSubagents": min(background_subagents, background)}
         atomic_json(ROOT / f"{pid}-{ticks}.json", {"version": 1, "pid": pid, "startTicks": ticks,
                     "podUID": os.environ.get("KYBER_POD_UID", ""), "closed": body.get("closed") is True,
                     "snapshot": snapshot})

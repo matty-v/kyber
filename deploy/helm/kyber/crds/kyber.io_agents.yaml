@@ -947,6 +947,14 @@ spec:
                       background:
                         format: int32
                         type: integer
+                      backgroundSubagents:
+                        description: |-
+                          BackgroundSubagents is the background half of the pair above; the two
+                          are stored together or not at all.
+                        format: int32
+                        maximum: 1024
+                        minimum: 0
+                        type: integer
                       bootID:
                         type: string
                       bootedAt:
@@ -960,6 +968,16 @@ spec:
                         type: string
                       foreground:
                         format: int32
+                        type: integer
+                      foregroundSubagents:
+                        description: |-
+                          ForegroundSubagents and BackgroundSubagents are the native subagents
+                          inside Foreground and Background, never extra work: each is at most its
+                          total (enforced at admission). Absent means the reporter does not
+                          observe subagents (unknown), not zero.
+                        format: int32
+                        maximum: 1024
+                        minimum: 0
                         type: integer
                       lastWorkedAt:
                         format: date-time

@@ -3,7 +3,9 @@ import type { Agent, AgentWorkView } from './types'
 export const ACTIVITY_GROUPS = ['working', 'background', 'waiting', 'unavailable'] as const
 export type ActivityGroup = typeof ACTIVITY_GROUPS[number]
 export type WorkState = ActivityGroup | 'excluded'
-export type WorkView = { state: WorkState; reason?: string; foregroundCount: number; backgroundCount: number; needsInput: boolean; lastWorkedAt?: string; observedAt?: string; stateSince?: string }
+// subagentCount/backgroundSubagentCount are subsets of the totals, present only
+// when the server reported both and they are consistent with them.
+export type WorkView = { state: WorkState; reason?: string; foregroundCount: number; backgroundCount: number; needsInput: boolean; lastWorkedAt?: string; observedAt?: string; stateSince?: string; subagentCount?: number; backgroundSubagentCount?: number }
 const receipts = new WeakMap<AgentWorkView, number>()
 
 // Anchor before the HTTP request starts, not on first render or arrival.
@@ -46,7 +48,34 @@ export function projectWork(agent: Agent, monotonicNow = performance.now()): Wor
   if (!Number.isFinite(observed) || observed > serverTime || expires <= observed || expires - observed > 60000) return unavailable('observation_invalid')
   if (![work.foregroundCount, work.backgroundCount].every(n => Number.isInteger(n) && n >= 0 && n <= 1024)) return unavailable('observation_invalid')
   if ((work.state === 'working' && work.foregroundCount === 0) || (work.state === 'background' && (work.foregroundCount !== 0 || work.backgroundCount === 0)) || (work.state === 'waiting' && (work.foregroundCount !== 0 || work.backgroundCount !== 0))) return unavailable('observation_invalid')
-  return { state: work.state, reason: work.reason, foregroundCount: work.foregroundCount, backgroundCount: work.backgroundCount, needsInput: work.needsInput === true, lastWorkedAt: work.lastWorkedAt, observedAt: work.observedAt, stateSince: work.stateSince }
+  return { state: work.state, reason: work.reason, foregroundCount: work.foregroundCount, backgroundCount: work.backgroundCount, needsInput: work.needsInput === true, lastWorkedAt: work.lastWorkedAt, observedAt: work.observedAt, stateSince: work.stateSince, ...subagentCounts(work) }
+}
+
+// Unknown or inconsistent subagent counts are omitted, never shown as zero, and
+// never make the rest of the observation unavailable.
+function subagentCounts(work: AgentWorkView): Pick<WorkView, 'subagentCount' | 'backgroundSubagentCount'> {
+  const { subagentCount: total, backgroundSubagentCount: background } = work
+  if (!Number.isInteger(total) || !Number.isInteger(background)) return {}
+  const t = total as number, b = background as number
+  if (b < 0 || b > work.backgroundCount || t < b || t - b > work.foregroundCount) return {}
+  return { subagentCount: t, backgroundSubagentCount: b }
+}
+
+export const subagentText = (n: number) => `${n} ${n === 1 ? 'subagent' : 'subagents'}`
+export const backgroundJobsText = (n: number) => `${n} background ${n === 1 ? 'job' : 'jobs'} running`
+
+// Background work that is not a subagent (shells, monitors, ...). A subagent is
+// never also counted as a background job.
+export function backgroundJobCount(work: WorkView): number {
+  return Math.max(0, work.backgroundCount - (work.backgroundSubagentCount ?? 0))
+}
+
+// Background-group label: "N subagents running", "M background jobs running",
+// or both joined with " · ". Unknown counts read exactly as before.
+export function backgroundSummary(work: WorkView): string {
+  const jobs = backgroundJobCount(work)
+  const parts = [work.subagentCount ? `${subagentText(work.subagentCount)} running` : '', jobs ? backgroundJobsText(jobs) : ''].filter(Boolean)
+  return parts.length ? parts.join(' · ') : backgroundJobsText(work.backgroundCount)
 }
 
 export function activityGroups(agents: Agent[], monotonicNow = performance.now()): Record<ActivityGroup, Agent[]> {

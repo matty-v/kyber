@@ -1281,6 +1281,20 @@ type WorkObservation struct {
 	Background   int32            `json:"background"`
 	Complete     bool             `json:"complete"`
 	NeedsInput   bool             `json:"needsInput"`
+	// ForegroundSubagents and BackgroundSubagents are the native subagents
+	// inside Foreground and Background, never extra work: each is at most its
+	// total (enforced at admission). Absent means the reporter does not
+	// observe subagents (unknown), not zero.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1024
+	ForegroundSubagents *int32 `json:"foregroundSubagents,omitempty"`
+	// BackgroundSubagents is the background half of the pair above; the two
+	// are stored together or not at all.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1024
+	BackgroundSubagents *int32 `json:"backgroundSubagents,omitempty"`
 }
 
 type ActivityStatus struct {

@@ -6,13 +6,29 @@ import { Card } from './Card'
 import { AgentAvatar } from './AgentAvatar'
 import { usePrefixedPath } from '../lib/route-prefix'
 import { ClusterContext } from '../lib/cluster-context'
-import { ACTIVITY_GROUPS, activityServerNow, activityGroups, projectWork, workReasons, type ActivityGroup } from '../lib/activity'
+import { ACTIVITY_GROUPS, activityServerNow, activityGroups, backgroundJobCount, backgroundJobsText, projectWork, subagentText, workReasons, type ActivityGroup, type WorkView } from '../lib/activity'
 import { useActivityClock } from '../hooks/useActivityClock'
 import { formatAgo, DEFAULT_LIST_LIMIT } from '../lib/dashboard'
 
 const headings: Record<ActivityGroup, string> = { working: 'Working now', background: 'Background work', waiting: 'Waiting', unavailable: 'Activity unavailable' }
 const colors: Record<ActivityGroup, string> = { working: 'text-success', background: 'text-info', waiting: 'text-text-secondary', unavailable: 'text-warn' }
 const defaults: Record<ActivityGroup, boolean> = { working: true, background: true, waiting: false, unavailable: true }
+
+// The status line. A running subagent count is its own link to the agent's
+// Activity section; background jobs exclude subagents so nothing is counted
+// twice. Without a known subagent count this renders exactly as before.
+function Status({ work, agentId }: { work: WorkView; agentId: string }) {
+  const prefixed = usePrefixedPath()
+  const subagents = work.subagentCount ?? 0
+  const jobs = backgroundJobCount(work)
+  const count = (text: string) => <Link data-activity-subagents={agentId} to={prefixed(`/agents/${agentId}/activity`)} aria-label={`${subagentText(subagents)} running, view`} className="relative z-10 rounded underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring">{text}</Link>
+  if (work.state === 'background') {
+    if (!subagents) return <>{backgroundJobsText(jobs || work.backgroundCount)}</>
+    return <>{count(`${subagentText(subagents)} running`)}{jobs > 0 && ` · ${backgroundJobsText(jobs)}`}</>
+  }
+  if (work.state === 'working') return <>Working{subagents > 0 && <> · {count(subagentText(subagents))}</>}{jobs > 0 && ` · +${jobs} background jobs`}</>
+  return <>{work.needsInput ? 'Needs your reply' : work.state === 'waiting' ? 'Ready for a request' : workReasons[work.reason ?? ''] ?? 'Activity unavailable'}</>
+}
 
 function Group({ group, agents, limit, storageKey, now }: { group: ActivityGroup; agents: Agent[]; limit: number; storageKey: string; now?: number }) {
   const prefixed = usePrefixedPath()
@@ -41,20 +57,24 @@ function Group({ group, agents, limit, storageKey, now }: { group: ActivityGroup
       <ul>
         {agents.slice(0, limit).map(agent => {
           const work = projectWork(agent)
-          const primary = work.state === 'background' ? `${work.backgroundCount} background ${work.backgroundCount === 1 ? 'job' : 'jobs'} running` : work.state === 'working' ? 'Working' : work.needsInput ? 'Needs your reply' : work.state === 'waiting' ? 'Ready for a request' : workReasons[work.reason ?? ''] ?? 'Activity unavailable'
+          const detailsId = `${contentId}-${agent.id}-details`
           const at = work.state === 'unavailable' ? agent.activity?.lastHeartbeatAt : work.state === 'waiting' ? work.lastWorkedAt : work.observedAt
           const timeLabel = work.state === 'unavailable' ? 'Last contact' : work.state === 'waiting' ? 'Last worked' : work.state === 'background' ? 'Job checked' : 'Work observed'
           return <li key={agent.id} data-activity-row={agent.id} data-activity-row-group={group} className="min-w-0 border-t border-border-subtle first:border-0">
-            <Link data-activity-agent={agent.id} data-activity-group={group} to={prefixed(`/agents/${agent.id}`)} className="flex min-w-0 items-start gap-2 rounded py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring">
+            {/* Two targets without nesting anchors: the agent link's overlay
+                covers the whole row, and the subagent count link sits above it. */}
+            <div className="relative flex min-w-0 items-start gap-2 rounded py-3">
               <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} size="sm" />
               <div className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium text-text-primary">{agent.profile?.alias || agent.id}</span>
-                <span className={`block text-xs ${colors[group]}`}>{primary}{work.state === 'working' && work.backgroundCount > 0 ? ` · +${work.backgroundCount} background jobs` : ''}</span>
-                {work.needsInput && work.state !== 'waiting' && <span className="block text-xs text-warn">Needs your reply</span>}
-                <span className="mt-1 block text-[10px] text-text-muted">{at ? `${timeLabel} ${formatAgo(at, now ?? activityServerNow(agent))}` : group === 'unavailable' ? 'Last contact not recorded' : 'No work time recorded'}</span>
+                <Link data-activity-agent={agent.id} data-activity-group={group} to={prefixed(`/agents/${agent.id}`)} aria-describedby={detailsId} className="block truncate rounded text-sm font-medium text-text-primary after:absolute after:inset-0 after:rounded focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-accent-ring">{agent.profile?.alias || agent.id}</Link>
+                <div id={detailsId}>
+                  <span className={`block text-xs ${colors[group]}`}><Status work={work} agentId={agent.id} /></span>
+                  {work.needsInput && work.state !== 'waiting' && <span className="block text-xs text-warn">Needs your reply</span>}
+                  <span className="mt-1 block text-[10px] text-text-muted">{at ? `${timeLabel} ${formatAgo(at, now ?? activityServerNow(agent))}` : group === 'unavailable' ? 'Last contact not recorded' : 'No work time recorded'}</span>
+                </div>
               </div>
-              <ChevronRight className="mt-1 h-3.5 w-3.5 shrink-0 text-text-disabled" />
-            </Link>
+              <ChevronRight aria-hidden className="mt-1 h-3.5 w-3.5 shrink-0 text-text-disabled" />
+            </div>
             {agent.goal?.summary && <details data-request className="group ml-10 min-w-0 pb-3">
               <summary className="min-h-11 cursor-pointer rounded text-xs text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring">
                 Read full request
