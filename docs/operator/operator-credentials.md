@@ -164,7 +164,7 @@ and failed upgrades do not copy upstream response bodies into terminal errors.
 | `secrets:read` | Read user-secret values, including files | `agentResources` |
 | `secrets:write` | Create, replace or delete user secrets; existing restart behavior applies | `agentResources` |
 | `logs:read` | Read live and archived operational logs | `agentResources` |
-| `transcripts:read` | Read archived conversation transcripts | `agentResources` |
+| `transcripts:read` | Read archived conversation transcripts, and the live native-subagent list and steps (`/subagents`) | `agentResources` |
 | `machines:logs:read` | Read host/node-agent operational logs | `machineResources` |
 
 These permissions are independent. Value read does not imply listing or

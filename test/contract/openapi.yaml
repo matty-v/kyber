@@ -2543,6 +2543,226 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/agents/{name}/subagents:
+    parameters:
+      - $ref: '#/components/parameters/ResourceName'
+    get:
+      operationId: listAgentSubagents
+      summary: List the agent's native subagents, read live from its disk
+      description: >
+        Read-only. Returns the subagents the agent's harness launched since the
+        parent's current turn began, plus any still running from earlier
+        (and any interrupted whose last activity falls in this turn), in launch
+        order, at most 50 (the most recently launched; `truncated` is true when
+        older ones were dropped). Read by a fixed, server-chosen reader in the
+        pod's transcript-tailer container; 10 s timeout; shared for up to 3 s
+        between callers of the same pod. Requires installation administrator
+        access or exact Agent access plus transcripts:read (the same as
+        `logs?source=transcript`); authorization precedes any Kubernetes read.
+        Responses are no-store. A runtime that has not qualified subagent
+        visibility answers 200 with `supported: false`.
+
+        With `stream=1` the response is one long-lived NDJSON stream for a
+        whole viewing session, and the console uses it rather than polling:
+        each request is one authorization decision and one audit record, so
+        a stream is audited once where polling would be audited every few
+        seconds. The stream re-reads every 5 s and writes a `snapshot` line
+        (the plain body plus `"type":"snapshot"`) on open and then only when
+        the content changes, ignoring `observedAt`; a `heartbeat` at least
+        every 15 s; an `error` line for a transient failure (the stream stays
+        open); and a final `end` line when the agent stops running, its pod
+        is replaced, the tailer is removed, the runtime stops reporting
+        subagents, the agent is deleted, or the stream reaches 15 minutes
+        (`max_duration`; reconnect). Lines are `SubagentListStreamLine`.
+        Every check before the stream starts answers exactly as without
+        `stream`, including the `supported: false` body. At most 8 list
+        streams per agent are open at once (429 `subagent_stream_limit`).
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/SubagentStream'
+      responses:
+        '200':
+          description: >
+            Live subagent rows, or that this runtime does not report
+            subagents. With stream=1 and a supported runtime, an NDJSON
+            stream of SubagentListStreamLine objects.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SubagentList'
+                  - $ref: '#/components/schemas/SubagentsNotReported'
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One SubagentListStreamLine JSON object per line.
+        '400':
+          description: "`invalid_stream`: stream is not 1, true, 0 or false."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >
+            `agent_not_running` (no running pod) or `subagent_reader_absent`
+            (the pod has no transcript-tailer container).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: "`subagent_stream_limit`: 8 list streams are already open for this agent (Retry-After is set)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: "`subagent_read_failed`: the in-pod read failed."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >
+            `subagent_reader_unavailable` (the tailer is restarting; Retry-After
+            is set) or `service_unavailable` (the control plane cannot exec).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: "`subagent_read_timeout`: the in-pod read exceeded 10 s."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/agents/{name}/subagents/{id}/steps:
+    parameters:
+      - $ref: '#/components/parameters/ResourceName'
+      - name: id
+        in: path
+        required: true
+        description: Subagent id as listed (Claude Code's agent id).
+        schema:
+          type: string
+          pattern: '^[0-9a-f]{1,64}$'
+    get:
+      operationId: getAgentSubagentSteps
+      summary: Read a subagent's conversation steps incrementally
+      description: >
+        Read-only. Returns the subagent's complete user/assistant records after
+        the byte cursor `after`, as the raw JSON objects the harness wrote, at
+        most 256 KiB of records per call. Pass `nextCursor` back as `after`;
+        when `more` is true, call again at once. A record still being written
+        is never returned. `omitted` counts records larger than a whole
+        response, which are skipped (see history). Same permission, timeout and
+        no-store rules as the list; reads are never cached and at most one runs
+        per agent at a time.
+
+        With `stream=1` the response is one long-lived NDJSON stream for a
+        whole viewing session, and the console uses it rather than polling,
+        so the session is one audited read. It first sends everything after
+        `after` as `steps` lines, one per reader batch, without waiting; then
+        it re-reads every 2 s and writes a `steps` line only when there are
+        new records, with a `heartbeat` at least every 15 s and `error` lines
+        for transient failures. It ends with an `end` line carrying the
+        cursor to resume from: `finished` (the subagent finished and no
+        records remain), `subagent_pruned`, `subagent_not_found`,
+        `cursor_out_of_range`, `invalid_cursor`, the list stream's agent and
+        pod reasons, or `max_duration` after 15 minutes (reconnect with
+        `nextCursor`). Lines are `SubagentStepsStreamLine`. At most 8 steps
+        streams per agent are open at once (429 `subagent_stream_limit`).
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/SubagentStream'
+        - name: after
+          in: query
+          required: false
+          description: Byte cursor from a previous response; 0 or absent reads from the start.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            maximum: 999999999999999
+      responses:
+        '200':
+          description: >
+            Steps after the cursor, or that this runtime does not report
+            subagents. With stream=1 and a supported runtime, an NDJSON
+            stream of SubagentStepsStreamLine objects.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SubagentSteps'
+                  - $ref: '#/components/schemas/SubagentsNotReported'
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One SubagentStepsStreamLine JSON object per line.
+        '400':
+          description: "`invalid_subagent_id`, `invalid_cursor` or `invalid_stream`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: "`not_found` (no such agent) or `subagent_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >
+            `agent_not_running`, `subagent_reader_absent`, or
+            `cursor_out_of_range` (the cursor is past the end of the file;
+            restart from 0).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: "`subagent_pruned`: the steps are no longer on the agent; read history instead."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: "`subagent_stream_limit`: 8 steps streams are already open for this agent (Retry-After is set)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: "`subagent_read_failed`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: "`subagent_reader_unavailable` or `service_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: "`subagent_read_timeout`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/v1/agents/{name}/logs:
     parameters:
       - $ref: '#/components/parameters/ResourceName'
@@ -2777,6 +2997,16 @@ components:
         type: string
         pattern: '^[a-z0-9][a-z0-9\-]{0,61}[a-z0-9]$'
         example: dave
+    SubagentStream:
+      name: stream
+      in: query
+      required: false
+      description: >
+        1 or true answers with a long-lived application/x-ndjson stream for
+        one viewing session (audited once); absent, 0 or false answer once.
+      schema:
+        type: string
+        enum: ['1', 'true', '0', 'false']
 
     RequestId:
       name: requestId
@@ -3165,6 +3395,161 @@ components:
         rows: {type: array, items: {$ref: '#/components/schemas/UsageDailyAggregate'}}
         nextCursor: {type: string, nullable: true}
         coverage: {$ref: '#/components/schemas/UsageCoverage'}
+    SubagentsNotReported:
+      type: object
+      additionalProperties: false
+      required: [supported, reason]
+      properties:
+        supported: {type: boolean, enum: [false]}
+        reason: {type: string, enum: [not_reported_by_runtime]}
+    SubagentRow:
+      type: object
+      additionalProperties: false
+      required: [id, type, task, depth, startedAt, lastActivityAt, toolCalls, state]
+      properties:
+        id: {type: string, pattern: '^[0-9a-f]{1,64}$'}
+        type:
+          type: string
+          nullable: true
+          maxLength: 100
+          description: The harness's agent type (prompt-derived).
+        task:
+          type: string
+          nullable: true
+          maxLength: 300
+          description: The short task label the parent gave (prompt-derived).
+        depth:
+          type: integer
+          minimum: 0
+          description: Nesting below the parent; 0 for a subagent the parent launched directly.
+        startedAt: {type: string, format: date-time, nullable: true}
+        lastActivityAt: {type: string, format: date-time, nullable: true}
+        toolCalls: {type: integer, minimum: 0}
+        state:
+          type: string
+          enum: [running, interrupted, done, failed, stopped, ended]
+          description: >
+            running - not finished and written since the current harness
+            process started; interrupted - not finished and silent since before
+            it started; done / failed / stopped - the outcome the parent
+            session recorded (stopped = killed); ended - finished, outcome not
+            recorded. Outcomes are never guessed.
+    SubagentList:
+      type: object
+      additionalProperties: false
+      required: [supported, turnStartedAt, harnessStartedAt, truncated, subagents, observedAt]
+      properties:
+        supported: {type: boolean, enum: [true]}
+        turnStartedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: The parent's last real user prompt; null when none was found.
+        harnessStartedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Best known start of the current harness process; null when unknown.
+        truncated: {type: boolean}
+        subagents:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/SubagentRow'}
+        observedAt: {type: string, format: date-time}
+    SubagentSteps:
+      type: object
+      additionalProperties: false
+      required: [supported, records, nextCursor, more, omitted, finished]
+      properties:
+        supported: {type: boolean, enum: [true]}
+        records:
+          type: array
+          description: Raw user/assistant JSONL records, unmodified, in file order.
+          items:
+            type: object
+            additionalProperties: true
+        nextCursor: {type: integer, format: int64, minimum: 0}
+        more: {type: boolean}
+        omitted: {type: integer, minimum: 0}
+        finished: {type: boolean}
+    SubagentListStreamLine:
+      description: One line of the list stream (stream=1).
+      oneOf:
+        - $ref: '#/components/schemas/SubagentStreamSnapshot'
+        - $ref: '#/components/schemas/SubagentStreamHeartbeat'
+        - $ref: '#/components/schemas/SubagentStreamError'
+        - $ref: '#/components/schemas/SubagentStreamEnd'
+    SubagentStepsStreamLine:
+      description: One line of the steps stream (stream=1).
+      oneOf:
+        - $ref: '#/components/schemas/SubagentStreamSteps'
+        - $ref: '#/components/schemas/SubagentStreamHeartbeat'
+        - $ref: '#/components/schemas/SubagentStreamError'
+        - $ref: '#/components/schemas/SubagentStreamEnd'
+    SubagentStreamSnapshot:
+      type: object
+      additionalProperties: false
+      description: The SubagentList body plus its line type.
+      required: [type, supported, turnStartedAt, harnessStartedAt, truncated, subagents, observedAt]
+      properties:
+        type: {type: string, enum: [snapshot]}
+        supported: {type: boolean, enum: [true]}
+        turnStartedAt: {type: string, format: date-time, nullable: true}
+        harnessStartedAt: {type: string, format: date-time, nullable: true}
+        truncated: {type: boolean}
+        subagents:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/SubagentRow'}
+        observedAt: {type: string, format: date-time}
+    SubagentStreamSteps:
+      type: object
+      additionalProperties: false
+      description: New records; sent only when there are records or omitted ones.
+      required: [type, records, nextCursor, omitted]
+      properties:
+        type: {type: string, enum: [steps]}
+        records:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        nextCursor: {type: integer, format: int64, minimum: 0}
+        omitted: {type: integer, minimum: 0}
+    SubagentStreamHeartbeat:
+      type: object
+      additionalProperties: false
+      required: [type, observedAt]
+      properties:
+        type: {type: string, enum: [heartbeat]}
+        observedAt: {type: string, format: date-time}
+    SubagentStreamError:
+      type: object
+      additionalProperties: false
+      description: A transient failure; the stream stays open and retries.
+      required: [type, error]
+      properties:
+        type: {type: string, enum: [error]}
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [subagent_read_failed, subagent_read_timeout, subagent_reader_unavailable, internal_error, service_unavailable]
+            message: {type: string}
+    SubagentStreamEnd:
+      type: object
+      additionalProperties: false
+      description: The last line. nextCursor is present on the steps stream only.
+      required: [type, reason]
+      properties:
+        type: {type: string, enum: [end]}
+        reason:
+          type: string
+          enum: [finished, max_duration, pod_replaced, runtime_unsupported, agent_not_found, agent_not_running, subagent_reader_absent, subagent_not_found, subagent_pruned, cursor_out_of_range, invalid_cursor, invalid_subagent_id]
+        nextCursor: {type: integer, format: int64, minimum: 0}
     CodexDeviceAuthStatus:
       type: object
       required: [state]

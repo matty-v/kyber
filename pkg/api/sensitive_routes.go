@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"strings"
+
+	"github.com/matty-v/kyber/pkg/subagents"
 )
 
 func requiredAgentLogScope(r *http.Request) Scope {
@@ -27,6 +29,17 @@ func agentSensitiveScope(r *http.Request, action string) (Scope, bool) {
 			return scope, scope != ""
 		case "secrets", "secrets/":
 			return ScopeSecretsList, true
+		case "subagents":
+			// MAT-231: live subagent rows carry prompt-derived text.
+			return ScopeTranscriptsRead, true
+		}
+		// Exactly subagents/{id}/steps with a well-formed id; any other
+		// subpath stays unclassified and therefore administrator-only.
+		if rest, ok := strings.CutPrefix(action, "subagents/"); ok {
+			id, tail, _ := strings.Cut(rest, "/")
+			if tail == "steps" && subagents.ValidID(id) {
+				return ScopeTranscriptsRead, true
+			}
 		}
 	}
 	if !strings.HasPrefix(action, "secrets/") {

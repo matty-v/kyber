@@ -37,6 +37,13 @@ const (
 	// API refuses to write it there rather than accepting a setting that
 	// would silently do nothing.
 	CustomInferenceEndpoint Feature = "custom-inference-endpoint"
+	// SubagentVisibility declares that Kyber can read the runtime's native
+	// subagents live from the agent's disk: the rows and the per-subagent
+	// steps behind GET /api/v1/agents/{name}/subagents (MAT-231). A runtime
+	// that does not declare it is answered with supported=false, which the
+	// console shows as "Subagents aren't reported by this runtime". Declare
+	// it only after qualifying that runtime's on-disk subagent format.
+	SubagentVisibility Feature = "subagent-visibility"
 )
 
 var runtimeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)

@@ -25,7 +25,9 @@
 // reach — the default path carries NO object-store credentials and the pruner
 // only ever deletes LOCAL files. The age threshold (default 7d, >> the
 // minutes-scale tailer→Vector ship lag) is the primary archived-safety proxy;
-// the active (most-recently-modified) session file is exempt unconditionally.
+// the active session is exempt unconditionally: the newest file of all, the
+// newest top-level session file, and everything under that session's own
+// directory (its subagent files, MAT-231).
 
 package agent
 
@@ -194,7 +196,18 @@ func AppendTranscriptPruner(spec *corev1.PodSpec, cfg TranscriptPrunerConfig) {
 //	PRUNE_ARCHIVE_CROSSCHECK              "true" to require fully-shipped checkpoint
 //
 // Decision per *.jsonl file under the roots:
-//   - the single newest file across all roots (the active session) is NEVER pruned
+//   - the active session is NEVER pruned. That is three exemptions, each kept
+//     on its own so none weakens another:
+//   - the single newest file across all roots (the historical rule; on a
+//     runtime whose sessions are nested deeper, such as Codex's dated
+//     directories, it is still the only one that applies)
+//   - the newest TOP-LEVEL session file, <root>/<project>/<session>.jsonl.
+//     Claude Code appends subagent steps to
+//     <root>/<project>/<session>/subagents/agent-<id>.jsonl, so the single
+//     newest file can be a subagent's while the parent session sits idle;
+//     without this the parent could age out under it (MAT-231)
+//   - every file under that session's own directory, <root>/<project>/<session>/,
+//     so a subagent still running, or still being peeked, keeps its steps
 //   - a file is age-eligible iff (now - mtime) >= MAX_AGE_DAYS days
 //   - on the cross-check path, a file is additionally required to be fully shipped
 //     (checkpoint line count >= current line count) — an old-but-unshipped file is
@@ -225,8 +238,20 @@ all="$(
 )"
 [ -n "$all" ] || exit 0
 
-# The active session = the single newest file across all roots; never pruned.
+# The active session; never pruned. Three independent exemptions:
+#  1. the single newest file across all roots (historical rule);
+#  2. the newest top-level session file, <root>/<project>/<session>.jsonl;
+#  3. everything below that session's own directory, <root>/<project>/<session>/
+#     (Claude Code subagent files, MAT-231).
 active="$(printf '%s\n' "$all" | sort -rn | head -n1 | sed 's/^[^ ]* [^ ]* //')"
+active_session="$(
+  for root in "${ROOTS[@]}"; do
+    [ -n "$root" ] && [ -d "$root" ] || continue
+    find "$root" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null
+  done | sort -rn | head -n1 | sed 's/^[^ ]* //'
+)"
+active_dir=""
+[ -n "$active_session" ] && active_dir="${active_session%.jsonl}/"
 
 # total_bytes = sum of ALL transcript bytes (the figure a size ceiling bounds).
 total_bytes="$(printf '%s\n' "$all" | awk '{s += $2} END {print s+0}')"
@@ -252,6 +277,10 @@ eligible="$(printf '%s\n' "$all" | sort -n | while IFS= read -r line; do
   mtime="${line%% *}"; mtime="${mtime%.*}"
   rest="${line#* }"; size="${rest%% *}"; path="${rest#* }"
   [ "$path" = "$active" ] && continue
+  [ -n "$active_session" ] && [ "$path" = "$active_session" ] && continue
+  if [ -n "$active_dir" ]; then
+    case "$path" in ("$active_dir"*) continue ;; esac  # quoted: a literal prefix, never a pattern
+  fi
   [ "$mtime" -le "$age_cutoff" ] || continue          # too recent => retain
   if [ "$CROSSCHECK" = "true" ]; then
     fully_shipped "$path" || continue                 # not confirmed shipped => retain

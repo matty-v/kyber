@@ -323,6 +323,15 @@ type Server struct {
 	// selects the Kubernetes exec implementation; tests inject a fake.
 	jobDispatchExec func(ctx context.Context, podName string, args []string, stdin io.Reader) (string, string, error)
 
+	// SubagentExec runs the fixed subagent reader in an agent pod's
+	// transcript-tailer container (routes_subagents.go). Nil selects the
+	// Kubernetes exec implementation; tests inject a fake.
+	SubagentExec SubagentExecFunc
+
+	// subagentReads coalesces concurrent subagent reads per agent and caches
+	// the list briefly. Its zero value is ready to use.
+	subagentReads subagentReadState
+
 	// ComputeProvider identifies which ComputeAdapter backs this control plane.
 	// Populated from the KYBER_COMPUTE_PROVIDER env var at startup. Exposed
 	// to the PWA via GET /api/v1/config so the UI can render provider-
