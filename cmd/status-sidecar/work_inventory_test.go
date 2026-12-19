@@ -68,3 +68,80 @@ func TestWorkInventoryIdentityAndNoReplayRenewal(t *testing.T) {
 		t.Fatal("old snapshot was forwarded with renewed timestamp")
 	}
 }
+
+func TestWorkInventorySubagentCounts(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      map[string]any
+		wantCode  int
+		wantField bool // forwarded report carries the subagent fields
+	}{
+		{"old reporter omits counts", map[string]any{"foreground": 2, "background": 1}, 204, false},
+		{"subset counts forwarded", map[string]any{"foreground": 2, "background": 1, "foregroundSubagents": 1, "backgroundSubagents": 1}, 204, true},
+		{"zero counts forwarded as known", map[string]any{"foreground": 1, "background": 0, "foregroundSubagents": 0, "backgroundSubagents": 0}, 204, true},
+		{"foreground subset exceeded", map[string]any{"foreground": 1, "background": 3, "foregroundSubagents": 2, "backgroundSubagents": 0}, 400, false},
+		{"background subset exceeded", map[string]any{"foreground": 3, "background": 1, "foregroundSubagents": 0, "backgroundSubagents": 2}, 400, false},
+		{"negative count", map[string]any{"foreground": 1, "background": 1, "foregroundSubagents": -1, "backgroundSubagents": 0}, 400, false},
+		{"only one count", map[string]any{"foreground": 1, "background": 1, "foregroundSubagents": 1}, 400, false},
+		{"text is not a count", map[string]any{"foreground": 1, "background": 1, "foregroundSubagents": "Explore", "backgroundSubagents": 0}, 400, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var forwarded []string
+			cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/activity-observers/fixture/register" {
+					_ = json.NewEncoder(w).Encode(activity.RegistrationResponse{Epoch: "platform-issued"})
+					return
+				}
+				var raw map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+					t.Error(err)
+				}
+				_, fg := raw["foregroundSubagents"]
+				_, bg := raw["backgroundSubagents"]
+				if fg != bg {
+					t.Error("subagent counts forwarded unpaired")
+				}
+				if fg {
+					forwarded = append(forwarded, string(raw["foregroundSubagents"])+"/"+string(raw["backgroundSubagents"]))
+				} else {
+					forwarded = append(forwarded, "")
+				}
+				w.WriteHeader(204)
+			}))
+			defer cp.Close()
+			f := newWorkInventoryForwarder(cp.Client(), config{AgentName: "fixture", ControlPlaneURL: cp.URL}, "platform-pod")
+			f.tokenPath = filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(f.tokenPath, []byte("fixture-private-observer"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			body := map[string]any{"observedAt": time.Now(), "lastWorkedAt": time.Now().Add(-time.Second), "complete": true, "needsInput": false}
+			for k, v := range tc.body {
+				body[k] = v
+			}
+			b, _ := json.Marshal(body)
+			w := httptest.NewRecorder()
+			f.ServeHTTP(w, httptest.NewRequest("POST", "/work-inventory", bytes.NewReader(b)))
+			if w.Code != tc.wantCode {
+				t.Fatalf("code=%d want %d", w.Code, tc.wantCode)
+			}
+			if tc.wantCode != 204 {
+				if len(forwarded) != 0 {
+					t.Fatalf("rejected inventory was forwarded: %v", forwarded)
+				}
+				return
+			}
+			if len(forwarded) != 1 || (forwarded[0] != "") == !tc.wantField {
+				t.Fatalf("forwarded=%v wantField=%v", forwarded, tc.wantField)
+			}
+			if tc.wantField && forwarded[0] != string(mustJSON(tc.body["foregroundSubagents"]))+"/"+string(mustJSON(tc.body["backgroundSubagents"])) {
+				t.Fatalf("forwarded counts %q", forwarded[0])
+			}
+		})
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}

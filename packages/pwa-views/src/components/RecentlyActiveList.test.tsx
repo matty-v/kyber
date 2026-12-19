@@ -81,3 +81,73 @@ it('recovers focus when a focused request moves into a collapsed group', () => {
  expect(screen.getByRole('button',{name:/Waiting/})).toHaveFocus()
  expect(screen.getByRole('button',{name:/Waiting/})).toHaveAttribute('aria-expanded','false')
 })
+
+describe('subagent counts',()=>{
+ const row=(id:string)=>document.querySelector(`[data-activity-row="${id}"]`) as HTMLElement
+ it('shows the count as its own link to the Activity section, beside the agent link',()=>{
+  render(view([agent('mando',{foregroundCount:3,backgroundCount:3,subagentCount:3,backgroundSubagentCount:1})]))
+  expect(row('mando')).toHaveTextContent('Working · 3 subagents · +2 background jobs')
+  const count=screen.getByRole('link',{name:'3 subagents running, view'})
+  expect(count).toHaveAttribute('href','/agents/mando/activity')
+  expect(count).toHaveTextContent('3 subagents')
+  expect(screen.getByRole('link',{name:/^mando/})).toHaveAttribute('href','/agents/mando')
+  expect(row('mando').querySelectorAll('a a')).toHaveLength(0)
+  expect(row('mando').querySelectorAll('a[data-activity-agent]')).toHaveLength(1)
+ })
+ it('uses the singular and drops the jobs suffix when every background item is a subagent',()=>{
+  render(view([agent('one',{foregroundCount:1,backgroundCount:1,subagentCount:1,backgroundSubagentCount:1})]))
+  expect(row('one')).toHaveTextContent('Working · 1 subagent')
+  expect(row('one')).not.toHaveTextContent(/background|subagents/)
+  expect(screen.getByRole('link',{name:'1 subagent running, view'})).toHaveAttribute('href','/agents/one/activity')
+ })
+ it('splits the Background work group without double counting',()=>{
+  render(view([
+   agent('both',{state:'background',foregroundCount:0,backgroundCount:3,subagentCount:2,backgroundSubagentCount:2}),
+   agent('subs',{state:'background',foregroundCount:0,backgroundCount:2,subagentCount:2,backgroundSubagentCount:2}),
+   agent('jobs',{state:'background',foregroundCount:0,backgroundCount:1,subagentCount:0,backgroundSubagentCount:0}),
+  ]))
+  expect(row('both')).toHaveTextContent('2 subagents running · 1 background job running')
+  expect(row('subs')).toHaveTextContent('2 subagents running')
+  expect(row('subs')).not.toHaveTextContent('background job')
+  expect(row('jobs')).toHaveTextContent('1 background job running')
+  expect(screen.getAllByRole('link',{name:/subagents? running, view/})).toHaveLength(2)
+ })
+ it('keeps the count beside Needs your reply',()=>{
+  render(view([agent('mando',{state:'background',foregroundCount:0,backgroundCount:1,subagentCount:1,backgroundSubagentCount:1,needsInput:true})]))
+  expect(screen.getByText('Needs your reply')).toBeVisible()
+  expect(screen.getByRole('link',{name:'1 subagent running, view'})).toBeVisible()
+ })
+ it('renders exactly as before when counts are unknown or inconsistent',()=>{
+  render(view([
+   agent('old',{backgroundCount:2}),
+   agent('bad',{backgroundCount:1,subagentCount:2,backgroundSubagentCount:2}),
+   agent('bg',{state:'background',foregroundCount:0,backgroundCount:2}),
+  ]))
+  expect(row('old')).toHaveTextContent('Working · +2 background jobs')
+  expect(row('bad')).toHaveTextContent('Working · +1 background jobs')
+  expect(row('bg')).toHaveTextContent('2 background jobs running')
+  expect(screen.queryByRole('link',{name:/subagent/})).toBeNull()
+  expect(document.querySelector('[data-activity-subagents]')).toBeNull()
+ })
+ it('shows no count when none are running',()=>{
+  render(view([agent('mando',{backgroundCount:1,subagentCount:0,backgroundSubagentCount:0})]))
+  expect(row('mando')).toHaveTextContent('Working · +1 background jobs')
+  expect(screen.queryByRole('link',{name:/subagent/})).toBeNull()
+ })
+ it('restores focus to the agent link when a focused count moves group',()=>{
+  const r=render(view([agent('mando',{foregroundCount:2,subagentCount:1,backgroundSubagentCount:0})]))
+  screen.getByRole('link',{name:'1 subagent running, view'}).focus()
+  r.rerender(view([agent('mando',{state:'background',foregroundCount:0,backgroundCount:1})]))
+  expect(screen.getByRole('link',{name:/^mando/})).toHaveFocus()
+ })
+ it('reaches both targets with the keyboard in order',async()=>{
+  const user=userEvent.setup()
+  render(view([agent('mando',{foregroundCount:2,subagentCount:1,backgroundSubagentCount:0})]))
+  screen.getByRole('button',{name:/Working now/}).focus()
+  await user.tab()
+  expect(screen.getByRole('link',{name:/^mando/})).toHaveFocus()
+  await user.tab()
+  expect(screen.getByRole('link',{name:'1 subagent running, view'})).toHaveFocus()
+ })
+})
+

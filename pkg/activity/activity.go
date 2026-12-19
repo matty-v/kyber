@@ -31,6 +31,9 @@ type Inventory struct {
 	Background   int
 	Complete     bool
 	NeedsInput   bool
+	// Optional subsets of Foreground and Background; nil means unknown.
+	ForegroundSubagents *int
+	BackgroundSubagents *int
 }
 
 type Input struct {
@@ -48,6 +51,11 @@ type View struct {
 	Foreground   int
 	Background   int
 	NeedsInput   bool
+	// SubagentCount (foreground plus background subagents) and
+	// BackgroundSubagentCount are set only for a current, complete and valid
+	// inventory that reported them. nil means unknown, never zero.
+	SubagentCount           *int
+	BackgroundSubagentCount *int
 }
 
 // Project applies lifecycle and telemetry precedence before classifying work.
@@ -91,6 +99,12 @@ func Project(in Input, now time.Time) View {
 		v.Reason = "outside_history"
 	default:
 		v.State = Waiting
+	}
+	// Counts that contradict their totals are dropped as unknown rather than
+	// shown; the totals above are unaffected.
+	if v.State != Excluded && i.ForegroundSubagents != nil && SubagentsValid(i.ForegroundSubagents, i.BackgroundSubagents, i.Foreground, i.Background) {
+		total, background := *i.ForegroundSubagents+*i.BackgroundSubagents, *i.BackgroundSubagents
+		v.SubagentCount, v.BackgroundSubagentCount = &total, &background
 	}
 	return v
 }

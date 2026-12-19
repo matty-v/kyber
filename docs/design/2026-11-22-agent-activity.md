@@ -29,6 +29,25 @@ the full round trip prevents a delayed response from extending the work lease.
 Cached views expire without another successful request; Waiting history sorts
 by native last-work time rather than observer restart/contact time.
 
+### Native subagent counts (MAT-231)
+
+A reporter may add two optional counts, `foregroundSubagents` and
+`backgroundSubagents`: the native subagents already inside `foreground` and
+`background`. They are subsets, never extra work, so the totals and every state
+derived from them are unchanged. Each is non-negative and at most its total;
+they travel as a pair or not at all. Absent means unknown, never zero: Codex,
+Hermes and older Claude helpers omit them, and the aggregator drops them when
+any live publisher omits them or the inventory is incomplete. The sidecar and
+the observer endpoint reject an inconsistent pair; admission stores them only
+with a complete inventory; the projection exposes `subagentCount` (the sum) and
+`backgroundSubagentCount` only for a current, complete, valid observation. The
+Claude helper counts only active native agents of kind `local_agent` with known
+scheduling; teammates and any other kind are not subagents, and a needs-input
+state zeroes foreground subagents with foreground. The dashboard shows
+`backgroundCount - backgroundSubagentCount` as background jobs so nothing is
+counted twice. Only integers travel; no names, types or prompts. A reporter
+whose receiver predates these fields gets a 400 and resends once without them.
+
 Agent General/list badges and dashboard use the same projection. The dashboard
 has four independently collapsible groups with persistent per-connection boolean
 preferences and always-visible counts. A stopped preview target is not silently

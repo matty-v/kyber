@@ -3,8 +3,10 @@ package tokenreport
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -183,5 +185,104 @@ func TestHermesWorkInventoryProcessLifetimeAndFreshness(t *testing.T) {
 	write(snapshot, "pod")
 	if _, err := HermesWorkInventory(root, "pod"); err == nil {
 		t.Fatal("frozen publisher became idle/working")
+	}
+}
+
+func TestClaudeWorkInventorySubagentCounts(t *testing.T) {
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticks := strings.Fields(string(stat)[strings.LastIndex(string(stat), ")")+1:])[19]
+	n := func(v int32) *int32 { return &v }
+	type publisher struct {
+		closed   bool
+		snapshot activity.Snapshot
+	}
+	live := func(fg, bg int32, fgSub, bgSub *int32, complete bool) publisher {
+		return publisher{snapshot: activity.Snapshot{ObservedAt: time.Now().UTC(), Complete: complete, Foreground: fg, Background: bg, ForegroundSubagents: fgSub, BackgroundSubagents: bgSub}}
+	}
+	cases := []struct {
+		name             string
+		self             publisher
+		dead             *publisher
+		wantFg, wantBg   int32
+		wantKnown        bool
+		wantFgS, wantBg2 int32
+	}{
+		{name: "counts pass through as subsets", self: live(3, 2, n(2), n(1), true), wantFg: 3, wantBg: 2, wantKnown: true, wantFgS: 2, wantBg2: 1},
+		{name: "older helper omits counts", self: live(3, 2, nil, nil, true), wantFg: 3, wantBg: 2},
+		{name: "incomplete inventory drops counts", self: live(3, 2, n(2), n(1), false), wantFg: 3, wantBg: 2},
+		{name: "unclean lost publisher drops counts", self: live(1, 0, n(0), n(0), true), dead: &publisher{snapshot: activity.Snapshot{ObservedAt: time.Now(), Complete: true, Background: 1, ForegroundSubagents: n(0), BackgroundSubagents: n(1)}}, wantFg: 1},
+		{name: "clean closed publisher keeps counts", self: live(1, 1, n(0), n(1), true), dead: &publisher{closed: true, snapshot: activity.Snapshot{ObservedAt: time.Now(), Complete: true}}, wantFg: 1, wantBg: 1, wantKnown: true, wantBg2: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(pid int, ticks string, p publisher) {
+				data, _ := json.Marshal(map[string]any{"version": 1, "pid": pid, "startTicks": ticks, "podUID": "pod", "closed": p.closed, "snapshot": p.snapshot})
+				if err := os.WriteFile(filepath.Join(root, strconv.Itoa(pid)+"-"+ticks+".json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(os.Getpid(), ticks, tc.self)
+			if tc.dead != nil {
+				write(2147483647, "1", *tc.dead)
+			}
+			got, err := ClaudeWorkInventory(root, "pod")
+			if err != nil || got.Foreground != tc.wantFg || got.Background != tc.wantBg {
+				t.Fatalf("totals changed: %+v err=%v", got, err)
+			}
+			if known := got.ForegroundSubagents != nil && got.BackgroundSubagents != nil; known != tc.wantKnown || (!known && (got.ForegroundSubagents != nil || got.BackgroundSubagents != nil)) {
+				t.Fatalf("subagent counts known=%v want %v: %+v", known, tc.wantKnown, got)
+			}
+			if tc.wantKnown && (*got.ForegroundSubagents != tc.wantFgS || *got.BackgroundSubagents != tc.wantBg2) {
+				t.Fatalf("subagents=%d/%d want %d/%d", *got.ForegroundSubagents, *got.BackgroundSubagents, tc.wantFgS, tc.wantBg2)
+			}
+			if !got.Valid(time.Now().UTC()) {
+				t.Fatalf("aggregate is not a valid snapshot: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPostWorkSnapshotFallsBackForOlderReceiver(t *testing.T) {
+	n := func(v int32) *int32 { return &v }
+	withCounts := activity.Snapshot{ObservedAt: time.Now().UTC(), Complete: true, Foreground: 2, ForegroundSubagents: n(1), BackgroundSubagents: n(0)}
+	cases := []struct {
+		name      string
+		strict    bool
+		snapshot  activity.Snapshot
+		wantPosts []bool // whether each post carried subagent fields
+		wantErr   bool
+	}{
+		{"current receiver gets counts once", false, withCounts, []bool{true}, false},
+		{"older receiver gets totals without counts", true, withCounts, []bool{true, false}, false},
+		{"snapshot without counts is not retried", true, withCounts.WithoutSubagents(), []bool{false}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts []bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				carried := strings.Contains(string(body), "Subagents")
+				posts = append(posts, carried)
+				if tc.strict && carried {
+					http.Error(w, "incomplete native inventory", 400)
+					return
+				}
+				w.WriteHeader(204)
+			}))
+			defer srv.Close()
+			err := postWorkSnapshot(context.Background(), srv.Client(), srv.URL, tc.snapshot)
+			if (err != nil) != tc.wantErr || len(posts) != len(tc.wantPosts) {
+				t.Fatalf("err=%v posts=%v", err, posts)
+			}
+			for i := range posts {
+				if posts[i] != tc.wantPosts[i] {
+					t.Fatalf("posts=%v want %v", posts, tc.wantPosts)
+				}
+			}
+		})
 	}
 }

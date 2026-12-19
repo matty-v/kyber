@@ -335,6 +335,12 @@ type agentWorkViewResponse struct {
 	ForegroundCount int    `json:"foregroundCount"`
 	BackgroundCount int    `json:"backgroundCount"`
 	NeedsInput      bool   `json:"needsInput,omitempty"`
+	// Native subagents inside the counts above (never in addition to them):
+	// SubagentCount is foreground plus background subagents. Omitted when
+	// unknown: a runtime that does not report subagents, or any observation
+	// that is not current, complete and valid.
+	SubagentCount           *int `json:"subagentCount,omitempty"`
+	BackgroundSubagentCount *int `json:"backgroundSubagentCount,omitempty"`
 }
 
 type agentActivityStatusResponse struct {

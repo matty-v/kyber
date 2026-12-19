@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- Show how many native subagents an agent is running on the dashboard ("Working · 3 subagents"), linked to the agent's Activity section. A subagent is no longer also counted as a background job. This adds two optional status fields to the Agent CRD (`status.activity.work.foregroundSubagents` and `backgroundSubagents`); apply the updated CRD when upgrading, because Helm does not upgrade CRDs itself. Until then the count stays hidden and nothing else changes (MAT-231).
+
 - Show each native subagent as its own block in Agent Activity history, with its type, task, duration, outcome and returned result. Parallel subagents no longer merge into one block (MAT-231).
 
 - Show every step of an assistant message in Agent Activity history. The transcript read returned only the first content block of each multi-block Claude Code message, so most tool calls were missing. Applied transcript compaction on earlier releases had the same loss; see the compaction runbook.

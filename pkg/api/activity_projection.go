@@ -21,9 +21,9 @@ func admittedWorkView(agent *kyberv1.Agent, now time.Time) *agentWorkViewRespons
 		Running:     agent.Status.Phase == kyberv1.AgentPhaseRunning,
 		StopPending: agent.Spec.DesiredPhase != "" && agent.Spec.DesiredPhase != kyberv1.AgentPhaseRunning,
 		ContactAt:   work.ReceivedAt.Time,
-		Inventory:   &activity.Inventory{ObservedAt: work.ObservedAt.Time, LastWorkedAt: work.LastWorkedAt.Time, Foreground: int(work.Foreground), Background: int(work.Background), Complete: work.Complete, NeedsInput: work.NeedsInput},
+		Inventory:   &activity.Inventory{ObservedAt: work.ObservedAt.Time, LastWorkedAt: work.LastWorkedAt.Time, Foreground: int(work.Foreground), Background: int(work.Background), Complete: work.Complete, NeedsInput: work.NeedsInput, ForegroundSubagents: intPointer(work.ForegroundSubagents), BackgroundSubagents: intPointer(work.BackgroundSubagents)},
 	}, now)
-	result := &agentWorkViewResponse{State: string(view.State), Reason: view.Reason, ServerTime: now.UTC().Format(time.RFC3339Nano), ObservedAt: work.ObservedAt.UTC().Format(time.RFC3339Nano), ForegroundCount: view.Foreground, BackgroundCount: view.Background, NeedsInput: view.NeedsInput}
+	result := &agentWorkViewResponse{State: string(view.State), Reason: view.Reason, ServerTime: now.UTC().Format(time.RFC3339Nano), ObservedAt: work.ObservedAt.UTC().Format(time.RFC3339Nano), ForegroundCount: view.Foreground, BackgroundCount: view.Background, NeedsInput: view.NeedsInput, SubagentCount: view.SubagentCount, BackgroundSubagentCount: view.BackgroundSubagentCount}
 	if !view.ExpiresAt.IsZero() {
 		result.ExpiresAt = view.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -34,4 +34,12 @@ func admittedWorkView(agent *kyberv1.Agent, now time.Time) *agentWorkViewRespons
 		result.StateSince = work.StateSince.UTC().Format(time.RFC3339Nano)
 	}
 	return result
+}
+
+func intPointer(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
 }

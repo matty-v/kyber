@@ -4173,6 +4173,23 @@ components:
         foregroundCount: {type: integer, minimum: 0, maximum: 1024}
         backgroundCount: {type: integer, minimum: 0, maximum: 1024}
         needsInput: {type: boolean}
+        subagentCount:
+          type: integer
+          minimum: 0
+          maximum: 2048
+          description: >-
+            Native subagents running inside foregroundCount and backgroundCount
+            (foreground plus background subagents), never in addition to them.
+            Omitted when unknown: the runtime does not report subagents, or the
+            observation is not current, complete and valid.
+        backgroundSubagentCount:
+          type: integer
+          minimum: 0
+          maximum: 1024
+          description: >-
+            The background subagents inside backgroundCount (at most
+            backgroundCount and subagentCount). Present exactly when
+            subagentCount is.
 
     AgentGoalStatus:
       type: object

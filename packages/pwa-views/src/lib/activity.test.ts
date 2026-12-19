@@ -1,7 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { describe, it, expect } from 'vitest'
 import type { Agent, AgentWorkView } from './types'
-import { activityGroups, activityServerNow, projectWork, recordActivityReceipt, shareActivityReceipts } from './activity'
+import { activityGroups, activityServerNow, backgroundJobCount, backgroundSummary, projectWork, recordActivityReceipt, shareActivityReceipts } from './activity'
 const server = Date.parse('2026-11-22T20:00:00Z')
 function agent(id: string, patch: Partial<AgentWorkView> = {}): Agent {
   const a = { id, phase: 'Running', activity: { work: { state: 'working', serverTime: new Date(server).toISOString(), expiresAt: new Date(server + 60000).toISOString(), observedAt: new Date(server).toISOString(), stateSince: new Date(server - 1000).toISOString(), foregroundCount: 1, backgroundCount: 0, ...patch } } } as Agent
@@ -63,4 +63,22 @@ describe('current-work projection', () => {
     expect(projectWork(shared, 90100)).toMatchObject({ state: 'unavailable', reason: 'reporter_stale' })
   })
 
+  it('keeps subagent counts as subsets and drops unknown or inconsistent ones', () => {
+    const counts = (patch: Partial<AgentWorkView>) => { const w = projectWork(agent('s', patch), 100); return [w.state, w.subagentCount, w.backgroundSubagentCount] }
+    expect(counts({ foregroundCount: 3, backgroundCount: 2, subagentCount: 3, backgroundSubagentCount: 1 })).toEqual(['working', 3, 1])
+    expect(counts({ foregroundCount: 1, backgroundCount: 2 })).toEqual(['working', undefined, undefined])
+    expect(counts({ subagentCount: 1 })).toEqual(['working', undefined, undefined])
+    expect(counts({ backgroundCount: 1, subagentCount: 2, backgroundSubagentCount: 2 })).toEqual(['working', undefined, undefined])
+    expect(counts({ foregroundCount: 1, subagentCount: 3, backgroundSubagentCount: 0 })).toEqual(['working', undefined, undefined])
+    expect(counts({ subagentCount: 1.5, backgroundSubagentCount: 0 })).toEqual(['working', undefined, undefined])
+    expect(counts({ state: 'unavailable', reason: 'inventory_incomplete', subagentCount: 1, backgroundSubagentCount: 0 })).toEqual(['unavailable', undefined, undefined])
+  })
+  it('never counts a subagent as a background job', () => {
+    const view = (patch: Partial<AgentWorkView>) => projectWork(agent('b', { state: 'background', foregroundCount: 0, ...patch }), 100)
+    expect(backgroundJobCount(view({ backgroundCount: 3, subagentCount: 2, backgroundSubagentCount: 2 }))).toBe(1)
+    expect(backgroundSummary(view({ backgroundCount: 3, subagentCount: 2, backgroundSubagentCount: 2 }))).toBe('2 subagents running · 1 background job running')
+    expect(backgroundSummary(view({ backgroundCount: 1, subagentCount: 1, backgroundSubagentCount: 1 }))).toBe('1 subagent running')
+    expect(backgroundSummary(view({ backgroundCount: 2, subagentCount: 0, backgroundSubagentCount: 0 }))).toBe('2 background jobs running')
+    expect(backgroundSummary(view({ backgroundCount: 2 }))).toBe('2 background jobs running')
+  })
 })

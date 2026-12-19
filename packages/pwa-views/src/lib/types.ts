@@ -268,6 +268,12 @@ export interface AgentWorkView {
   foregroundCount: number
   backgroundCount: number
   needsInput?: boolean
+  // Native subagents inside the counts above, never in addition to them.
+  // subagentCount is foreground plus background subagents;
+  // backgroundSubagentCount <= backgroundCount. Omitted when unknown (a
+  // runtime that does not report subagents, or an unavailable observation).
+  subagentCount?: number
+  backgroundSubagentCount?: number
 }
 
 export interface AgentActivityStatus {

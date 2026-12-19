@@ -36,6 +36,11 @@ func nativePublisherInventory(root, podUID string) (activity.Snapshot, error) {
 		return activity.Snapshot{}, errors.New("native publishers unavailable")
 	}
 	live := 0
+	// Subagent counts are summed only while every live publisher reports
+	// them; one publisher that does not (an older helper, or Hermes) makes
+	// the pod's count unknown rather than an undercount.
+	var foregroundSubagents, backgroundSubagents int32
+	subagentsKnown := true
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -116,6 +121,12 @@ func nativePublisherInventory(root, podUID string) (activity.Snapshot, error) {
 		result.Foreground += source.Snapshot.Foreground
 		result.Background += source.Snapshot.Background
 		result.NeedsInput = result.NeedsInput || source.Snapshot.NeedsInput
+		if source.Snapshot.ForegroundSubagents == nil || source.Snapshot.BackgroundSubagents == nil {
+			subagentsKnown = false
+		} else {
+			foregroundSubagents += *source.Snapshot.ForegroundSubagents
+			backgroundSubagents += *source.Snapshot.BackgroundSubagents
+		}
 		if source.Snapshot.LastWorkedAt.After(result.LastWorkedAt) {
 			result.LastWorkedAt = source.Snapshot.LastWorkedAt
 		}
@@ -128,6 +139,10 @@ func nativePublisherInventory(root, podUID string) (activity.Snapshot, error) {
 	}
 	if result.LastWorkedAt.After(result.ObservedAt) {
 		result.LastWorkedAt = result.ObservedAt
+	}
+	// An incomplete inventory carries no subagent counts at all.
+	if subagentsKnown && result.Complete {
+		result.ForegroundSubagents, result.BackgroundSubagents = &foregroundSubagents, &backgroundSubagents
 	}
 	return result, nil
 }

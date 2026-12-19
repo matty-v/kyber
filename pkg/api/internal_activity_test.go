@@ -86,12 +86,60 @@ func TestActivityObserverAdmission(t *testing.T) {
 	if got.Status.Activity.Work.Sequence != 1 || !got.Status.Activity.Work.ReceivedAt.Equal(&baseline.Status.Activity.Work.ReceivedAt) {
 		t.Fatal("rejected replay renewed observation")
 	}
+	if got.Status.Activity.Work.ForegroundSubagents != nil || got.Status.Activity.Work.BackgroundSubagents != nil {
+		t.Fatal("report without subagent counts stored counts")
+	}
+	// Optional subagent subsets: stored only with a complete, consistent
+	// report; never carried over from an earlier sample.
+	n := func(v int32) *int32 { return &v }
+	sequence := int64(1)
+	at := now.Add(-time.Second)
+	for _, tc := range []struct {
+		name           string
+		change         func(*activity.Report)
+		code           int
+		wantFg, wantBg *int32
+	}{
+		{"subsets stored", func(r *activity.Report) {
+			r.Foreground, r.Background, r.ForegroundSubagents, r.BackgroundSubagents = 2, 3, n(1), n(2)
+		}, 204, n(1), n(2)},
+		{"foreground subset exceeded", func(r *activity.Report) {
+			r.Foreground, r.ForegroundSubagents, r.BackgroundSubagents = 1, n(2), n(0)
+		}, 409, n(1), n(2)},
+		{"unpaired count", func(r *activity.Report) { r.Foreground, r.ForegroundSubagents = 1, n(1) }, 409, n(1), n(2)},
+		{"old sidecar omits counts", func(r *activity.Report) { r.Foreground = 1 }, 204, nil, nil},
+		{"counts again", func(r *activity.Report) {
+			r.Foreground, r.Background, r.ForegroundSubagents, r.BackgroundSubagents = 1, 1, n(0), n(1)
+		}, 204, n(0), n(1)},
+		{"incomplete inventory drops counts", func(r *activity.Report) {
+			r.Foreground, r.Complete, r.ForegroundSubagents, r.BackgroundSubagents = 1, false, n(1), n(0)
+		}, 204, nil, nil},
+	} {
+		t.Run("subagents "+tc.name, func(t *testing.T) {
+			at = at.Add(50 * time.Millisecond)
+			next := activity.Report{Registration: reg, Epoch: registered.Epoch, Sequence: sequence + 1, Snapshot: activity.Snapshot{ObservedAt: at, LastWorkedAt: at, Complete: true}}
+			tc.change(&next)
+			if w := post("inventory", token, next); w.Code != tc.code {
+				t.Fatalf("code=%d want %d: %s", w.Code, tc.code, w.Body.String())
+			}
+			if tc.code == 204 {
+				sequence++
+			}
+			var stored kyberv1.Agent
+			_ = c.Get(context.Background(), client.ObjectKeyFromObject(agent), &stored)
+			work := stored.Status.Activity.Work
+			if !equalInt32(work.ForegroundSubagents, tc.wantFg) || !equalInt32(work.BackgroundSubagents, tc.wantBg) {
+				t.Fatalf("stored subagents=%v/%v", work.ForegroundSubagents, work.BackgroundSubagents)
+			}
+		})
+	}
+	report.Sequence = sequence
 	// A concurrent legacy heartbeat must preserve admitted work.
 	if err := s.applyStatusEvent(context.Background(), agent.Name, statusEvent{Type: "heartbeat", At: now.Format(time.RFC3339Nano)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = c.Get(context.Background(), client.ObjectKeyFromObject(agent), &got)
-	if got.Status.Activity.Work.Sequence != 1 {
+	if got.Status.Activity.Work.Sequence != sequence {
 		t.Fatal("heartbeat cleared work")
 	}
 	// Native container replacement invalidates the old epoch even in the same pod.
@@ -100,7 +148,7 @@ func TestActivityObserverAdmission(t *testing.T) {
 	if err := c.Status().Update(context.Background(), pod); err != nil {
 		t.Fatal(err)
 	}
-	report.Sequence = 2
+	report.Sequence++
 	report.ObservedAt = now
 	if w := post("inventory", token, report); w.Code != 409 {
 		t.Fatalf("old container accepted: %d", w.Code)
@@ -117,4 +165,8 @@ func TestActivityObserverAdmission(t *testing.T) {
 	if got.Status.Activity.Work.Epoch == registered.Epoch || got.Status.Activity.Work.Complete {
 		t.Fatal("replacement retained previous work lease")
 	}
+}
+
+func equalInt32(a, b *int32) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }

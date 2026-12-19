@@ -117,6 +117,26 @@ test('native spawn distinguishes synchronous and background agents, unknown cove
   assert.equal(JSON.stringify(h.sent).includes('PRIVATE'), false)
 })
 
+test('only the native kind enum reaches the helper, never agent text', async () => {
+  const h = await harness()
+  const text = { description: 'PRIVATE TASK', type: 'Explore', label: 'PRIVATE LABEL', name: 'PRIVATE NAME' }
+  h.setAgents([
+    { id: 'sub', kind: 'local_agent', status: 'running', ...text },
+    { id: 'mate', kind: 'in_process_teammate', status: 'running', ...text },
+    { id: 'odd', kind: 'PRIVATE KIND', status: 'running', ...text },
+    { id: 'bare', status: 'running', ...text },
+  ])
+  for (const id of ['sub', 'mate', 'odd', 'bare']) await h.fire('agent.spawn', { background: true }, { agentId: id })
+  await h.tick()
+  assert.deepEqual(h.latest().agents, [
+    { id: 'sub', kind: 'local_agent', status: 'running', background: true },
+    { id: 'mate', kind: 'in_process_teammate', status: 'running', background: true },
+    { id: 'odd', status: 'running', background: true },
+    { id: 'bare', status: 'running', background: true },
+  ])
+  assert.equal(JSON.stringify(h.sent).includes('PRIVATE'), false)
+})
+
 test('completed native scheduling records do not exhaust a long-lived session', async () => {
   const h = await harness()
   for (let i = 0; i < 1030; i++) {

@@ -1,6 +1,7 @@
 // Observe native state without intercepting tool.call/tool.run: those hooks
 // can disable the native background handoff they are trying to observe.
 const HELPER = '/usr/local/bin/kyber-claude-work'
+const KINDS = ['local_agent', 'in_process_teammate']
 let main = false
 let mainBoundarySeen = false
 let covered = false
@@ -39,8 +40,10 @@ function publish($) {
         for (const a of agents) {
           if (['completed', 'failed', 'killed'].includes(a.status)) backgrounds.delete(a.id)
         }
-        const current = agents.map(a => ({ id: a.id, kind: a.kind, status: a.status,
-          background: backgrounds.get(a.id) }))
+        // Forward only the native kind enum (a subagent or a teammate), never
+        // free text; anything else is left out and is not counted as a subagent.
+        const current = agents.map(a => ({ id: a.id, kind: KINDS.includes(a.kind) ? a.kind : undefined,
+          status: a.status, background: backgrounds.get(a.id) }))
         const unknownOwnership = current.some(a => ['running', 'pending'].includes(a.status)
           && typeof a.background !== 'boolean')
         const paneGap = agents.some(a => a.teammateId && a.status === 'running'

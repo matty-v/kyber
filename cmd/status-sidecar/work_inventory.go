@@ -70,6 +70,10 @@ func (f *workInventoryForwarder) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		Background   *int32    `json:"background"`
 		Complete     *bool     `json:"complete"`
 		NeedsInput   *bool     `json:"needsInput"`
+		// Optional subsets of foreground/background. Older reporters omit
+		// them; absent stays unknown and is forwarded as absent.
+		ForegroundSubagents *int32 `json:"foregroundSubagents"`
+		BackgroundSubagents *int32 `json:"backgroundSubagents"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -77,7 +81,7 @@ func (f *workInventoryForwarder) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "incomplete native inventory", 400)
 		return
 	}
-	snapshot := activity.Snapshot{ObservedAt: input.ObservedAt, LastWorkedAt: input.LastWorkedAt, Foreground: *input.Foreground, Background: *input.Background, Complete: *input.Complete, NeedsInput: *input.NeedsInput}
+	snapshot := activity.Snapshot{ObservedAt: input.ObservedAt, LastWorkedAt: input.LastWorkedAt, Foreground: *input.Foreground, Background: *input.Background, Complete: *input.Complete, NeedsInput: *input.NeedsInput, ForegroundSubagents: input.ForegroundSubagents, BackgroundSubagents: input.BackgroundSubagents}
 	if !snapshot.Valid(time.Now()) || snapshot.ObservedAt.Before(f.registration.BootedAt) {
 		http.Error(w, "invalid native inventory", 400)
 		return

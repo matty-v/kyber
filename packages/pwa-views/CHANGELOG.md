@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.87.0
+
+- Show how many native subagents an agent is running on the dashboard and agents list ("Working · 3 subagents"). The count is its own link to the agent's Activity section, and a subagent is no longer also counted as a background job. Agents whose runtime does not report subagents render as before.
+
 ## 0.86.0
 
 - Show each native subagent as its own block in Agent Activity history, with its type, task, duration and outcome in the header and its task, steps and returned result inside. Subagents that ran in parallel no longer merge into one block. The pinned recent conversation and the text export follow the same grouping.
