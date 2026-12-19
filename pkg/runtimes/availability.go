@@ -60,7 +60,7 @@ func AvailabilityFor(agent *kyberv1.Agent, feature Feature, now time.Time) Avail
 }
 func AvailabilityMap(agent *kyberv1.Agent, now time.Time) map[Feature]Availability {
 	result := map[Feature]Availability{}
-	for _, f := range []Feature{SessionRestart, SessionResume, Compaction, JobTurnHooks, TaskReceipts, TaskTools, ModelCatalog, UsageReporting, RuntimeRepairFeature} {
+	for _, f := range []Feature{SessionRestart, SessionResume, Compaction, JobTurnHooks, TaskReceipts, TaskTools, ModelCatalog, UsageReporting, RuntimeRepairFeature, SubagentVisibility} {
 		result[f] = AvailabilityFor(agent, f, now)
 	}
 	return result

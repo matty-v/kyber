@@ -356,3 +356,117 @@ func writeCheckpoint(t *testing.T, offsetDir, filePath string, shippedLines int)
 		t.Fatal(err)
 	}
 }
+
+// survivorsUnder lists every *.jsonl left below root, as root-relative paths.
+func survivorsUnder(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && filepath.Ext(p) == ".jsonl" {
+			rel, _ := filepath.Rel(root, p)
+			out[rel] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// MAT-231: Claude Code writes subagent steps below the parent session's own
+// directory. The newest file can then be a subagent's while the parent sits
+// idle, so the exemption covers the newest top-level session file and
+// everything under its directory, in addition to the single newest file.
+func TestPruneOnce_ActiveSessionCoversItsSubagents(t *testing.T) {
+	cases := []struct {
+		name    string
+		files   map[string]int // root-relative path -> age in days
+		retain  []string
+		pruned  []string
+		session string
+	}{
+		{
+			name: "idle parent with a newer subagent file",
+			files: map[string]int{
+				"proj/sess.jsonl":                           9,
+				"proj/sess/subagents/agent-a1.jsonl":        8, // newest file of all
+				"proj/sess/subagents/agent-b2.jsonl":        12,
+				"proj/sess/tool-results/other.jsonl":        20,
+				"proj/old.jsonl":                            30,
+				"proj/old/subagents/agent-c3.jsonl":         30,
+				"proj/sessX/subagents/agent-d4.jsonl":       30, // shares a name prefix only
+				"proj/sess.jsonl.bak/subagents/agent.jsonl": 30,
+			},
+			retain: []string{"proj/sess.jsonl", "proj/sess/subagents/agent-a1.jsonl", "proj/sess/subagents/agent-b2.jsonl", "proj/sess/tool-results/other.jsonl"},
+			pruned: []string{"proj/old.jsonl", "proj/old/subagents/agent-c3.jsonl", "proj/sessX/subagents/agent-d4.jsonl", "proj/sess.jsonl.bak/subagents/agent.jsonl"},
+		},
+		{
+			name: "newest session is chosen across projects",
+			files: map[string]int{
+				"a/one.jsonl":                     20,
+				"a/one/subagents/agent-1.jsonl":   20,
+				"b/two.jsonl":                     10,
+				"b/two/subagents/agent-2.jsonl":   15,
+				"b/three.jsonl":                   12,
+				"b/three/subagents/agent-3.jsonl": 12,
+			},
+			retain: []string{"b/two.jsonl", "b/two/subagents/agent-2.jsonl"},
+			pruned: []string{"a/one.jsonl", "a/one/subagents/agent-1.jsonl", "b/three.jsonl", "b/three/subagents/agent-3.jsonl"},
+		},
+		{
+			name: "session names are literal, not patterns",
+			files: map[string]int{
+				"p/s*[1].jsonl":                   9,
+				"p/s*[1]/subagents/agent-1.jsonl": 9,
+				"p/sx1/subagents/agent-2.jsonl":   30,
+				"p/sab1]/subagents/agent-3.jsonl": 30,
+			},
+			retain: []string{"p/s*[1].jsonl", "p/s*[1]/subagents/agent-1.jsonl"},
+			pruned: []string{"p/sx1/subagents/agent-2.jsonl", "p/sab1]/subagents/agent-3.jsonl"},
+		},
+		{
+			name: "no top-level session keeps the historical rule",
+			files: map[string]int{
+				"2026/12/01/rollout-a.jsonl": 30,
+				"2026/12/09/rollout-b.jsonl": 9,
+			},
+			retain: []string{"2026/12/09/rollout-b.jsonl"},
+			pruned: []string{"2026/12/01/rollout-a.jsonl"},
+		},
+		{
+			name: "recent files are retained wherever they are",
+			files: map[string]int{
+				"proj/new.jsonl":                     0,
+				"proj/idle.jsonl":                    1,
+				"proj/idle/subagents/agent-1.jsonl":  1,
+				"proj/stale/subagents/agent-2.jsonl": 8,
+			},
+			retain: []string{"proj/new.jsonl", "proj/idle.jsonl", "proj/idle/subagents/agent-1.jsonl"},
+			pruned: []string{"proj/stale/subagents/agent-2.jsonl"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for rel, age := range tc.files {
+				writeJSONL(t, filepath.Join(root, filepath.Dir(rel)), filepath.Base(rel), 2, age)
+			}
+			runPruneOnce(t, root, nil)
+			got := survivorsUnder(t, root)
+			for _, rel := range tc.retain {
+				if !got[rel] {
+					t.Errorf("%s was pruned; it belongs to the active session or is recent", rel)
+				}
+			}
+			for _, rel := range tc.pruned {
+				if got[rel] {
+					t.Errorf("%s survived; it is old and not part of the active session", rel)
+				}
+			}
+		})
+	}
+}

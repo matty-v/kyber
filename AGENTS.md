@@ -1072,7 +1072,13 @@ cancellation, redirect rejection and upstream error-body redaction tests.
 Sensitive data uses independent `secrets:list`, `secrets:read`, `secrets:write`,
 `logs:read`, `transcripts:read` grants on exact Agents, and `machines:logs:read`
 on exact Machines. `sensitive_routes.go` enumerates method/action/source pairs;
-new log sources/subpaths do not inherit grants. Guards precede backend reads,
+new log sources/subpaths do not inherit grants. The live subagent endpoints
+(`GET …/subagents`, `GET …/subagents/{id}/steps`, MAT-231) are
+`transcripts:read`: they exec the fixed `pkg/subagents` reader in the
+read-only `transcript-tailer` container (see
+`docs/architecture/log-retention.md`). Their `stream=1` NDJSON mode exists so
+one viewing session is one authorized, audited request; keep the console on
+it rather than polling. Guards precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.
 

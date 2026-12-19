@@ -80,6 +80,13 @@ func TestSensitiveGrantsDenyBeforeBackendReads(t *testing.T) {
 			{"generic log alias stays admin", "logs:read", "GET", "/api/v1/logging/logs?agent=alpha"},
 			{"generic export stays admin", "transcripts:read", "GET", "/api/v1/logging/export?agent=alpha&source=transcript"},
 			{"unknown secret subpaths stay closed", "secrets:read", "GET", "/api/v1/agents/alpha/secrets/TOKEN/extra"},
+			{"logs do not grant subagent rows", "logs:read", "GET", "/api/v1/agents/alpha/subagents"},
+			{"exec does not grant subagent steps", "agents:exec", "GET", "/api/v1/agents/alpha/subagents/ab12/steps"},
+			{"subagent rows cannot cross Agent", "transcripts:read", "GET", "/api/v1/agents/beta/subagents"},
+			{"subagent steps cannot cross Agent", "transcripts:read", "GET", "/api/v1/agents/beta/subagents/ab12/steps"},
+			{"malformed subagent ids stay closed", "transcripts:read", "GET", "/api/v1/agents/alpha/subagents/AB12/steps"},
+			{"unknown subagent subpaths stay closed", "transcripts:read", "GET", "/api/v1/agents/alpha/subagents/ab12/meta"},
+			{"subagent reads are not writes", "transcripts:read", "POST", "/api/v1/agents/alpha/subagents"},
 		} {
 			t.Run(tc.name+map[bool]string{false: " bearer", true: " cookie"}[browser], func(t *testing.T) {
 				// Any Kubernetes lookup would panic; denials must happen first, even with

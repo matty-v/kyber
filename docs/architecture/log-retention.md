@@ -419,8 +419,12 @@ an optional per-agent size ceiling (`maxBytesPerAgent`).
 **Safety property (the load-bearing invariant):** the pruner deletes only
 **local** copies the object store already holds — it carries **no object-store
 credentials on the default path and never deletes archive objects**, so the
-durable record is structurally out of its reach. The active (newest) session
-file is never pruned. Therefore PVC-side pruning **cannot reduce what
+durable record is structurally out of its reach. The active session is never
+pruned: the newest file of all, the newest top-level session file
+(`<project>/<session>.jsonl`) and everything under that session's own directory,
+where Claude Code writes its subagents (MAT-231; before that only the single
+newest file was exempt, which a busy subagent file could take from an idle
+parent). Therefore PVC-side pruning **cannot reduce what
 `?source=transcript` returns** — reads are served from the archive, not the PVC.
 By shrinking the on-PVC working set it also bounds the tailer's discovery set,
 protecting the #454/#455/#463/#466 read-side and cold-start bounds over time.
@@ -487,6 +491,126 @@ requests and 404s a missing agent identically.
 > (no broader), but operators must confirm archive-read access is already
 > restricted to an audience appropriate for full session content before relying
 > on it. See the operator note below.
+
+## Live subagent reads (MAT-231)
+
+The transcript lane is minutes behind and cannot back a live view. The
+console's live subagent list and peek therefore read the agent's disk directly:
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/v1/agents/{name}/subagents` | One row per subagent launched since the parent's current turn began, plus any still running from earlier: id, type, task, depth, first/last step time, tool-call count, state |
+| `GET /api/v1/agents/{name}/subagents/{id}/steps?after=<cursor>` | The subagent's own `user`/`assistant` JSONL records after a byte cursor, unmodified, and the next cursor |
+
+Each also takes `stream=1`, which turns it into one long-lived NDJSON response
+for a whole viewing session (see **Streams** below). The console uses the
+streams, not polling.
+
+**How.** The control plane execs a fixed reader (`pkg/subagents/helper.py`,
+embedded in the control plane and sent on the exec's stdin to
+`python3 -I -B -`) in the pod's `transcript-tailer` container. That container
+already mounts the agent disk read-only and already resolves the three
+projects-root layouts; the reader uses the same environment names and defaults,
+pinned by a test. Nothing is installed in the image. The caller supplies no
+command text: the only caller-derived values are the subagent id
+(`^[0-9a-f]{1,64}$`) and the cursor (a non-negative integer), validated by the
+handler and again by the reader. The reader only opens
+`<root>/<project>/<session>/subagents/agent-<id>.{jsonl,meta.json}`, refuses a
+symlink anywhere below the projects root (`O_NOFOLLOW`, `lstat`, plus a
+`realpath` containment check), and always prints one JSON document; failures
+are stable codes, never stderr or a traceback.
+
+**What it reads.** The active parent session is the newest top-level
+`<session>.jsonl`. The current turn starts at the parent's last real user
+prompt (not a tool result, a task notification, a meta line or a compaction
+summary), found by reading the parent backwards. A subagent's outcome comes
+only from the parent: a task notification's `<status>` (completed, failed,
+killed → done, failed, stopped) or, for a foreground subagent, the `tool_result`
+for its `toolUseId` (`is_error` → failed). A background launch receipt is not
+an outcome. Finished with no recorded outcome is `ended`; nothing is guessed.
+An unfinished subagent is `interrupted` when its file was last written before
+the current harness process started, otherwise `running`. "Harness start" is
+the later of the agent container's start time (from pod status, passed by the
+control plane) and the newest interactive, tmux-hosted entry in Claude Code's
+own process registry (`~/.claude/sessions/<pid>.json`, `startedAt` only; the
+`.key` files are never opened), which catches in-container relaunches such as
+Restart session and the crash watchdog. That registry is Claude Code's private
+bookkeeping: if its shape changes, the reader falls back to the container start
+and in-container relaunches go unnoticed until the next pod start.
+
+**Permission.** Both endpoints carry prompt-derived text, so both require
+`transcripts:read` on the exact Agent (or installation administrator), exactly
+like `logs?source=transcript`, enforced before any Kubernetes read, audited, and
+`no-store`. Malformed ids and unknown subpaths are not delegated to restricted
+callers. Nothing from these endpoints goes on the activity path.
+
+**Streams: one audited read per viewing session.** Every request to a
+sensitive route is one authorization decision and one durable audit record
+(an `authorization` event before any read and a `completion` event after).
+A console that polled the plain endpoints every few seconds would write
+thousands of identical records per viewer into the security history. So the
+console opens one `stream=1` request per view instead, like a followed log
+read or a terminal session: it is authorized and audited once, when it opens,
+with the same scope as the plain read, and re-reads the pod inside that
+request. Audit semantics are unchanged; there are simply fewer requests.
+Revoking or changing the caller's access cancels an open stream through the
+same live-operator guard as any other request.
+
+Every check before the stream starts answers exactly as the plain request
+does (errors as JSON, and an unsupported runtime as the plain
+`200 {"supported": false, ...}`). After that the response is
+`application/x-ndjson`, one JSON object per line, flushed per line, with
+`Cache-Control: private, no-store, no-transform` and `X-Accel-Buffering: no`
+so proxies pass it through. Each line has a `type`:
+
+| Line | Shape | When |
+|---|---|---|
+| `snapshot` (list) | the plain list body plus `"type":"snapshot"` | on open, then only when the content changes (`observedAt` ignored) |
+| `steps` (steps) | `{"type":"steps","records":[...],"nextCursor":N,"omitted":n}` | each batch of the catch-up from `after`, sent back to back; then only when there are new records |
+| `heartbeat` | `{"type":"heartbeat","observedAt":...}` | every 15 s |
+| `error` | `{"type":"error","error":{"code","message"}}` | a transient failure (read failed or timed out, tailer restarting); the stream stays open |
+| `end` | `{"type":"end","reason":...}`, plus `"nextCursor"` on steps | the last line |
+
+The list stream re-reads every 5 s (through the same 3 s cache and per-agent
+coalescing as plain reads, so several viewers share one exec); the steps
+stream every 2 s. End reasons: `finished` (steps: the subagent finished and no
+records remain), `max_duration` (15 minutes; the client reconnects, with its
+cursor for steps), `pod_replaced` (the pod UID changed), `agent_not_running`,
+`agent_not_found`, `subagent_reader_absent`, `runtime_unsupported`, and for
+steps `subagent_pruned`, `subagent_not_found`, `cursor_out_of_range` and
+`invalid_cursor`. At most 8 list and 8 steps streams per agent are open at
+once; past that the request gets `429 subagent_stream_limit` with
+`Retry-After: 5` before it starts. A client that disconnects ends its stream
+at once; a reader exec that no one is waiting for any more is cancelled.
+
+**Bounds.** 10 s exec timeout. At most one reader exec in flight per agent per
+endpoint; identical concurrent requests share it. The list is cached for 3 s
+per agent, keyed by pod UID so a replacement pod never serves the old pod's
+rows (at most 1024 cached agents). At most 50 rows (the most recently
+launched; `truncated` says when older ones were dropped). At most 256 KiB of
+record bytes and 16 MiB of file examined per steps call; a record larger than
+a whole response is skipped and counted in `omitted`. A line still being
+written is never returned. The reader streams with per-line ceilings (8 MiB
+for counting) and reads the parent backwards at most 64 MiB; the control plane
+keeps at most 1 MiB of reader stdout and 4 KiB of stderr (logged, one line,
+never returned).
+
+**Failure modes.**
+
+| Situation | Response |
+|---|---|
+| Runtime has not declared `subagent-visibility` (Codex, Hermes today) | `200 {"supported": false, "reason": "not_reported_by_runtime"}` |
+| No pod, or pod not running | `409 agent_not_running` |
+| Pod has no `transcript-tailer` | `409 subagent_reader_absent` |
+| Tailer restarting | `503 subagent_reader_unavailable`, `Retry-After: 5` |
+| Read exceeded 10 s | `504 subagent_read_timeout` |
+| Exec failed or output malformed | `502 subagent_read_failed` |
+| Subagent unknown | `404 subagent_not_found` |
+| Steps pruned (its `meta.json` remains) | `410 subagent_pruned` |
+| Cursor past the end of the file | `409 cursor_out_of_range` (restart from 0) |
+
+The transcript archive being unconfigured does not affect these endpoints;
+they read the pod, not the bucket.
 
 ## Failure modes
 

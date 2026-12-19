@@ -854,6 +854,21 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Native subagents (MAT-231): read-only live list and peek, served from
+	// the agent's disk under transcripts:read. See routes_subagents.go.
+	if action == "subagents" {
+		s.handleAgentSubagents(w, r, name, "")
+		return
+	}
+	if rest, found := strings.CutPrefix(action, "subagents/"); found {
+		if rest == "" {
+			writeJSONError(w, http.StatusNotFound, "not_found", "unknown action")
+			return
+		}
+		s.handleAgentSubagents(w, r, name, rest)
+		return
+	}
+
 	// Disk export (MAT-87): async jobs that archive the agent's volume.
 	if action == "exports" || strings.HasPrefix(action, "exports/") {
 		s.handleAgentExports(w, r, name, strings.TrimPrefix(strings.TrimPrefix(action, "exports"), "/"))

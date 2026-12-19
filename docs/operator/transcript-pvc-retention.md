@@ -31,8 +31,16 @@ The pruner only ever deletes **local** copies the object store already holds:
   credentials** and the pruner never touches archive objects.
 - The default age threshold (`maxAgeDays: 7`) is ~10,000× the minutes-scale
   tailer→Vector ship lag, so an older file is demonstrably fully shipped.
-- The **active (newest) session file is never pruned** — an agent never ends up
-  with zero session files.
+- The **active session is never pruned** — an agent never ends up with zero
+  session files. "Active" covers the newest file of all, the newest top-level
+  session file (`<project>/<session>.jsonl`) and everything under that
+  session's own directory (`<project>/<session>/`, where Claude Code keeps its
+  subagent files). Without the last two, a busy subagent's file could be the
+  newest one and leave an idle parent session unprotected.
+
+Pruning only ever removes `*.jsonl`. A subagent's `agent-<id>.meta.json` stays,
+which is how the live subagent peek tells a pruned subagent ("no longer on the
+agent; see history") from one that never existed.
 
 Therefore pruning **cannot reduce what `GET /api/v1/agents/{name}/logs?source=transcript`
 returns** — reads are served from the archive, not the PVC. A pruner bug at worst
@@ -56,7 +64,7 @@ transcripts:
 ```
 
 - **`maxAgeDays`** — primary policy. Files older than this (by mtime) are
-  prune-eligible. The active/newest file is always exempt.
+  prune-eligible. The active session (see above) is always exempt.
 - **`maxBytesPerAgent`** — optional secondary ceiling (a k8s quantity, e.g.
   `"200Mi"`). When set, age-eligible files are pruned **oldest-first only until
   the on-PVC transcript total is at/under the ceiling**, so some archived files

@@ -5,6 +5,7 @@ import (
 	"github.com/matty-v/kyber/pkg/runtimes"
 	_ "github.com/matty-v/kyber/pkg/runtimes/claudecode"
 	_ "github.com/matty-v/kyber/pkg/runtimes/codex"
+	_ "github.com/matty-v/kyber/pkg/runtimes/hermes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"testing"
 	"time"
@@ -99,5 +100,37 @@ func TestDescriptorFailureExitCodesAreDistinct(t *testing.T) {
 	reserved.AuthServiceFailureExitCode = runtimes.RuntimeProbeFailureExitCode
 	if err := reserved.Validate(); err == nil {
 		t.Fatal("descriptor accepted the reserved runtime-probe failure exit code")
+	}
+}
+
+// Subagent visibility is qualified per runtime (MAT-231): only Claude Code's
+// on-disk subagent format has been qualified. Enumerates the whole registry so
+// a new runtime cannot inherit the capability by accident.
+func TestSubagentVisibilityDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
+	qualified := map[string]bool{"claude-code": true}
+	descriptors := runtimes.Descriptors()
+	if len(descriptors) < 3 {
+		t.Fatalf("expected every registered runtime, got %d descriptors", len(descriptors))
+	}
+	now := time.Now()
+	for _, d := range descriptors {
+		t.Run(d.ID, func(t *testing.T) {
+			if got := d.Supports(runtimes.SubagentVisibility); got != qualified[d.ID] {
+				t.Fatalf("%s declares subagent-visibility=%v, want %v", d.ID, got, qualified[d.ID])
+			}
+			a := &kyberv1.Agent{}
+			a.Spec.Runtime = d.ID
+			a.Status.Phase = kyberv1.AgentPhaseRunning
+			got, present := runtimes.AvailabilityMap(a, now)[runtimes.SubagentVisibility]
+			if !present {
+				t.Fatal("runtimeCapabilities omits subagent-visibility")
+			}
+			if got.Supported != qualified[d.ID] {
+				t.Fatalf("availability %+v disagrees with the descriptor", got)
+			}
+			if qualified[d.ID] && got.State != "available" {
+				t.Fatalf("a running qualified agent reports %+v", got)
+			}
+		})
 	}
 }
