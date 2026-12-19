@@ -45,7 +45,7 @@ export function ConversationTurn({ turn }: { turn: Turn }) {
     case 'tool':
       return <ToolCall name={turn.name} input={turn.input} result={turn.result} isError={turn.isError} />
     case 'subagent':
-      return <SubagentBlock name={turn.name} turns={turn.turns} />
+      return <SubagentBlock turn={turn} />
     default: {
       const _exhaustive: never = turn
       return _exhaustive

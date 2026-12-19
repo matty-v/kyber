@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- Show each native subagent as its own block in Agent Activity history, with its type, task, duration, outcome and returned result. Parallel subagents no longer merge into one block (MAT-231).
+
 - Show every step of an assistant message in Agent Activity history. The transcript read returned only the first content block of each multi-block Claude Code message, so most tool calls were missing. Applied transcript compaction on earlier releases had the same loss; see the compaction runbook.
 
 - Resume tracking an existing replacement Agent pod after a Machine restart. Agents return to Running when their pod is ready, with the same persistent claim.

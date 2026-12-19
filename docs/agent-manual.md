@@ -146,7 +146,7 @@ Any of these can arrive mid-task. Acknowledge, then finish or renegotiate — do
 
 Your activity flows through a status sidecar to the control plane and onto `Agent.status`, which is what the operator sees in the PWA: phase, current activity, token and cost usage, logs.
 
-Two things that surface has a blind spot for: the activity view reads the archived transcript, so work you do **inside subagents** can be invisible there; and a clean phase says nothing about whether your work is correct. If it matters, say it out loud on your channel.
+Two things that surface has a blind spot for: the activity view reads the archived transcript, which lags by a minute or so, and it shows work you do **inside subagents** only as one collapsed block per subagent; and a clean phase says nothing about whether your work is correct. If it matters, say it out loud on your channel.
 
 ## 9. Staying alive
 

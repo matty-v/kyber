@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.86.0
+
+- Show each native subagent as its own block in Agent Activity history, with its type, task, duration and outcome in the header and its task, steps and returned result inside. Subagents that ran in parallel no longer merge into one block. The pinned recent conversation and the text export follow the same grouping.
+
 ## 0.85.2
 
 - Gate advanced scheduled job controls on runtime turn-hook availability and show capability failures in the last-run column.
