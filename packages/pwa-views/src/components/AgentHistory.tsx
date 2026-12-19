@@ -62,8 +62,9 @@ export function AgentHistory({ agentName }: Props) {
   const nextStep = WINDOW_STEPS[stepIndex + 1]
   const { data, isLoading, error, refetch, isFetching } = useAgentTranscript(agentName, step.days)
   const sessions = data?.sessions ?? []
-  // The tail of the most recent session — the latest back-and-forth.
-  const recentTurns = sessions[0]?.turns.slice(-RECENT_TURNS) ?? []
+  // The tail of the most recent session — the latest back-and-forth. Subagent
+  // blocks are excluded so a fan-out cannot push the conversation out.
+  const recentTurns = sessions[0]?.turns.filter((t) => t.kind !== 'subagent').slice(-RECENT_TURNS) ?? []
 
   function exportTxt() {
     const blob = new Blob([transcriptToText(sessions)], { type: 'text/plain;charset=utf-8' })

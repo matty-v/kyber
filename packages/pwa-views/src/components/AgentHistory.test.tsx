@@ -99,4 +99,20 @@ describe('AgentHistory', () => {
     // with no way to look further back.
     expect(screen.getByRole('button', { name: /load earlier/i })).toBeInTheDocument()
   })
+
+  it('does not let subagent blocks crowd out the Recent conversation turns', () => {
+    const line = (o: unknown) => JSON.stringify(o)
+    const lines = [
+      line({ type: 'user', sessionId: 's9', timestamp: '2026-07-13T18:00:00Z', message: { content: 'kickoff question' } }),
+      line({ type: 'assistant', sessionId: 's9', timestamp: '2026-07-13T18:00:01Z', message: { content: [{ type: 'text', text: 'kickoff answer' }] } }),
+    ]
+    for (let n = 0; n < 8; n++) {
+      lines.push(line({ type: 'assistant', sessionId: 's9', isSidechain: true, agentId: `ag${n}`, timestamp: `2026-07-13T18:00:${10 + n}Z`, message: { content: [{ type: 'text', text: `sub ${n}` }] } }))
+    }
+    mockTranscript({ data: { sessions: parseTranscript(lines.join('\n')), truncated: false } })
+    render(<AgentHistory agentName="echo" />)
+    expect(screen.getByText('kickoff question')).toBeInTheDocument()
+    expect(screen.getByText('kickoff answer')).toBeInTheDocument()
+    expect(screen.queryAllByText('Subagent')).toHaveLength(0) // none pinned; the session list is collapsed
+  })
 })
