@@ -1,26 +1,25 @@
 # MAT-231: native subagent visibility
 
-Status: **proposed, awaiting operator approval.** No product code changes with this note.
+Status: **accepted.** On 2026-12-19 the operator delegated the open decisions
+to the implementer; they are recorded below. No product code changes with this
+note.
 
 Issue: https://linear.app/matty-v/issue/MAT-231
 
 The UX in the issue was agreed with the operator. This note answers the eleven
-design questions the issue requires before implementation. Two points need an
-operator decision; they are listed first.
+design questions the issue requires before implementation.
 
-## Decisions needed from the operator
+## Decisions
 
-1. **Stopping a runaway subagent (question 8).** The agreed UX is read-only, on
-   the understanding that the parent can be interrupted. The console has no
-   interrupt action: today it is Ctrl-C in the Shell section (needs
-   `agents:exec`) or Restart session. Recommendation: ship this feature
-   read-only as agreed, and add a separate "Interrupt turn" action as its own
-   issue. It is useful without subagents and should not hold this work up.
+1. **Stopping a runaway subagent (question 8).** This feature ships read-only,
+   as agreed. The console has no interrupt action today: stopping the parent
+   means Ctrl-C in the Shell section (needs `agents:exec`) or Restart session.
+   A dedicated "Interrupt turn" action is useful without subagents, so it is
+   tracked as its own issue and does not hold this work up.
 2. **Outcome labels.** The agreed row has three states: running, done, failed.
-   The harness reports more. Recommendation: add two honest labels rather than
-   forcing them into "failed": **stopped** (the harness reports it was killed)
-   and **interrupted** (it never finished because the session or pod went
-   away).
+   The harness reports more. Two honest labels are added rather than forcing
+   them into "failed": **stopped** (the harness reports it was killed) and
+   **interrupted** (it never finished because the session or pod went away).
 
 ## Summary of the design
 
@@ -210,7 +209,7 @@ Hermes subagents is likewise separate work.
 
 ## 8. Parent-level stop
 
-See "Decisions needed".
+See "Decisions".
 
 ## 9. Other unknown states
 
