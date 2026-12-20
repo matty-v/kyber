@@ -37,7 +37,7 @@ var managedPermissionLabels = []struct {
 	scope Scope
 	label string
 }{
-	{ScopeMetricsRead, "Read fleet metrics"}, {ScopeUsageRead, "Read token usage"},
+	{ScopeMetricsRead, "Read fleet metrics"}, {ScopeUsageRead, "Read token usage and subscription limits"},
 	{ScopeCapabilitiesRead, "Read published Agent capabilities"},
 	{ScopeLifecycleWrite, "Start, stop and configure Agents"}, {ScopeLifecycleAdmin, "Manage and delete Agents"},
 	{ScopeAgentExec, "Open Agent terminals"}, {ScopeLogsRead, "Read Agent logs"}, {ScopeTranscriptsRead, "Read Agent conversations"},

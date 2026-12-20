@@ -394,7 +394,7 @@ type AgentReconciler struct {
 }
 
 // Reconcile is the main reconciliation function called by controller-runtime.
-func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcileResult ctrl.Result, reconcileErr error) {
 	logger := log.FromContext(ctx)
 
 	// 1. Fetch the Agent CRD.
@@ -427,6 +427,19 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// 3. Ensure finalizer is registered.
 	if err := r.ensureFinalizer(ctx, agent); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	// 3-usage. The operator opted this agent out of subscription usage
+	// storage (MAT-237): its stored reading must go. A storage outage must not
+	// hold up the agent's lifecycle, so a failed delete only brings the next
+	// reconcile forward; the read API already leaves the agent out.
+	if !r.dropSubscriptionUsageIfOptedOut(ctx, agent) {
+		defer func() {
+			if reconcileErr == nil && !reconcileResult.Requeue &&
+				(reconcileResult.RequeueAfter == 0 || reconcileResult.RequeueAfter > subscriptionUsageDropRetry) {
+				reconcileResult.RequeueAfter = subscriptionUsageDropRetry
+			}
+		}()
 	}
 
 	// Reconcile the operator-curated public contract independently from the
@@ -4762,4 +4775,24 @@ func applyPodDerivedStatus(agent *kyberv1.Agent, pod *corev1.Pod) {
 	if pod.Status.StartTime != nil {
 		agent.Status.StartTime = pod.Status.StartTime
 	}
+}
+
+// subscriptionUsageDropRetry is how soon an opted-out agent is reconciled
+// again after its stored subscription usage could not be deleted.
+const subscriptionUsageDropRetry = 30 * time.Second
+
+// dropSubscriptionUsageIfOptedOut deletes the agent's stored
+// subscription-limits reading while spec.subscriptionUsage.enabled is false.
+// The delete is idempotent, so it runs on every reconcile of an opted-out
+// agent: that also covers a spec edited outside the API and a reading that
+// raced the opt-out. It reports false only when the delete failed.
+func (r *AgentReconciler) dropSubscriptionUsageIfOptedOut(ctx context.Context, agent *kyberv1.Agent) bool {
+	if r.LimitStore == nil || agent.SubscriptionUsageEnabled() {
+		return true
+	}
+	if err := r.LimitStore.Delete(ctx, agent.Name); err != nil {
+		log.FromContext(ctx).Error(err, "deleting subscription usage for opted-out agent", "agent", agent.Name)
+		return false
+	}
+	return true
 }

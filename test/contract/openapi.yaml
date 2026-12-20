@@ -854,7 +854,8 @@ paths:
         agents the caller may access, carrying the freshest reading any of
         those agents reported: every limit the provider reports with its
         percent used and reset time. Only the latest reading is kept, for
-        eight days. An agent that has reported nothing is absent; a limit the
+        eight days. An agent that has reported nothing is absent, and so is
+        an agent whose subscriptionUsage.enabled is false; a limit the
         provider did not report is absent, never zero. The response names the
         account email and is not cacheable. It takes no parameters.
       tags: [usage]
@@ -1598,7 +1599,13 @@ paths:
     patch:
       operationId: patchAgent
       summary: Update Agent configuration
-      description: Installation administrators may update supported Agent fields. Restricted capabilities writers may update only publicCapabilities on an explicitly allowed Agent and receive no Agent representation.
+      description: >-
+        Installation administrators may update supported Agent fields.
+        Restricted capabilities writers may update only publicCapabilities on
+        an explicitly allowed Agent and receive no Agent representation.
+        subscriptionUsage (see AgentSubscriptionUsage) sets whether the
+        agent's subscription usage is stored; turning it off also deletes the
+        stored reading.
       tags: [agents]
       requestBody:
         required: true
@@ -3418,6 +3425,23 @@ components:
         rows: {type: array, items: {$ref: '#/components/schemas/UsageDailyAggregate'}}
         nextCursor: {type: string, nullable: true}
         coverage: {$ref: '#/components/schemas/UsageCoverage'}
+    AgentSubscriptionUsage:
+      type: object
+      description: >-
+        Operator consent to store an agent's subscription usage in Kyber: the
+        signed-in account's email and plan and the usage percentages of its
+        limits. It applies to subscription sign-ins on runtimes that declare
+        the subscription-limits feature.
+      properties:
+        enabled:
+          type: boolean
+          default: true
+          description: >-
+            Absent means true. When false the control plane refuses readings
+            for the agent, deletes the stored one, and leaves the agent out of
+            GET /api/v1/usage/limits. The in-pod collector asks before each
+            cycle, so a change reaches it within one polling interval (5
+            minutes) with no pod restart.
     SubscriptionAccount:
       type: object
       additionalProperties: false
@@ -4732,7 +4756,7 @@ components:
 
     Agent:
       type: object
-      required: [id, phase, machine, runtime, authType, model, resources, createdAt]
+      required: [id, phase, machine, runtime, authType, model, resources, subscriptionUsage, createdAt]
       properties:
         runtimeContract:
           $ref: '#/components/schemas/RuntimeDescriptor'
@@ -4786,6 +4810,10 @@ components:
         requestReplyEnabled:
           type: boolean
           description: Allow authenticated callers with request scopes to submit bounded requests to this agent. Defaults to false.
+        subscriptionUsage:
+          allOf:
+            - $ref: '#/components/schemas/AgentSubscriptionUsage'
+          description: The subscription usage setting with its default resolved; enabled is always present.
         profile:
           $ref: '#/components/schemas/AgentProfile'
         a2aPeers:
@@ -4997,6 +5025,8 @@ components:
         requestReplyEnabled:
           type: boolean
           description: Allow authenticated callers with request scopes to submit bounded requests to this agent. Defaults to false.
+        subscriptionUsage:
+          $ref: '#/components/schemas/AgentSubscriptionUsage'
         a2aPeers:
           type: array
           maxItems: 16

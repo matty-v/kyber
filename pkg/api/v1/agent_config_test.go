@@ -85,3 +85,54 @@ func TestPodConfigHashIncludesReasoningEffort(t *testing.T) {
 		t.Fatal("clearing effort changed unrelated configuration")
 	}
 }
+
+func TestSubscriptionUsageEnabledDefaultsOn(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name    string
+		setting *AgentSubscriptionUsage
+		want    bool
+	}{
+		{"absent", nil, true},
+		{"present without enabled", &AgentSubscriptionUsage{}, true},
+		{"explicit on", &AgentSubscriptionUsage{Enabled: &on}, true},
+		{"off", &AgentSubscriptionUsage{Enabled: &off}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &Agent{}
+			agent.Spec.SubscriptionUsage = tc.setting
+			if got := agent.SubscriptionUsageEnabled(); got != tc.want {
+				t.Fatalf("SubscriptionUsageEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The setting is a hot field: the collector asks the control plane before
+// each cycle, so no value of it needs a new pod. A toggle must neither flag
+// the agent for restart nor leave its runtime capabilities pending.
+func TestPodConfigHashIgnoresSubscriptionUsage(t *testing.T) {
+	on, off := true, false
+	agent := &Agent{}
+	agent.Generation = 3
+	agent.Spec.Runtime = "claude-code"
+	agent.Status.ObservedGeneration = 3
+	agent.Status.JobsProjectedGeneration = 3
+	baseline := agent.PodConfigHash()
+	agent.Status.ObservedPodConfigHash = baseline
+
+	for name, setting := range map[string]*AgentSubscriptionUsage{
+		"empty": {}, "on": {Enabled: &on}, "off": {Enabled: &off},
+	} {
+		agent.Spec.SubscriptionUsage = setting
+		if agent.PodConfigHash() != baseline {
+			t.Fatalf("%s setting changed the pod fingerprint", name)
+		}
+		if agent.PodRestartRequired() {
+			t.Fatalf("%s setting flagged the agent for restart", name)
+		}
+		if agent.Spec.SubscriptionUsage != setting {
+			t.Fatal("PodConfigHash modified the agent's spec")
+		}
+	}
+}

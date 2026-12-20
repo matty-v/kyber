@@ -5,6 +5,7 @@ import { AuthSection } from './AuthSection'
 import { initialWizardState } from './types'
 import type { RuntimeDescriptor } from '../../lib/types'
 import { OPENROUTER_INFERENCE_URL } from '../../lib/openrouter-inference'
+import { wizardSubscriptionUsage } from '../../lib/runtime-contract'
 
 /** A runtime contract that declares the custom-inference-endpoint feature. */
 const hermesContract: RuntimeDescriptor = {
@@ -241,5 +242,58 @@ describe('AuthSection', () => {
     expect(screen.getByText(/Model source: OpenRouter \(direct\)/i)).toBeInTheDocument()
     expect(screen.getByText(/subscription does not cover/i)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /OpenRouter guardrails and privacy/i })).toHaveAttribute('href', 'https://openrouter.ai/docs/guides/features/guardrails/overview')
+  })
+})
+
+// MAT-237: the operator's consent to store subscription usage in Kyber.
+describe('AuthSection subscription usage', () => {
+  const label = 'Store subscription usage in Kyber'
+  const descriptor = (id: string, features: string[], flow: string): RuntimeDescriptor => ({
+    id, name: id, contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only', features,
+    authModes: [
+      { id: 'oauth', name: 'Subscription', flow, channels: ['telegram'] },
+      { id: 'api-key', name: 'API key', flow: 'api-key', inputField: 'anthropicApiKey', channels: ['slack'] },
+    ],
+  })
+  const stateFor = (contract: RuntimeDescriptor, overrides: Partial<ReturnType<typeof initialWizardState>> = {}) => ({
+    ...initialWizardState([]), runtime: contract.id, runtimeContract: contract, runtimes: [contract], ...overrides,
+  })
+  const claude = descriptor('claude-code', ['model-catalog', 'subscription-limits'], 'authorization-code')
+  const codex = descriptor('codex', ['model-catalog', 'subscription-limits', 'custom-inference-endpoint'], 'device-code')
+
+  it.each([['Claude Code OAuth', claude], ['Codex ChatGPT sign-in', codex]])('is shown checked by default for %s', (_name, contract) => {
+    render(<AuthSection state={stateFor(contract)} set={vi.fn()} />)
+    expect(screen.getByRole('checkbox', { name: new RegExp(label) })).toBeChecked()
+    expect(screen.getByText('Account email and usage percentages.')).toBeInTheDocument()
+  })
+
+  it('toggling reports the new value', async () => {
+    const user = userEvent.setup()
+    const set = vi.fn()
+    const { rerender } = render(<AuthSection state={stateFor(claude)} set={set} />)
+    await user.click(screen.getByRole('checkbox', { name: new RegExp(label) }))
+    expect(set).toHaveBeenCalledWith('subscriptionUsageEnabled', false)
+    rerender(<AuthSection state={stateFor(claude, { subscriptionUsageEnabled: false })} set={set} />)
+    expect(screen.getByRole('checkbox', { name: new RegExp(label) })).not.toBeChecked()
+    await user.click(screen.getByRole('checkbox', { name: new RegExp(label) }))
+    expect(set).toHaveBeenCalledWith('subscriptionUsageEnabled', true)
+  })
+
+  it.each([
+    ['API-key auth', stateFor(claude, { authType: 'api-key' })],
+    ['a custom inference endpoint', stateFor(codex, { inferenceEnabled: true })],
+    ['a harness that does not declare the feature', stateFor(descriptor('claude-code', ['model-catalog'], 'authorization-code'))],
+    ['an older control plane (legacy contracts)', initialWizardState([])],
+  ])('is hidden for %s', (_name, state) => {
+    render(<AuthSection state={state} set={vi.fn()} />)
+    expect(screen.queryByRole('checkbox', { name: new RegExp(label) })).not.toBeInTheDocument()
+  })
+
+  it('sends the field only where the setting applies', () => {
+    expect(wizardSubscriptionUsage(stateFor(claude))).toEqual({ enabled: true })
+    expect(wizardSubscriptionUsage(stateFor(codex, { subscriptionUsageEnabled: false }))).toEqual({ enabled: false })
+    expect(wizardSubscriptionUsage(stateFor(claude, { authType: 'api-key', subscriptionUsageEnabled: false }))).toBeUndefined()
+    expect(wizardSubscriptionUsage(stateFor(codex, { inferenceEnabled: true, subscriptionUsageEnabled: false }))).toBeUndefined()
+    expect(wizardSubscriptionUsage(initialWizardState([]))).toBeUndefined()
   })
 })

@@ -6,7 +6,7 @@ export const usageActionLabels: Record<string, string> = {
   'machines:read': 'Read Machines', 'machines:write': 'Manage Machines',
   'tasks:read': 'Read tasks', 'tasks:write': 'Submit or manage tasks',
   'requests:read': 'Read requests', 'requests:write': 'Submit requests',
-  'usage:read': 'Read token usage', 'credentials:read': 'Read key metadata',
+  'usage:read': 'Read token usage and subscription limits', 'credentials:read': 'Read key metadata',
   'credentials:write': 'Manage keys', 'audit:read': 'Read access history',
   'agents:exec': 'Open Agent terminals', 'machines:exec': 'Open Machine terminals',
   'logs:read': 'Read logs', 'transcripts:read': 'Read conversations',

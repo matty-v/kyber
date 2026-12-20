@@ -233,6 +233,10 @@ const UserSecretsEnvPrefix = "USER_"
 // key off the container by name rather than a positional index.
 const AgentContainerName = "agent"
 
+// SubscriptionUsageEnvVar carries spec.subscriptionUsage.enabled into the
+// runtime container as "on" or "off" (MAT-237).
+const SubscriptionUsageEnvVar = "KYBER_SUBSCRIPTION_USAGE"
+
 // AgentPodName returns the deterministic pod name for an agent.
 // Format: agent-{name}
 func AgentPodName(agentName string) string {
@@ -450,6 +454,18 @@ func BuildPodSpec(agent *kyberv1.Agent, adapter pkgruntimes.Adapter, nodeName st
 	}
 	if routeFingerprint != "" {
 		envVars = append(envVars, corev1.EnvVar{Name: "KYBER_USAGE_ROUTE_FINGERPRINT", Value: routeFingerprint})
+	}
+	// The operator's consent to store subscription usage (MAT-237), as it
+	// stood when the pod was built. The in-pod collector asks the control
+	// plane before each cycle and uses this only when that check fails ("off"
+	// skips, unset or anything else runs), so it may lag a later toggle.
+	// Only runtimes that declare the feature have a collector to tell.
+	if d, ok := pkgruntimes.Describe(agent.Spec.Runtime); ok && d.Supports(pkgruntimes.SubscriptionLimits) {
+		usage := "on"
+		if !agent.SubscriptionUsageEnabled() {
+			usage = "off"
+		}
+		envVars = append(envVars, corev1.EnvVar{Name: SubscriptionUsageEnvVar, Value: usage})
 	}
 	// TZ controls the pod-wide timezone — cron daemon, dispatcher logs, and
 	// any process that calls localtime(3). Setting it here is strictly more

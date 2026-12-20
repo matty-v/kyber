@@ -806,6 +806,22 @@ spec:
                   preserves the runtime's normal interactive startup behavior.
                 maxLength: 32768
                 type: string
+              subscriptionUsage:
+                description: |-
+                  SubscriptionUsage is the operator's consent to store this agent's
+                  subscription usage (the signed-in account's email, plan and limit
+                  percentages) in Kyber. Nil means on, which is what every agent that
+                  predates the setting has.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled stores the agent's subscription usage in Kyber. Absent means
+                      true. When false the control plane refuses readings for the agent,
+                      deletes the stored one and leaves the agent out of the usage-limits
+                      read API, and the in-pod collector skips its cycles. A change takes
+                      effect without a pod restart.
+                    type: boolean
+                type: object
             required:
             - machine
             - resources

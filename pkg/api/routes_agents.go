@@ -51,6 +51,9 @@ type CreateAgentRequest struct {
 	// Inference points the agent at a model endpoint Kyber does not host.
 	// Nil keeps the runtime's built-in provider.
 	Inference *agentInferenceRequest `json:"inference,omitempty"`
+	// SubscriptionUsage is the operator's consent to store the agent's
+	// subscription usage (MAT-237). Omitted means on.
+	SubscriptionUsage *kyberv1.AgentSubscriptionUsage `json:"subscriptionUsage,omitempty"`
 	// Force skips catalog validation of the model id, same as set-model.
 	Force        bool                     `json:"force,omitempty"`
 	Resources    agentResourcesRequest    `json:"resources"`
@@ -144,6 +147,9 @@ type PatchAgentRequest struct {
 	// which would make the field impossible to unset — and clearing it is how
 	// an operator moves an agent back off a custom endpoint.
 	Inference json.RawMessage `json:"inference,omitempty"`
+	// SubscriptionUsage, when it carries enabled, sets the subscription usage
+	// consent (MAT-237). Turning it off also deletes the stored reading.
+	SubscriptionUsage *kyberv1.AgentSubscriptionUsage `json:"subscriptionUsage,omitempty"`
 	// PublicCapabilities is RawMessage so PATCH can distinguish omitted (leave
 	// unchanged) from explicit null (unpublish) and an object (validate/update).
 	PublicCapabilities json.RawMessage        `json:"publicCapabilities,omitempty"`
@@ -223,6 +229,7 @@ type AgentResponse struct {
 	PublicCapabilities       *kyberv1.AgentPublicCapabilities       `json:"publicCapabilities,omitempty"`
 	A2APeers                 []kyberv1.AgentA2APeer                 `json:"a2aPeers,omitempty"`
 	Inference                *agentInferenceResponse                `json:"inference,omitempty"`
+	SubscriptionUsage        agentSubscriptionUsageResponse         `json:"subscriptionUsage"`
 	PublicCapabilitiesStatus *kyberv1.AgentPublicCapabilitiesStatus `json:"publicCapabilitiesStatus,omitempty"`
 	Profile                  agentProfileResponse                   `json:"profile"`
 	// CurrentModel is the concrete model observed from the running runtime.
@@ -490,6 +497,12 @@ type agentStatusResponse struct {
 	DiskExpansion *diskOperationResponse `json:"diskExpansion,omitempty"`
 }
 
+// agentSubscriptionUsageResponse is the read projection of
+// spec.subscriptionUsage with the default resolved: enabled is always present.
+type agentSubscriptionUsageResponse struct {
+	Enabled bool `json:"enabled"`
+}
+
 // AgentListResponse wraps a list of agents.
 type AgentListResponse struct {
 	Items []AgentResponse `json:"items"`
@@ -521,6 +534,7 @@ func agentToResponse(a *kyberv1.Agent) AgentResponse {
 		PublicCapabilitiesStatus: a.Status.PublicCapabilities,
 		A2APeers:                 a.Spec.A2APeers,
 		Inference:                inferenceResponse(a.Spec.Inference),
+		SubscriptionUsage:        agentSubscriptionUsageResponse{Enabled: a.SubscriptionUsageEnabled()},
 		CurrentModel:             a.Status.CurrentModel,
 		Profile: agentProfileResponse{
 			Alias:       a.Spec.Profile.Alias,
@@ -1394,6 +1408,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			RequestReplyEnabled: req.RequestReplyEnabled,
 			A2APeers:            req.A2APeers,
 			Inference:           req.Inference.spec(req.Name),
+			SubscriptionUsage:   subscriptionUsageSpec(req.SubscriptionUsage),
 			Resources: kyberv1.AgentResources{
 				CPU:    cpuQ,
 				Memory: memQ,
@@ -1825,6 +1840,10 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request, name string)
 		}
 	}
 
+	if usage := subscriptionUsageSpec(req.SubscriptionUsage); usage != nil {
+		agent.Spec.SubscriptionUsage = usage
+	}
+
 	if req.Profile != nil {
 		if req.Profile.Alias != nil {
 			if utf8.RuneCountInString(*req.Profile.Alias) > 80 {
@@ -1896,6 +1915,15 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request, name string)
 		return
 	}
 	completeManagementMutation(r, "lifecycle:write")
+	if !agent.SubscriptionUsageEnabled() && s.LimitStore != nil {
+		// Opted out: the stored reading (it carries the account email) goes
+		// now. The reconciler repeats this delete for every opted-out agent,
+		// so a storage failure here is retried there, and the read API leaves
+		// the agent out either way.
+		if err := s.LimitStore.Delete(r.Context(), name); err != nil {
+			slog.Error("failed to delete subscription usage for opted-out agent", "name", name, "error", err)
+		}
+	}
 	if len(req.PublicCapabilities) > 0 {
 		_, nextCapabilityDigest, validationErr := capabilities.NormalizeAndValidate(agent.Spec.PublicCapabilities)
 		caller := callerFrom(r.Context())
@@ -1919,7 +1947,17 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request, name string)
 func patchIncludesLifecycleFields(req PatchAgentRequest) bool {
 	return req.Model != nil || req.StartupPrompt != nil || req.SessionResume != nil ||
 		req.RequestReplyEnabled != nil || req.A2APeers != nil || req.Resources != nil || req.Jobs != nil ||
-		len(req.Inference) > 0
+		len(req.Inference) > 0 || req.SubscriptionUsage != nil
+}
+
+// subscriptionUsageSpec is the spec form of a request's subscriptionUsage.
+// A request that does not state enabled changes nothing.
+func subscriptionUsageSpec(req *kyberv1.AgentSubscriptionUsage) *kyberv1.AgentSubscriptionUsage {
+	if req == nil || req.Enabled == nil {
+		return nil
+	}
+	enabled := *req.Enabled
+	return &kyberv1.AgentSubscriptionUsage{Enabled: &enabled}
 }
 
 var a2aPeerNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)

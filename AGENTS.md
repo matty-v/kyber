@@ -106,6 +106,23 @@ caller's `agentResources`; it returns account emails, so keep it `no-store`.
 The `subscription-limits` runtime feature gates ingest; the limit list is
 open-ended, an absent limit or reading is never zero, and only supported
 provider interfaces may feed it. The delete finalizer removes the entry.
+Storage is behind the operator's per-agent consent,
+`spec.subscriptionUsage.enabled` (absent means on; read it only through
+`Agent.SubscriptionUsageEnabled()`). Off means: ingest answers 403, the
+stored reading is deleted (agent PATCH, ingest, and every reconcile of the
+agent), and the read API leaves the agent out. A toggle reaches the in-pod
+collector within one polling interval (5 minutes) with no pod restart: before
+each cycle it GETs the sidecar's `/subscription-limits`, which forwards to
+`GET /internal/agents/{name}/subscription-limits` (`200 {"enabled": bool}`,
+same self-only auth and 404/409/422/503 as the POST; the sidecar answers 502
+for anything but a 200) and skips the cycle on `false`. The collector always
+starts. `KYBER_SUBSCRIPTION_USAGE=on|off` in a declaring runtime's container
+is only its fallback when that check fails; never gate the collector's
+startup on it. The setting is a hot field, excluded from `PodConfigHash`: a
+toggle must not mark the agent dirty or its capabilities pending.
+The PWA shows the checkbox only for subscription sign-ins on harnesses that
+declare the feature (`offersSubscriptionUsage`), never for API-key or
+`spec.inference` agents. Operator doc: `docs/operator/subscription-usage.md`.
 
 Job dispatch receipts use the authenticated status sidecar so cron can report
 outcomes from its minimal environment. Keep the legacy direct URL as a fallback

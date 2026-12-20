@@ -166,6 +166,9 @@ export interface Agent {
   // Set when the agent runs against a model endpoint Kyber does not host.
   // The read projection names where the credential lives, never its value.
   inference?: AgentInferenceView
+  // Operator consent to store this agent's subscription usage (MAT-237).
+  // Absent on older control planes, which means on.
+  subscriptionUsage?: AgentSubscriptionUsage
   publicCapabilities?: PublicCapabilitiesManifest
   publicCapabilitiesStatus?: PublicCapabilitiesStatus
   profile?: AgentProfile
@@ -530,6 +533,8 @@ export interface CreateAgentRequest {
   requestReplyEnabled?: boolean
   a2aPeers?: AgentA2APeer[]
   inference?: AgentInferenceInput
+  // Omitted means on.
+  subscriptionUsage?: AgentSubscriptionUsage
   resources?: Partial<AgentResources>
   identity?: {
     soulDescription?: string
@@ -618,7 +623,18 @@ export interface PatchAgentRequest {
   a2aPeers?: AgentA2APeer[]
   // null clears the endpoint and returns the agent to its built-in provider.
   inference?: AgentInferenceInput | null
+  // Turning it off also deletes the agent's stored reading.
+  subscriptionUsage?: AgentSubscriptionUsage
   publicCapabilities?: PublicCapabilitiesManifest | null
+}
+
+/**
+ * AgentSubscriptionUsage is the per-agent consent to store subscription usage
+ * in Kyber: the signed-in account's email and plan and its limit percentages.
+ * enabled absent means true.
+ */
+export interface AgentSubscriptionUsage {
+  enabled?: boolean
 }
 
 /**
