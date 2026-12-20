@@ -85,3 +85,51 @@ func TestPodConfigHashIncludesReasoningEffort(t *testing.T) {
 		t.Fatal("clearing effort changed unrelated configuration")
 	}
 }
+
+func TestSubscriptionUsageEnabledDefaultsOn(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name    string
+		setting *AgentSubscriptionUsage
+		want    bool
+	}{
+		{"absent", nil, true},
+		{"present without enabled", &AgentSubscriptionUsage{}, true},
+		{"explicit on", &AgentSubscriptionUsage{Enabled: &on}, true},
+		{"off", &AgentSubscriptionUsage{Enabled: &off}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &Agent{}
+			agent.Spec.SubscriptionUsage = tc.setting
+			if got := agent.SubscriptionUsageEnabled(); got != tc.want {
+				t.Fatalf("SubscriptionUsageEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The setting reaches the pod as an env var, so turning it off (or on again)
+// needs a new pod. Absent and explicit on are the same pod: writing the
+// default must not flag an existing agent for a restart.
+func TestPodConfigHashSubscriptionUsage(t *testing.T) {
+	on, off := true, false
+	agent := &Agent{}
+	agent.Spec.Runtime = "claude-code"
+	baseline := agent.PodConfigHash()
+
+	agent.Spec.SubscriptionUsage = &AgentSubscriptionUsage{}
+	if agent.PodConfigHash() != baseline {
+		t.Fatal("an empty setting changed the pod fingerprint")
+	}
+	agent.Spec.SubscriptionUsage = &AgentSubscriptionUsage{Enabled: &on}
+	if agent.PodConfigHash() != baseline {
+		t.Fatal("explicit on changed the pod fingerprint")
+	}
+	if agent.Spec.SubscriptionUsage == nil || agent.Spec.SubscriptionUsage.Enabled != &on {
+		t.Fatal("PodConfigHash modified the agent's spec")
+	}
+	agent.Spec.SubscriptionUsage = &AgentSubscriptionUsage{Enabled: &off}
+	if agent.PodConfigHash() == baseline {
+		t.Fatal("turning the setting off did not change the pod fingerprint")
+	}
+}

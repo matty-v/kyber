@@ -46,7 +46,8 @@ type subscriptionLimitView struct {
 // usage routes: only readings from agents in the caller's agentResources are
 // considered at all, so a subscription the caller can reach through no agent
 // does not appear, and the agents list never names an agent the caller cannot
-// access. Readings are matched to the current Agent by UID, so a reading left
+// access. Agents whose operator turned subscription usage storage off are
+// left out. Readings are matched to the current Agent by UID, so a reading left
 // by a deleted agent is never shown for a later agent of the same name.
 func (s *Server) handleUsageLimits(w http.ResponseWriter, r *http.Request) {
 	// The response carries account emails.
@@ -85,6 +86,11 @@ func (s *Server) handleUsageLimits(w http.ResponseWriter, r *http.Request) {
 	for i := range list.Items {
 		agent := &list.Items[i]
 		if !agent.DeletionTimestamp.IsZero() || !caller.AgentResources.Has(s.Namespace+"/"+agent.Name) {
+			continue
+		}
+		if !agent.SubscriptionUsageEnabled() {
+			// Opted out by the operator: never shown, even if a reading has
+			// not been deleted yet.
 			continue
 		}
 		uids[agent.Name] = string(agent.UID)

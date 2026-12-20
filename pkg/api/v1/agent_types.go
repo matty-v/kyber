@@ -818,6 +818,13 @@ type AgentSpec struct {
 	// +optional
 	Inference *AgentInference `json:"inference,omitempty"`
 
+	// SubscriptionUsage is the operator's consent to store this agent's
+	// subscription usage (the signed-in account's email, plan and limit
+	// percentages) in Kyber. Nil means on, which is what every agent that
+	// predates the setting has.
+	// +optional
+	SubscriptionUsage *AgentSubscriptionUsage `json:"subscriptionUsage,omitempty"`
+
 	// Resources specifies the compute resources requested for the agent pod.
 	Resources AgentResources `json:"resources"`
 
@@ -913,6 +920,24 @@ type AgentSpec struct {
 // AgentInferenceCredentialRVAnnotation records the endpoint Secret version
 // used to build a Codex pod. It contains metadata only, never the key value.
 const AgentInferenceCredentialRVAnnotation = "kyber.io/inference-credential-rv"
+
+// AgentSubscriptionUsage is the per-agent consent setting for subscription
+// usage storage (MAT-237).
+type AgentSubscriptionUsage struct {
+	// Enabled stores the agent's subscription usage in Kyber. Absent means
+	// true. When false the control plane refuses readings for the agent,
+	// deletes the stored one and leaves the agent out of the usage-limits
+	// read API, and the in-pod poller does not run.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// SubscriptionUsageEnabled reports whether the operator allows this agent's
+// subscription usage to be stored. It is on unless explicitly turned off.
+func (a *Agent) SubscriptionUsageEnabled() bool {
+	usage := a.Spec.SubscriptionUsage
+	return usage == nil || usage.Enabled == nil || *usage.Enabled
+}
 
 // AgentInference points an agent at a model endpoint Kyber does not host.
 //
@@ -1425,6 +1450,14 @@ func (a *Agent) PodConfigHash() string {
 	spec.PublicCapabilities = nil
 	spec.Jobs = nil
 	spec.InboundBindings = nil
+	// Subscription usage reaches the pod as KYBER_SUBSCRIPTION_USAGE. Absent
+	// and explicit true are the same pod, so only "off" changes the hash.
+	if a.SubscriptionUsageEnabled() {
+		spec.SubscriptionUsage = nil
+	} else {
+		off := false
+		spec.SubscriptionUsage = &AgentSubscriptionUsage{Enabled: &off}
+	}
 	encoded, _ := json.Marshal(spec) // AgentSpec contains no non-JSON values.
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])

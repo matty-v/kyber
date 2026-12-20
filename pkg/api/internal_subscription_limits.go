@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -32,8 +33,9 @@ func WithLimitStore(store limitstore.Store) InternalServerOption {
 // the Agent still exists and that its runtime declares the feature, stamps
 // the Agent UID and observed-at, and replaces the agent's stored reading.
 //
-// Returns 204 on success, 400 for a malformed report, 404 when the Agent does
-// not exist, 409 while it is being deleted, 413 for an oversized body, 422
+// Returns 204 on success, 400 for a malformed report, 403 when the operator
+// turned subscription usage storage off for the Agent (the stored reading is
+// deleted as well), 404 when the Agent does not exist, 409 while it is being deleted, 413 for an oversized body, 422
 // when its runtime does not declare subscription-limits, and 503 when the
 // store or the Agent registry is unavailable.
 func (s *InternalServer) handleSubscriptionLimitsPost(w http.ResponseWriter, r *http.Request, agentName string) {
@@ -85,6 +87,13 @@ func (s *InternalServer) handleSubscriptionLimitsPost(w http.ResponseWriter, r *
 		http.Error(w, "subscription limits are not reported by this runtime", http.StatusUnprocessableEntity)
 		return
 	}
+	if !agent.SubscriptionUsageEnabled() {
+		// The operator opted this agent out: nothing about its subscription
+		// is stored, and anything already stored goes.
+		s.dropSubscriptionLimits(r, agentName)
+		http.Error(w, "subscription usage storage is turned off for this agent", http.StatusForbidden)
+		return
+	}
 	reading := &subscriptionlimits.Reading{
 		Provider:   report.Provider,
 		Account:    report.Account,
@@ -96,5 +105,22 @@ func (s *InternalServer) handleSubscriptionLimitsPost(w http.ResponseWriter, r *
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}
+	// An opt-out that landed between the check above and the write must not
+	// leave this reading behind: look again, and take it back if so.
+	current := &kyberv1.Agent{}
+	if err := reader.Get(r.Context(), types.NamespacedName{Namespace: s.namespace, Name: agentName}, current); err == nil &&
+		current.UID == agent.UID && !current.SubscriptionUsageEnabled() {
+		s.dropSubscriptionLimits(r, agentName)
+		http.Error(w, "subscription usage storage is turned off for this agent", http.StatusForbidden)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// dropSubscriptionLimits deletes an opted-out agent's stored reading. The
+// reconciler repeats the delete, so a failure here is only logged.
+func (s *InternalServer) dropSubscriptionLimits(r *http.Request, agentName string) {
+	if err := s.limitStore.Delete(r.Context(), agentName); err != nil {
+		slog.Error("failed to delete subscription usage for opted-out agent", "name", agentName, "error", err)
+	}
 }
