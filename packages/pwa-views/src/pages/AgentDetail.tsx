@@ -1146,10 +1146,7 @@ export function AgentDetail() {
                   <SessionResumeCard enabled={agent.sessionResume ?? false} pending={setSessionResume.isPending} onChange={(enabled) => setSessionResume.mutate({ name, sessionResume: enabled })} />
                   <RequestReplyCard enabled={agent.requestReplyEnabled ?? false} pending={setRequestReplyEnabled.isPending} onChange={(enabled) => setRequestReplyEnabled.mutate({ name, requestReplyEnabled: enabled })} />
                   {subscriptionUsageControl && (
-                    <Card>
-                      <h2 className="text-sm font-medium text-text-primary mb-2">Subscription usage</h2>
-                      {subscriptionUsageControl}
-                    </Card>
+                    <Card>{subscriptionUsageControl}</Card>
                   )}
                 </div>
         )}

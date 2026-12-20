@@ -24,7 +24,7 @@ export function SubscriptionUsageCheckbox({
       <span>
         Store subscription usage in Kyber
         <span className="mt-0.5 block text-xs text-text-muted">
-          Stores the account email and usage percentages.
+          Account email and usage percentages.
         </span>
       </span>
     </label>

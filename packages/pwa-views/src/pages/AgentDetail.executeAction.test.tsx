@@ -521,7 +521,7 @@ describe('subscription usage setting', () => {
     show(claudeSubscription, 'general')
     const box = screen.getByRole('checkbox', { name: new RegExp(label) })
     expect(box).toBeChecked()
-    expect(screen.getByText('Stores the account email and usage percentages.')).toBeInTheDocument()
+    expect(screen.getByText('Account email and usage percentages.')).toBeInTheDocument()
     await user.click(box)
     expect(setSubscriptionUsage.mutate).toHaveBeenCalledWith({ name: 'lando', enabled: false })
   })

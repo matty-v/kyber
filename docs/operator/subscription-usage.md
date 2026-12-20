@@ -30,8 +30,8 @@ It appears where you sign an agent in, and on the agent page:
 - **Create Agent → Authentication**;
 - the sign-in panel on the agent's **Overview** when it needs authorization
   (Claude re-authorize, Codex device login);
-- the agent's **Configuration → General → Subscription usage**, which you can
-  change at any time without signing in again.
+- the agent's **Configure → General** tab, where you can change it at any
+  time without signing in again.
 
 It is shown only for subscription sign-ins on harnesses that report limits:
 Claude Code with OAuth, and Codex with a ChatGPT sign-in. Agents on an API key

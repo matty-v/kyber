@@ -264,7 +264,7 @@ describe('AuthSection subscription usage', () => {
   it.each([['Claude Code OAuth', claude], ['Codex ChatGPT sign-in', codex]])('is shown checked by default for %s', (_name, contract) => {
     render(<AuthSection state={stateFor(contract)} set={vi.fn()} />)
     expect(screen.getByRole('checkbox', { name: new RegExp(label) })).toBeChecked()
-    expect(screen.getByText('Stores the account email and usage percentages.')).toBeInTheDocument()
+    expect(screen.getByText('Account email and usage percentages.')).toBeInTheDocument()
   })
 
   it('toggling reports the new value', async () => {
