@@ -41,6 +41,7 @@ Code activity): kyber#249.
 │  │  - listens on :8091 for in-pod events:       │    │
 │  │      POST /event          → status-event     │    │
 │  │      POST /token-usage    → token-usage      │    │
+│  │      POST /subscription-limits → same name   │    │
 │  │      POST /refresh-token  → refresh-token    │    │
 │  │      POST /runtime-catalog → runtime-catalog │    │
 │  │  - applies agent identity + pod-token auth   │    │
@@ -96,6 +97,54 @@ authoritative source for its token budget. Kyber never substitutes a guessed
 window. Catalogs are stored under separate per-agent keys so concurrent reports
 cannot overwrite public harness discovery or leak one user's entitlements to
 another.
+
+### Subscription limits (MAT-237)
+
+A subscription-limits reading says how full the agent's flat-rate provider
+subscription is. It rides the same conduit as a separate signal:
+
+```
+in-pod poller ──POST 127.0.0.1:8091/subscription-limits──▶ status sidecar
+   ──POST /internal/agents/{name}/subscription-limits (pod token)──▶ control plane
+   ──▶ pkg/limitstore ──▶ GET /api/v1/usage/limits (usage:read)
+```
+
+- **Wire type** (`pkg/subscriptionlimits`): `provider` (`anthropic` or
+  `openai`), `account` (`email`, optional `plan`), and an open-ended `limits`
+  list. Each limit has `kind` (`session`, `weekly` or `other`), an optional
+  `scope` (a model name such as "Fable", or the provider's limit id),
+  `percentUsed`, an optional `resetsAt` and an optional `windowMinutes`. A
+  limit the provider did not report is left out, never sent as zero. The body
+  names no agent. No costs, tokens or credentials are carried.
+- **Sidecar**: `/subscription-limits` is registered with the usage forwarders,
+  so the body is capped at 8 KiB before it leaves the pod, and forwarded with
+  the pod token.
+- **Control plane** (`pkg/api/internal_subscription_limits.go`): the agent is
+  the pod token's identity (`authorizeAgentSelf`), so a pod can only write its
+  own record. The handler caps the body at 8 KiB again (413), rejects a
+  malformed report (400), clamps each percentage to 0..100, lower-cases the
+  account email, and ignores unknown fields, including any agent name or
+  observed-at in the body. It refuses a report when the Agent does not exist
+  (404), is being deleted (409), or runs a runtime that does not declare the
+  `subscription-limits` feature (422). It then stamps the Agent UID and the
+  observed-at time and replaces the agent's stored reading.
+- **Store** (`pkg/limitstore`): Redis key `subscription-limits:{agent}`, with
+  an in-memory fallback when Redis is not configured (lost on restart, not
+  shared across replicas). Latest reading only, no history, kept for 8 days
+  after the last report. The agent delete finalizer removes the entry. It is
+  separate from `pkg/tokenstore`, whose contract is a five-minute snapshot.
+- **Read** (`pkg/api/routes_usage_limits.go`): readings are grouped into
+  subscriptions by provider plus account email, each showing the freshest
+  reading among its agents. A limit whose `resetsAt` has passed is kept and
+  marked `stale`. A reading is shown only for the Agent it was accepted for
+  (matched by UID), so it never carries over to a later agent of the same
+  name. Authorization is in
+  [api-authorization.md](api-authorization.md#scope-vocabulary).
+
+This change adds the transport, store and read API only. The in-pod pollers
+(Claude Code's usage report, Codex's app-server rate limits) ship separately;
+until they do, nothing posts to the route and the read API returns an empty
+list.
 
 The only remaining direct-to-control-plane path from an agent pod is
 `start-claude.sh`'s boot-time OAuth push, which runs before the sidecar

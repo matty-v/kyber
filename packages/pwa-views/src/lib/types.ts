@@ -1336,6 +1336,53 @@ export interface UsageQuery {
   cursor?: string
 }
 
+// GET /api/v1/usage/limits (MAT-237): how full each flat-rate provider
+// subscription is. One entry per provider account among the agents the
+// caller may access, carrying the freshest reading any of them reported.
+export type SubscriptionProvider = 'anthropic' | 'openai'
+
+// 'other' is any window that is neither a session nor a weekly one; its
+// `scope` names it.
+export type SubscriptionLimitKind = 'session' | 'weekly' | 'other'
+
+export interface SubscriptionAccount {
+  email: string
+  plan?: string
+}
+
+export interface SubscriptionLimit {
+  kind: SubscriptionLimitKind
+  // What the limit covers when narrower than the whole subscription: a model
+  // name such as "Fable", or the provider's limit id.
+  scope?: string
+  // 0 to 100.
+  percentUsed: number
+  // RFC 3339. Absent when the provider did not report a reset time.
+  resetsAt?: string
+  windowMinutes?: number
+  // True once resetsAt has passed: the window has reset since the reading,
+  // so percentUsed is out of date until the next reading.
+  stale: boolean
+}
+
+export interface Subscription {
+  provider: SubscriptionProvider
+  account: SubscriptionAccount
+  // Every limit the provider reported, in its order. A limit it did not
+  // report is absent, never zero.
+  limits: SubscriptionLimit[]
+  // RFC 3339: when the control plane accepted the freshest reading.
+  observedAt: string
+  // The agent that reading came from.
+  sourceAgent: string
+  // The agents on this subscription that the caller may access.
+  agents: string[]
+}
+
+export interface SubscriptionLimitsResponse {
+  subscriptions: Subscription[]
+}
+
 export interface MetricsLastActive {
   name: string
   state: string

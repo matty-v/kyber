@@ -67,6 +67,11 @@ func TestOperatorBoundaryBoundsLifecycleAndMetrics(t *testing.T) {
 		{http.MethodPost, "/api/v1/metrics/summary", []Scope{ScopeMetricsRead}, false},
 		{http.MethodGet, "/api/v1/metrics/unknown-future-route", []Scope{ScopeMetricsRead}, false},
 		{http.MethodGet, "/api/v1/logging/logs", []Scope{ScopeMetricsRead}, false},
+		// The usage handlers own the usage:read and Agent-access checks, so a
+		// narrow usage:read key reaches them (MAT-237).
+		{http.MethodGet, "/api/v1/usage/limits", []Scope{ScopeUsageRead}, true},
+		{http.MethodGet, "/api/v1/usage/limits/", []Scope{ScopeUsageRead}, false},
+		{http.MethodGet, "/api/v1/usage/unknown-future-route", []Scope{ScopeUsageRead}, false},
 		{http.MethodGet, "/api/v1/version", nil, true},
 		{http.MethodPost, "/api/v1/version", nil, false},
 	} {

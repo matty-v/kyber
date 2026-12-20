@@ -80,6 +80,20 @@ export const handlers = [
     nextCursor: null,
     coverage: { detectedGapCount: 0, guaranteedComplete: false },
   })),
+  http.get('*/api/v1/usage/limits', () => HttpResponse.json({
+    subscriptions: [{
+      provider: 'anthropic',
+      account: { email: 'operator@example.com', plan: 'max' },
+      limits: [
+        { kind: 'session', percentUsed: 12, resetsAt: new Date(Date.now() + 3 * 3600_000).toISOString(), windowMinutes: 300, stale: false },
+        { kind: 'weekly', percentUsed: 29, resetsAt: new Date(Date.now() + 4 * 86400_000).toISOString(), windowMinutes: 10080, stale: false },
+        { kind: 'weekly', scope: 'Fable', percentUsed: 54, resetsAt: new Date(Date.now() + 4 * 86400_000).toISOString(), stale: false },
+      ],
+      observedAt: new Date(Date.now() - 120_000).toISOString(),
+      sourceAgent: MOCK_AGENT_NAME,
+      agents: [MOCK_AGENT_NAME],
+    }],
+  })),
   // cluster-info is the embedded app's bootstrap gate (EmbeddedClusterProvider
   // fetches it before mounting anything) — without this handler every
   // mock-backed page renders the "Could not reach the kyber control plane"

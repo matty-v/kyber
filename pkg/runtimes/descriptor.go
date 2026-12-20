@@ -44,6 +44,16 @@ const (
 	// console shows as "Subagents aren't reported by this runtime". Declare
 	// it only after qualifying that runtime's on-disk subagent format.
 	SubagentVisibility Feature = "subagent-visibility"
+	// SubscriptionLimits declares that the runtime can report how full the
+	// agent's flat-rate provider subscription is (session, weekly and any
+	// other limits, with reset times) through a supported provider interface
+	// (MAT-237). It is separate from UsageReporting, which means token
+	// events. The control plane refuses a subscription-limits report from an
+	// agent whose runtime does not declare it. Declared support is not a
+	// promise that a reading exists: API-key and custom-endpoint agents have
+	// no subscription, and an agent with no reading is simply absent from
+	// GET /api/v1/usage/limits, never shown as zero.
+	SubscriptionLimits Feature = "subscription-limits"
 )
 
 var runtimeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)

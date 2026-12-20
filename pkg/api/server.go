@@ -27,6 +27,7 @@ import (
 	"github.com/matty-v/kyber/pkg/contextwindowmap"
 	"github.com/matty-v/kyber/pkg/githubapp"
 	"github.com/matty-v/kyber/pkg/inbound"
+	"github.com/matty-v/kyber/pkg/limitstore"
 	"github.com/matty-v/kyber/pkg/metrics"
 	"github.com/matty-v/kyber/pkg/metricsstore"
 	"github.com/matty-v/kyber/pkg/oauth"
@@ -83,6 +84,9 @@ type Server struct {
 	TokenStore tokenstore.TokenStore
 	// UsageStore serves durable local usage evidence. Nil returns 503.
 	UsageStore *usagestore.PostgresStore
+	// LimitStore holds the latest subscription-limits reading per agent for
+	// GET /api/v1/usage/limits (MAT-237). Nil returns 503.
+	LimitStore limitstore.Store
 
 	// SkillStore serves the read-only Skills tab: the most recent report each
 	// agent scanned from its own filesystem. Nil disables the endpoint (503).
@@ -914,6 +918,7 @@ func (s *Server) registerProtectedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/metrics/", s.handleMetrics)
 	mux.HandleFunc("/api/v1/usage/events", s.handleUsageEvents)
 	mux.HandleFunc("/api/v1/usage/aggregates", s.handleUsageAggregates)
+	mux.HandleFunc("/api/v1/usage/limits", s.handleUsageLimits)
 
 	// Runtime detection (kyber#375 / PR-A of #374). /available surfaces
 	// Claude Code versions + Claude models the detection poller has seen.

@@ -116,6 +116,7 @@ func TestForwarder_RoutesAllPaths(t *testing.T) {
 		{"/token-usage", "/internal/agents/alice/token-usage"},
 		{"/usage-event", "/internal/agents/alice/usage-event"},
 		{"/usage-gap", "/internal/agents/alice/usage-gap"},
+		{"/subscription-limits", "/internal/agents/alice/subscription-limits"},
 		{"/runtime-version", "/internal/agents/alice/runtime-version"},
 		{"/runtime-catalog", "/internal/agents/alice/runtime-catalog"},
 		{"/refresh-token", "/internal/agents/alice/refresh-token"},

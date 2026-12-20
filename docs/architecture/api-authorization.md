@@ -145,7 +145,16 @@ request ── authMiddleware ──> Authenticate(r) -> (*Caller{Name,Scopes}, 
 | `task-results:read` | read owned task results and files | result content routes |
 | `task-events:read` | subscribe to owned task events | event stream and replay routes |
 | `archives:admin` | export an agent's disk and download it (MAT-87); create agents from archives (MAT-88); delete archives early (MAT-90). Also requires the agent in the caller's `agentResources`. Not implied by any lifecycle scope, because an archive can hold credentials | `POST/GET/DELETE /agents/{agent}/exports…`, download links, `POST /agent-imports`, `POST/GET/DELETE /archive-uploads…` |
-| `usage:read` | read locally observed usage events and UTC daily aggregates for currently authorized Agent resources | `GET /usage/events`, `GET /usage/aggregates` |
+| `usage:read` | read locally observed usage events and UTC daily aggregates for currently authorized Agent resources; read the latest subscription-limits reading (provider, account email and plan, each limit's percent used and reset time) of the subscriptions those Agents are signed in to | `GET /usage/events`, `GET /usage/aggregates`, `GET /usage/limits` |
+
+`GET /usage/limits` (MAT-237) returns account emails, so its response is
+`no-store`. It applies the usage Agent-access rule twice: a subscription
+appears only when the caller can access at least one agent on it, built only
+from those agents' readings, and its `agents` list names only agents in the
+caller's `agentResources`. A reading reported by an agent the caller cannot
+access is never used, even when it is the freshest for that account. The route
+is admitted for restricted credentials in `restrictedOperatorRoute`; the
+handler enforces the scope and the Agent filter.
 
 **Privilege ordering (the #474 invariant):** scopes nest — `lifecycle:admin` ⊃
 `lifecycle:write`. The impactful verbs require the strictly-higher scope, so they

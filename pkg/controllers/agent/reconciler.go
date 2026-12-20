@@ -26,6 +26,7 @@ import (
 	"github.com/matty-v/kyber/pkg/briefstore"
 	"github.com/matty-v/kyber/pkg/capabilities"
 	"github.com/matty-v/kyber/pkg/fleetdefaults"
+	"github.com/matty-v/kyber/pkg/limitstore"
 	"github.com/matty-v/kyber/pkg/metricsstore"
 	"github.com/matty-v/kyber/pkg/podtoken"
 	"github.com/matty-v/kyber/pkg/reasoningeffort"
@@ -152,6 +153,9 @@ type AgentReconciler struct {
 	// TokenStore holds the TTL'd per-agent token-usage snapshot
 	// (token-usage:<agent>).
 	TokenStore tokenstore.TokenStore
+	// LimitStore holds the per-agent subscription-limits reading
+	// (subscription-limits:<agent>, MAT-237). It carries the account email.
+	LimitStore limitstore.Store
 	// UsageStore holds durable per-call evidence under the immutable Agent UID.
 	UsageStore interface {
 		DeleteAgent(context.Context, string) error
@@ -2007,6 +2011,12 @@ func (r *AgentReconciler) cleanupAgentStores(ctx context.Context, agent *kyberv1
 				return nil
 			}
 			return r.TokenStore.Delete(ctx, name)
+		}},
+		{"subscription-limits", func() error {
+			if r.LimitStore == nil {
+				return nil
+			}
+			return r.LimitStore.Delete(ctx, name)
 		}},
 		{"usage-evidence", func() error {
 			if r.UsageStore == nil {

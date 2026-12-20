@@ -113,7 +113,7 @@ func (s *Server) restrictedOperatorRoute(r *http.Request, caller *Caller) bool {
 	if p == "/api/v1/version" {
 		return r.Method == http.MethodGet
 	}
-	if p == "/api/v1/usage/events" || p == "/api/v1/usage/aggregates" {
+	if p == "/api/v1/usage/events" || p == "/api/v1/usage/aggregates" || p == "/api/v1/usage/limits" {
 		return true // usage handlers enforce scope and current Agent access
 	}
 	if strings.HasPrefix(p, "/api/v1/metrics/") {
