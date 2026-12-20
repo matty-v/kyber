@@ -37,6 +37,7 @@ import (
 	"github.com/matty-v/kyber/pkg/statechangestore"
 	"github.com/matty-v/kyber/pkg/taskobject"
 	"github.com/matty-v/kyber/pkg/taskstore"
+	"github.com/matty-v/kyber/pkg/telegrammenu"
 	"github.com/matty-v/kyber/pkg/tokenstore"
 	"github.com/matty-v/kyber/pkg/updates"
 	"github.com/matty-v/kyber/pkg/usagestore"
@@ -179,6 +180,11 @@ type Server struct {
 	// webhook URLs (PublicURL + /webhooks/inbound/<agent>/<binding>).
 	// If empty, rendered URLs fall back to a relative path.
 	PublicURL string
+
+	// TelegramMenu keeps the "Console" menu button on each agent's Telegram
+	// bot pointing at that agent's console page (MAT-236). Nil disables it;
+	// every method is nil-safe.
+	TelegramMenu *telegrammenu.Syncer
 
 	// AnthropicTokenURL is the OAuth token endpoint used when exchanging
 	// authorization codes and refreshing access tokens. Defaults to

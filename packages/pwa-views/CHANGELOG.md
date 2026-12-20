@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.89.0
+
+- Show the state of the Telegram "Console" menu button on an agent's Comms tab. The Telegram card says whether the button is on, still waiting on Telegram, or not available on this installation, with the reason from the API. Adds the optional `consoleButton` field to `CommsChannel`; agents without a Telegram bot render as before (MAT-236).
+
 ## 0.88.0
 
 - Show an agent's native subagents live at the top of its Activity section: one row per subagent in launch order, indented by nesting, with type, task, state, elapsed time, tool calls and last activity. Selecting a row opens a read-only subagent peek that follows the subagent's steps with the same rendering as its history block (deep link: `?subagent=<id>`). Uses one streamed read per view that reconnects on its own and pauses while the tab is hidden. Runtimes that do not report subagents show one line saying so. `PeekFrame` is now shared by Terminal peek and Subagent peek.

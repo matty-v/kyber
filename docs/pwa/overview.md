@@ -23,6 +23,10 @@ Configure (General), Observe (Metrics, Logs), and System (Health, API access).
 Both use a persistent desktop rail and a full-screen mobile menu. Legacy direct
 Metrics and Logs routes remain supported. General includes alias/description and runtime settings; Comms configures Telegram, Discord, and Slack.
 
+An agent's page can also be opened from its Telegram bot: allowed users get a
+**Console** menu button in the bot's chat that opens the page inside Telegram.
+See [Console button in Telegram](../agents-comms.md#console-button-in-telegram).
+
 ## Package
 
 The PWA UI is published as `@matty-v/kyber-pwa-views` on GitHub Packages and consumed by two hosts:

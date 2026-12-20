@@ -69,6 +69,7 @@ import (
 	"github.com/matty-v/kyber/pkg/taskdispatch"
 	"github.com/matty-v/kyber/pkg/taskobject"
 	"github.com/matty-v/kyber/pkg/taskstore"
+	"github.com/matty-v/kyber/pkg/telegrammenu"
 	"github.com/matty-v/kyber/pkg/telemetry"
 	"github.com/matty-v/kyber/pkg/usagestore"
 
@@ -693,7 +694,26 @@ func main() {
 	}
 
 	_, durableTaskStoreReady := agentTaskStore.(taskstore.DispatchStore)
+	// The "Console" menu button on each agent's Telegram bot (MAT-236). The
+	// base URL override exists for local development against a fake Bot API;
+	// it is deliberately not a chart value.
+	telegramMenu := &telegrammenu.Syncer{
+		Client:    mgr.GetClient(),
+		Reader:    mgr.GetAPIReader(),
+		Namespace: kyberNamespace,
+		PublicURL: os.Getenv("KYBER_PUBLIC_URL"),
+		Telegram:  telegrammenu.NewClient(os.Getenv("KYBER_TELEGRAM_API_BASE_URL")),
+	}
+	// Leader-only: the first pass gives existing agents the button after an
+	// upgrade and re-points it after a public URL change; later passes retry
+	// whatever Telegram refused.
+	if err := mgr.Add(manager.RunnableFunc(telegramMenu.Start)); err != nil {
+		setupLog.Error(err, "unable to register telegram console button sync")
+		os.Exit(1)
+	}
+
 	agentReconciler := &agentcontroller.AgentReconciler{
+		TelegramMenu:                  telegramMenu,
 		BuildSHA:                      BuildSHA,
 		Client:                        mgr.GetClient(),
 		Scheme:                        mgr.GetScheme(),
@@ -1484,6 +1504,7 @@ func main() {
 		Callers:                       scopedCallers,
 		AuthzEnforce:                  authzEnforce,
 		PublicURL:                     os.Getenv("KYBER_PUBLIC_URL"),
+		TelegramMenu:                  telegramMenu,
 		AnthropicTokenURL:             os.Getenv("ANTHROPIC_TOKEN_URL"),
 		Addr:                          internalapi.DefaultPublicPort,
 		Namespace:                     kyberNamespace,

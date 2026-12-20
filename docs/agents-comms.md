@@ -106,6 +106,89 @@ skill in both supported runtimes. An identity repo may provide a skill with the
 same name to override it. The inbound binding also carries a short always-on
 instruction, so basic replies do not depend on skill discovery.
 
+#### Console button in Telegram
+
+Every agent with a Telegram bot gets a menu button labelled **Console** beside
+the message box, in the bot's private chat with each allowed user. Tapping it
+opens that agent's page in the Kyber console (`<public URL>/agents/<name>`)
+inside Telegram. There is no setting for it.
+
+The button is only a link. Sign-in is the console's normal API-key sign-in, once
+per device; permissions and security history are unchanged. On a phone, the
+console opened inside Telegram, sign-in worked there, and the session survived
+closing and reopening it. Telegram's desktop and web clients, and how long the
+session lasts beyond one reopen, have not been checked.
+
+Requirements:
+
+- `api.publicURL` in the chart values (env `KYBER_PUBLIC_URL`) is an `https://`
+  URL. Without one there is no button.
+- The control plane can make outbound HTTPS calls to `api.telegram.org`. Before
+  this feature only the agent's Telegram sidecar called Telegram. If the control
+  plane cannot reach it, nothing else is affected; the button stays `pending`.
+
+Kyber sets the button when:
+
+- an agent is created with a bot (an agent being imported from a disk archive
+  gets it once the import finishes);
+- Telegram is turned on or its allowlist is saved, on the Comms tab or with
+  `PUT .../comms/telegram`;
+- the control plane starts, for every agent with Telegram enabled. An upgrade
+  therefore gives existing bots the button with no action, and a changed public
+  URL re-points every button.
+
+It also re-checks every agent every 5 minutes and retries whatever Telegram
+refused. The button is set per chat, not for the whole bot. Telegram may refuse
+it for a user who has never messaged the bot ("chat not found"); that user
+should get it within a few minutes of their first message.
+
+Kyber removes the button when:
+
+- Telegram is turned off for the agent, or the agent is deleted;
+- a user is taken off the allowlist;
+- the bot token is replaced (removed from the old bot, set on the new one);
+- the installation no longer has a public HTTPS URL.
+
+Removal is best-effort and limited to a few seconds. If Telegram cannot be reached,
+turning Telegram off, deleting the agent, or replacing the token still completes
+and the button may be left behind. A leftover button is only a link to the
+console; see below for removing it by hand.
+
+The Telegram object returned by the comms endpoints carries `consoleButton`
+(`status`, and `detail` for the two states that need explaining). It is absent
+when Telegram is not configured. The Comms tab shows it as one line on the
+Telegram card.
+
+| `status` | Comms tab | Meaning |
+| --- | --- | --- |
+| `active` | on | every allowed user has the button, pointing at the current URL |
+| `pending` | waiting | Telegram has not accepted the button for every allowed user yet; Kyber retries every 5 minutes |
+| `unavailable` | not available | the installation has no public HTTPS URL |
+
+Kyber records what it has set in the `kyber.io/telegram-console-button`
+annotation on the `<agent>-telegram` Secret: a fingerprint of the bot token, the
+URL, and the user IDs that have the button. Once every allowed user has it, Kyber
+makes no further Telegram calls. The bot token is never logged.
+
+Troubleshooting:
+
+- **Not available.** Set `api.publicURL` to an `https://` URL and roll the
+  control plane; buttons are set when it starts.
+- **Waiting.** Either a user has not messaged the bot yet (have them send it any
+  message and allow 5 minutes), or the control plane cannot reach
+  `api.telegram.org`. In the second case the control-plane log has a
+  `telegram console button: out of step` warning naming the agent and the cause.
+- **A button is left on a bot** (the cluster is gone, or Telegram was unreachable
+  when Kyber tried to remove it). Reset it for your own chat with the bot token:
+
+  ```bash
+  curl -sS -X POST "https://api.telegram.org/bot<TOKEN>/setChatMenuButton" \
+    -H 'Content-Type: application/json' \
+    -d '{"chat_id": <YOUR_TELEGRAM_USER_ID>, "menu_button": {"type": "default"}}'
+  ```
+
+  Repeat for each user who still sees it.
+
 ### Migrating an agent off the retired Claude Code plugin
 
 Agents created before kyber#684 kept their Telegram allowlist in `access.json` on

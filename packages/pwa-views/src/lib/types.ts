@@ -1423,6 +1423,15 @@ export interface CommsChannel {
     detail?: string
   }
   allowedChannelIds?: string[]
+
+  // Telegram only, and only once a bot is configured. State of the "Console"
+  // menu button on the agent's bot, which opens this agent's console page
+  // inside Telegram. `pending`: Telegram has not accepted it for every allowed
+  // user yet (Kyber retries); `unavailable`: no public HTTPS address to open.
+  consoleButton?: {
+    status: 'active' | 'pending' | 'unavailable'
+    detail?: string
+  }
 }
 
 export interface CommsListResponse {

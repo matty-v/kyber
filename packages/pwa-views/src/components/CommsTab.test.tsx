@@ -264,6 +264,66 @@ describe('CommsTab', () => {
     expect(screen.getByText(/restarted 3 times/)).toBeInTheDocument()
   })
 
+  describe('Telegram console button', () => {
+    function telegramWith(consoleButton?: CommsChannel['consoleButton']): CommsChannel[] {
+      return [
+        {
+          channel: 'telegram', configured: true, podRestartRequired: false, botTokenSet: true,
+          allowedUserIds: ['1000000001'],
+          ...(consoleButton ? { consoleButton } : {}),
+        },
+        OFF[1],
+        OFF[2],
+      ]
+    }
+
+    it('says the button is on and where to find it', () => {
+      setupMocks(telegramWith({ status: 'active' }))
+      renderWithQuery(<CommsTab agentName="dave" />)
+
+      const line = screen.getByText('Console button: on.').closest('p')
+      expect(line).toHaveTextContent(
+        "Console button: on. Tap “Console” next to the message box in the bot's chat to open this agent here.",
+      )
+    })
+
+    it('says the button is waiting, with the reason from the API', () => {
+      setupMocks(telegramWith({
+        status: 'pending',
+        detail: 'User 1000000001 has not messaged the bot yet. Kyber retries every few minutes.',
+      }))
+      renderWithQuery(<CommsTab agentName="dave" />)
+
+      const line = screen.getByText('Console button: waiting.').closest('p')
+      expect(line).toHaveTextContent(
+        'Console button: waiting. User 1000000001 has not messaged the bot yet. Kyber retries every few minutes.',
+      )
+      // The "tap Console" hint would send the operator looking for a button
+      // that is not there yet.
+      expect(line).not.toHaveTextContent(/tap “console”/i)
+    })
+
+    it('says the button is not available, with the reason from the API', () => {
+      setupMocks(telegramWith({
+        status: 'unavailable',
+        detail: 'This Kyber installation has no public HTTPS address.',
+      }))
+      renderWithQuery(<CommsTab agentName="dave" />)
+
+      const line = screen.getByText('Console button: not available.').closest('p')
+      expect(line).toHaveTextContent(
+        'Console button: not available. This Kyber installation has no public HTTPS address.',
+      )
+    })
+
+    it('renders no console button line when the API omits the field', () => {
+      setupMocks(telegramWith())
+      renderWithQuery(<CommsTab agentName="dave" />)
+
+      expect(screen.queryByText(/console button/i)).not.toBeInTheDocument()
+    })
+  })
+
   it('confirms before turning a channel off, then deletes it', async () => {
     const user = userEvent.setup()
     const { del } = setupMocks([
