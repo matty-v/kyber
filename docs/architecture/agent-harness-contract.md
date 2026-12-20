@@ -87,6 +87,34 @@ inside the upstream harness, but Kyber neither discovers nor changes it. This
 declaration is independent of task receipts, task tools, job hooks, and baseline
 prompt delivery.
 
+`subscription-limits` (MAT-237) declares that the integration can report how
+full the agent's flat-rate provider subscription is, through a supported
+provider interface: Claude Code's usage report and Codex's app-server
+`account/rateLimits/read`. Hermes does not declare it. It is separate from
+`usage-reporting`, which means token events.
+
+- Prerequisites: the runtime declares the feature, and the agent is signed in
+  to a subscription. API-key and custom-endpoint agents have no subscription
+  limits and report nothing.
+- Availability (HC-09): the feature needs no boot evidence. Like the other
+  non-hook features it is `available` while a declaring agent is Running with
+  a usable runtime, and `unavailable` with reason `unsupported` for a runtime
+  that does not declare it. Availability says a reading may be reported; it
+  does not say one exists. Whether one exists is answered only by
+  `GET /api/v1/usage/limits`.
+- Failure behavior (HC-10): a report from an agent whose runtime does not
+  declare the feature is refused with 422 and nothing is stored. A reporter
+  that cannot read the limits (provider call failed, no report in this harness
+  version, not a subscription sign-in) reports nothing: the agent's previous
+  reading ages and expires after 8 days, and an agent with no reading is
+  absent from the read API. A missing limit or reading stays unknown; it is
+  never shown as zero. A limit whose reset time has passed is marked stale
+  rather than dropped. A malformed or oversized report is rejected, not
+  partially stored.
+
+The transport and storage are described in
+[status-pipeline.md](status-pipeline.md#subscription-limits-mat-237).
+
 Out-of-interface obligations include Docker image/default-version metadata,
 start scripts and watchdog behavior, startup prompt/identity loading, managed
 MCP configuration, cron and receipt hooks, credential reporters, usage/model
@@ -139,7 +167,7 @@ of this path is an architectural decision, not accomplished by this document.
 | HC-07 | Durable task support MUST provide a correlated pre-model acceptance receipt and the platform task-tool completion/control path. Receipt identity includes task, attempt, runtime, session, and optional native turn. Successful tmux delivery MUST NOT imply durable acceptance. A lost POST response MAY be reconciled by exact GET; absent or conflicting evidence MUST fail closed. Ambiguous attempts MUST NOT be blindly redelivered. Neither receipts nor completion guarantee exactly-once external side effects. |
 | HC-08 | Cancellation MUST declare `notify_only` versus evidence-backed `exact_interrupt`. Current harnesses provide cooperative notification. Exact interruption requires targeting the receipt's native turn and terminal evidence for that turn. Requesting cancellation MUST NOT be represented as immediate interruption or rollback of prior effects. |
 | HC-09 | Each integration MUST distinguish declared support from current availability and unverified/stale evidence. Unsupported operations MUST fail visibly; optional absence MUST NOT prevent unrelated baseline operation. The registered descriptor and bounded observations define the shared vocabulary; availability gates MUST reject missing evidence for dependent features. Observed harness features MUST NOT automatically become MAT-24 public service promises. |
-| HC-10 | Claimed tool/channel, model discovery/selection, usage reporting, native resume, or repair features MUST define prerequisites and failure behavior. `model-catalog` is optional and controls both authenticated discovery and explicit selection surfaces; usage reporting remains separately declared. Model/context unknowns MUST remain unknown. Repair MUST operate within runtime-owned durable paths and distinguish broken installation from missing authorization. A feature MAY remain unsupported with an explicit reason. |
+| HC-10 | Claimed tool/channel, model discovery/selection, usage reporting, subscription limits, native resume, or repair features MUST define prerequisites and failure behavior. `model-catalog` is optional and controls both authenticated discovery and explicit selection surfaces; usage reporting remains separately declared. Model/context unknowns MUST remain unknown. Repair MUST operate within runtime-owned durable paths and distinguish broken installation from missing authorization. A feature MAY remain unsupported with an explicit reason. |
 
 Existing auth values are `oauth` and `api-key`; a new harness need not support
 both. Configuring a new auth mechanism/schema requires review, not an arbitrary
@@ -161,6 +189,8 @@ new runtime never inherits another provider's credentials, transcripts or defaul
 | API-key + Telegram | Current API rejects this combination. Review policy separately; do not infer a provider limitation |
 | Hard pod/node death | Persistence and receipt evidence can survive within their storage guarantees; in-flight work may remain uncertain |
 | Unknown capability/contract version | Do not advertise availability; preserve unrelated supported features where compatible |
+| Subscription limits unreadable or not reported | No reading is sent; the last one ages, then expires. Absence is unknown, never zero usage |
+| Subscription-limits report from an undeclared runtime | Refused (422); nothing stored |
 
 ### Lifecycle conformance evidence
 

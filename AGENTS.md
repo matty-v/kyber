@@ -93,6 +93,19 @@ committed ingestion sequence horizons; daily aggregate cursors page frozen
 one-hour PostgreSQL read snapshots. Repeat the same filters on every page.
 Coverage reports detected gaps but never promises every upstream call was
 captured. Agent deletion invalidates all usage read snapshots.
+Subscription limits (MAT-237) are a separate signal on the same conduit: the
+sidecar's `/subscription-limits` path (8 KiB cap) forwards to
+`/internal/agents/{name}/subscription-limits`, which validates the
+`pkg/subscriptionlimits` report, stamps the Agent UID and observed-at, and
+keeps the latest reading per agent in `pkg/limitstore` (Redis
+`subscription-limits:{agent}`, 8-day TTL, in-memory fallback; never reuse
+`pkg/tokenstore`). The agent name comes only from the pod token. The public
+`GET /api/v1/usage/limits` requires `usage:read`, groups readings by provider
+plus account email, and builds each subscription only from agents in the
+caller's `agentResources`; it returns account emails, so keep it `no-store`.
+The `subscription-limits` runtime feature gates ingest; the limit list is
+open-ended, an absent limit or reading is never zero, and only supported
+provider interfaces may feed it. The delete finalizer removes the entry.
 
 Job dispatch receipts use the authenticated status sidecar so cron can report
 outcomes from its minimal environment. Keep the legacy direct URL as a fallback
