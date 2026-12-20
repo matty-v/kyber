@@ -42,6 +42,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	go tokenreport.RunCodexWorkReporter(ctx, filepath.Join(codexHome, "app-server-control", "app-server-control.sock"), os.Getenv("KYBER_SIDECAR_URL"))
+	// Subscription limits (MAT-237): a separate short-lived stdio app-server
+	// per poll, never the session's control socket above. See limits.go.
+	startLimitsCollector(ctx)
 	if agentUID, routeFingerprint := os.Getenv("KYBER_AGENT_UID"), os.Getenv("KYBER_USAGE_ROUTE_FINGERPRINT"); agentUID != "" && routeFingerprint != "" {
 		collector := &tokenreport.CodexUsageCollector{
 			SessionsRoot: root, CursorPath: "/persist/usage/codex-cursor.json", RouteFingerprint: routeFingerprint,

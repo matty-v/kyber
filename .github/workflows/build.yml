@@ -115,8 +115,10 @@ jobs:
               - 'cmd/kyber-skills/**'
               - 'pkg/skillscan/**'
               # And kyber-claude-limits-reporter (MAT-237), which imports the
-              # subscription-limits wire type. Without these a poller fix, or a
-              # wire-contract change, never reaches a Claude agent.
+              # subscription-limits wire type and the shared collector
+              # (pkg/subscriptionlimits/collector, covered by the glob below).
+              # Without these a poller fix, or a wire-contract change, never
+              # reaches a Claude agent.
               - 'cmd/claude-limits-reporter/**'
               - 'pkg/subscriptionlimits/**'
               - 'go.mod'
@@ -149,6 +151,11 @@ jobs:
               - 'cmd/codex-reporter/**'
               - 'pkg/tokenreport/**'
               - 'pkg/activity/**'
+              # The reporter's subscription-limits collector (MAT-237) imports
+              # the wire type and the shared collector
+              # (pkg/subscriptionlimits/collector). Without this a fix to
+              # either never reaches a Codex agent.
+              - 'pkg/subscriptionlimits/**'
               - 'cmd/kyber-skills/**'
               - 'pkg/skillscan/**'
               - 'go.mod'
