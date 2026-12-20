@@ -35,7 +35,7 @@ it.each([
         expect(new Headers(init?.headers).get('Authorization')).toBe(apiKey ? `Bearer ${apiKey}` : null)
         return Response.json({
           version: 1, namespace: 'kyber-system',
-          permissions: [{ scope: 'usage:read', label: 'Read token usage', target: 'agent' }],
+          permissions: [{ scope: 'usage:read', label: 'Read token usage and subscription limits', target: 'agent' }],
         })
       case '/api/v1/agents':
         return Response.json({ items: [{ id: 'alpha' }, { id: 'beta' }] })
@@ -75,7 +75,7 @@ it.each([
 
   fireEvent.click(screen.getByRole('button', { name: 'New access key' }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Usage reader' } })
-  fireEvent.click(screen.getByLabelText('Read token usage'))
+  fireEvent.click(screen.getByLabelText('Read token usage and subscription limits'))
   expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
   fireEvent.click(screen.getByRole('checkbox', { name: 'alpha' }))
   fireEvent.click(screen.getByRole('button', { name: 'Next' }))
