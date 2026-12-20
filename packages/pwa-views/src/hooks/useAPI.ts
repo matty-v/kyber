@@ -198,6 +198,24 @@ export function useSetSessionResume() {
   })
 }
 
+// useSetSubscriptionUsage flips the per-agent consent to store subscription
+// usage in Kyber (MAT-237). Turning it off also deletes the stored reading.
+export function useSetSubscriptionUsage() {
+  const cluster = useCluster()
+  const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
+      api.patchAgent(name, { subscriptionUsage: { enabled } }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['cluster', cluster.id, 'agents'] })
+      void queryClient.invalidateQueries({ queryKey: ['cluster', cluster.id, 'agents', variables.name] })
+      void queryClient.invalidateQueries({ queryKey: ['cluster', cluster.id, 'usage', 'limits'] })
+    },
+    meta: { successMessage: 'Subscription usage setting saved', errorPrefix: 'Failed to save subscription usage setting' },
+  })
+}
+
 export function useSetRequestReplyEnabled() {
   const cluster = useCluster()
   const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])

@@ -34,6 +34,28 @@ export function agentAuth(agent: Agent) {
 export function agentContract(agent: Agent) {
   return agent.runtimeContract ?? legacyRuntimeContracts.find(d => d.id === agent.runtime)
 }
+/**
+ * Whether the "Store subscription usage in Kyber" setting applies: a
+ * subscription sign-in (not an API key) on a harness whose contract declares
+ * subscription-limits, and no custom inference endpoint.
+ */
+export function offersSubscriptionUsage(
+  contract: RuntimeDescriptor | undefined,
+  auth: RuntimeDescriptor['authModes'][number] | undefined,
+  customInference: boolean,
+) {
+  return !customInference && !!auth && auth.flow !== 'api-key' &&
+    (contract?.features.includes('subscription-limits') ?? false)
+}
+export function agentOffersSubscriptionUsage(agent: Agent) {
+  return offersSubscriptionUsage(agentContract(agent), agentAuth(agent), Boolean(agent.inference))
+}
+/** The create-request field: sent only where the setting applies. */
+export function wizardSubscriptionUsage(state: WizardState) {
+  return offersSubscriptionUsage(wizardContract(state), wizardAuth(state), state.inferenceEnabled)
+    ? { enabled: state.subscriptionUsageEnabled }
+    : undefined
+}
 export function supportsModelSelection(contract: RuntimeDescriptor | undefined) {
   return contract?.features.includes('model-catalog') ?? false
 }

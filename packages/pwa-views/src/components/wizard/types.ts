@@ -55,6 +55,10 @@ export interface WizardState {
   // same way it does an OpenRouter or Anthropic key — the operator never
   // creates a Secret by hand.
   inferenceApiKey: string
+  // Operator consent to store subscription usage in Kyber (MAT-237). On by
+  // default; only shown and sent for subscription sign-ins on harnesses that
+  // declare subscription-limits.
+  subscriptionUsageEnabled: boolean
   // Discord (kyber#664) is optional at create time and needs a bot that already
   // exists, so it defaults off and collapsed. When enabled, CreateAgent wires it
   // through PUT /comms/discord AFTER the agent exists — the same code path the
@@ -145,6 +149,7 @@ export function initialWizardState(_models: ModelInfo[]): WizardState {
     inferenceBaseURL: '',
     inferenceModel: '',
     inferenceApiKey: '',
+    subscriptionUsageEnabled: true,
     discordEnabled: false,
     discordBotToken: '',
     discordGuildIds: '',

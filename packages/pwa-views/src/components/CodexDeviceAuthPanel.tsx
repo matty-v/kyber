@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
 import { useCodexDeviceAuthStatus, useStartCodexDeviceAuth } from '../hooks/useAPI'
@@ -25,6 +25,8 @@ interface Props {
   useContract?: boolean
   name: string
   phase: AgentPhase
+  /** Rendered at the bottom of the panel, in every state. */
+  footer?: ReactNode
 }
 
 /** Whole seconds left, or null when there is no trustworthy deadline. */
@@ -41,7 +43,7 @@ function formatCountdown(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export function CodexDeviceAuthPanel({ name, phase, runtimeName = 'Codex', useContract = false }: Props) {
+export function CodexDeviceAuthPanel({ name, phase, runtimeName = 'Codex', useContract = false, footer }: Props) {
   const startLogin = useStartCodexDeviceAuth(useContract)
 
   // Only poll while a login could plausibly be running. Each poll execs into
@@ -226,6 +228,7 @@ export function CodexDeviceAuthPanel({ name, phase, runtimeName = 'Codex', useCo
           </Button>
         </>
       )}
+      {footer && <div className="mt-3 border-t border-border-subtle pt-3">{footer}</div>}
     </Card>
   )
 }

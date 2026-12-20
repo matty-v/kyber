@@ -3,7 +3,8 @@ import { AuthorizationCodeFields } from '../AuthorizationCodeFields'
 import { inputClass, labelClass } from './styles'
 import type { WizardSetter, WizardState } from './types'
 
-import { wizardContract, wizardAuth, wizardApiKey } from '../../lib/runtime-contract'
+import { SubscriptionUsageCheckbox } from '../SubscriptionUsageCheckbox'
+import { wizardContract, wizardAuth, wizardApiKey, offersSubscriptionUsage } from '../../lib/runtime-contract'
 import { codexOpenRouterEvidence, isOpenRouterInference, OPENROUTER_INFERENCE_URL } from '../../lib/openrouter-inference'
 
 /**
@@ -273,6 +274,10 @@ export function AuthSection({ state, set }: AuthSectionProps) {
         auth={auth} providerName={contract?.name ?? 'provider'} id="agent-oauth-code"
         session={{ verifier: state.pkceVerifier, state: state.pkceState, code: state.oauthCode }}
         onChange={value => { set('pkceVerifier', value.verifier); set('pkceState', value.state); set('oauthCode', value.code) }}
+      />}
+      {offersSubscriptionUsage(contract, auth, state.inferenceEnabled) && <SubscriptionUsageCheckbox
+        checked={state.subscriptionUsageEnabled}
+        onChange={enabled => set('subscriptionUsageEnabled', enabled)}
       />}
 
 

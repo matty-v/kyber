@@ -1,5 +1,5 @@
 import { AgentEffortSettings } from '../components/ReasoningEffort'
-import { agentAuth, agentContract, supportsModelSelection } from '../lib/runtime-contract'
+import { agentAuth, agentContract, agentOffersSubscriptionUsage, supportsModelSelection } from '../lib/runtime-contract'
 import { codexOpenRouterEvidence, isOpenRouterInference, validCodexOpenRouterModel } from '../lib/openrouter-inference'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { ClusterContext } from '../lib/cluster-context'
@@ -29,6 +29,7 @@ import {
   usePatchAgent,
   useSetSessionResume,
   useSetRequestReplyEnabled,
+  useSetSubscriptionUsage,
   useUpdateAgentProfile,
 } from '../hooks/useAPI'
 import { useEffectiveModelList } from '../lib/models'
@@ -55,6 +56,7 @@ import { SkillsTab } from '../components/SkillsTab'
 import { SecretsTab } from '../components/SecretsTab'
 import { ShellTab } from '../components/ShellTab'
 import { CodexDeviceAuthPanel } from '../components/CodexDeviceAuthPanel'
+import { SubscriptionUsageCheckbox } from '../components/SubscriptionUsageCheckbox'
 import { AgentTerminalPeek } from '../components/TerminalPeek'
 import { WebhooksTab } from '../components/WebhooksTab'
 import { PublicCapabilitiesEditor } from '../components/PublicCapabilitiesEditor'
@@ -652,6 +654,7 @@ export function AgentDetail() {
   const updateAgentProfile = useUpdateAgentProfile()
   const setSessionResume = useSetSessionResume()
   const setRequestReplyEnabled = useSetRequestReplyEnabled()
+  const setSubscriptionUsage = useSetSubscriptionUsage()
   const deleteAgent = useDeleteAgent()
   const reauthorizeAgent = useReauthorizeAgent(Boolean(agent?.runtimeContract))
   const reauthorizeAPIKey = useReauthorizeAPIKey()
@@ -753,6 +756,15 @@ export function AgentDetail() {
   }
 
   const directOpenRouter = agent.runtime === 'codex' && Boolean(agent.inference && isOpenRouterInference(agent.inference.baseURL))
+  // The consent to store subscription usage (MAT-237): the same control in
+  // the sign-in panels and on the General tab, saved as soon as it changes.
+  const subscriptionUsageControl = agentOffersSubscriptionUsage(agent) ? (
+    <SubscriptionUsageCheckbox
+      checked={agent.subscriptionUsage?.enabled ?? true}
+      disabled={setSubscriptionUsage.isPending}
+      onChange={(enabled) => setSubscriptionUsage.mutate({ name, enabled })}
+    />
+  ) : null
   const modelSource = agent.inference
     ? directOpenRouter ? 'OpenRouter (direct)' : 'Custom endpoint'
     : agent.runtime === 'hermes' && agentAuth(agent)?.inputField === 'openrouterApiKey'
@@ -858,7 +870,7 @@ export function AgentDetail() {
           <SchedulingFailureBanner agent={agent} />
           {!agent.inference && agentAuth(agent)?.flow === 'device-code' &&
             (agent.phase === 'Starting' || agent.phase === 'NeedsAuth') && (
-            <CodexDeviceAuthPanel name={name} phase={agent.phase} runtimeName={agentContract(agent)?.name} useContract={Boolean(agent.runtimeContract)} />
+            <CodexDeviceAuthPanel name={name} phase={agent.phase} runtimeName={agentContract(agent)?.name} useContract={Boolean(agent.runtimeContract)} footer={subscriptionUsageControl} />
           )}
           {agent.phase === 'NeedsAuth' && !agent.inference && agentAuth(agent)?.flow === 'authorization-code' && (
             <Card className="border-warn/40 bg-warn-muted">
@@ -930,6 +942,7 @@ export function AgentDetail() {
                   Re-authorized successfully. The agent will transition out of NeedsAuth shortly.
                 </p>
               )}
+              {subscriptionUsageControl && <div className="mt-3 border-t border-warn/20 pt-3">{subscriptionUsageControl}</div>}
             </Card>
           )}
           {agent.phase === 'NeedsAuth' && !agent.inference && agentAuth(agent)?.flow === 'api-key' && (
@@ -1132,6 +1145,12 @@ export function AgentDetail() {
                   </Card>
                   <SessionResumeCard enabled={agent.sessionResume ?? false} pending={setSessionResume.isPending} onChange={(enabled) => setSessionResume.mutate({ name, sessionResume: enabled })} />
                   <RequestReplyCard enabled={agent.requestReplyEnabled ?? false} pending={setRequestReplyEnabled.isPending} onChange={(enabled) => setRequestReplyEnabled.mutate({ name, requestReplyEnabled: enabled })} />
+                  {subscriptionUsageControl && (
+                    <Card>
+                      <h2 className="text-sm font-medium text-text-primary mb-2">Subscription usage</h2>
+                      {subscriptionUsageControl}
+                    </Card>
+                  )}
                 </div>
         )}
         {activeSection === 'comms' && <CommsTab agentName={name} onRestartPod={() => setPending('restart')} />}

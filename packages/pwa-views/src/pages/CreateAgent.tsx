@@ -1,5 +1,5 @@
 import { CreateEffortSelect } from '../components/ReasoningEffort'
-import { legacyRuntimeContracts, wizardAuth, wizardApiKey } from '../lib/runtime-contract'
+import { legacyRuntimeContracts, wizardAuth, wizardApiKey, wizardSubscriptionUsage } from '../lib/runtime-contract'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { usePrefixedPath } from '../lib/route-prefix'
@@ -307,6 +307,7 @@ export function CreateAgent() {
           model: state.inferenceModel.trim() || undefined,
           apiKey: state.inferenceApiKey,
         } : undefined,
+        subscriptionUsage: wizardSubscriptionUsage(state),
         resources: { cpu: state.cpu, memory: state.memory, disk: state.disk },
         identity: { soulDescription: state.soulDescription || undefined },
         identityRepo,

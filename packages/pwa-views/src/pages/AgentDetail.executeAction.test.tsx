@@ -20,7 +20,8 @@ import type { Agent } from '../lib/types'
 
 // vi.hoisted: vi.mock's factory is lifted above the imports, so anything it
 // closes over has to be hoisted with it.
-const { reauthorizeOAuth, forceAuth, startAgent, restartAgent, switchAgentRuntime, reauthorizeAPIKey, idleMutation, effectiveModelList, agentModels } = vi.hoisted(() => ({
+const { reauthorizeOAuth, forceAuth, startAgent, restartAgent, switchAgentRuntime, reauthorizeAPIKey, setSubscriptionUsage, idleMutation, effectiveModelList, agentModels } = vi.hoisted(() => ({
+  setSubscriptionUsage: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   reauthorizeOAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   forceAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   startAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
@@ -70,12 +71,14 @@ vi.mock('../hooks/useAPI', () => ({
   useDeleteAgentAvatar: idleMutation,
   useSetSessionResume: idleMutation,
   useSetRequestReplyEnabled: idleMutation,
+  useSetSubscriptionUsage: () => setSubscriptionUsage,
   useSetPublicCapabilities: idleMutation,
   useAgentSkills: () => ({ data: null, isLoading: false, isError: false }),
   useDeleteAgent: idleMutation,
   useReauthorizeAgent: () => reauthorizeOAuth,
   useReauthorizeAPIKey: () => reauthorizeAPIKey,
   useStartCodexDeviceAuth: idleMutation,
+  useCodexDeviceAuthStatus: () => ({ data: { state: 'absent' }, isLoading: false }),
   useTokenUsage: () => ({ data: undefined }),
   useComputeConfig: vi.fn(() => ({ data: undefined })),
 }))
@@ -485,4 +488,84 @@ it('offers a fresh login after an agent needs authentication a second time', asy
   await waitFor(() => expect(screen.getByRole('link', { name: /Open Claude Code login/ }).getAttribute('href')).not.toBe(oldURL))
   expect(screen.queryByText(/Re-authorized successfully/)).not.toBeInTheDocument()
   expect(screen.getByLabelText('Paste authorization code')).toHaveValue('')
+})
+
+
+// MAT-237: the operator's consent to store subscription usage. Shown only for
+// subscription sign-ins on harnesses that declare subscription-limits.
+describe('subscription usage setting', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const label = 'Store subscription usage in Kyber'
+  const contract = (runtime: string, flow: string, authType: 'oauth' | 'api-key', features: string[]) => ({
+    id: runtime, name: runtime, contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only',
+    features, authModes: [{ id: authType, name: runtime, flow }],
+  })
+  function show(agent: Partial<Agent>, section: string) {
+    vi.mocked(useAPIModule.useAgent).mockReturnValue({
+      data: { ...needsAuthAgent, ...agent }, isLoading: false, error: null,
+    } as ReturnType<typeof useAPIModule.useAgent>)
+    render(<MemoryRouter initialEntries={[`/agents/lando/${section}`]}><Routes><Route path="/agents/:name/:section" element={<AgentDetail />} /></Routes></MemoryRouter>)
+  }
+  const claudeSubscription: Partial<Agent> = {
+    phase: 'Running', runtime: 'claude-code', authType: 'oauth',
+    runtimeContract: contract('claude-code', 'authorization-code', 'oauth', ['subscription-limits']),
+  }
+  const codexSubscription: Partial<Agent> = {
+    phase: 'Running', runtime: 'codex', authType: 'oauth',
+    runtimeContract: contract('codex', 'device-code', 'oauth', ['subscription-limits']),
+  }
+
+  it('is checked for an agent that predates the setting, and unchecking saves it off', async () => {
+    const user = userEvent.setup()
+    show(claudeSubscription, 'general')
+    const box = screen.getByRole('checkbox', { name: new RegExp(label) })
+    expect(box).toBeChecked()
+    expect(screen.getByText('Stores the account email and usage percentages.')).toBeInTheDocument()
+    await user.click(box)
+    expect(setSubscriptionUsage.mutate).toHaveBeenCalledWith({ name: 'lando', enabled: false })
+  })
+
+  it('is unchecked for an opted-out agent, and checking saves it on', async () => {
+    const user = userEvent.setup()
+    show({ ...codexSubscription, subscriptionUsage: { enabled: false } }, 'general')
+    const box = screen.getByRole('checkbox', { name: new RegExp(label) })
+    expect(box).not.toBeChecked()
+    await user.click(box)
+    expect(setSubscriptionUsage.mutate).toHaveBeenCalledWith({ name: 'lando', enabled: true })
+  })
+
+  it('is offered in the Claude re-authorize card', async () => {
+    const user = userEvent.setup()
+    show({ ...claudeSubscription, phase: 'NeedsAuth' }, 'overview')
+    expect(screen.getByRole('heading', { name: 'Re-authorization required' })).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: new RegExp(label) }))
+    expect(setSubscriptionUsage.mutate).toHaveBeenCalledWith({ name: 'lando', enabled: false })
+  })
+
+  it('is offered in the Codex device-login panel', async () => {
+    const user = userEvent.setup()
+    show({ ...codexSubscription, phase: 'NeedsAuth' }, 'overview')
+    expect(screen.getByRole('heading', { name: 'codex login required' })).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: new RegExp(label) }))
+    expect(setSubscriptionUsage.mutate).toHaveBeenCalledWith({ name: 'lando', enabled: false })
+  })
+
+  it.each([
+    ['an API-key agent', { ...claudeSubscription, authType: 'api-key' as const, runtimeContract: contract('claude-code', 'api-key', 'api-key', ['subscription-limits']) }],
+    ['a custom-endpoint agent', { ...codexSubscription, inference: { baseURL: 'https://example.com/v1', model: 'custom' } }],
+    ['a harness that does not declare the feature', { ...claudeSubscription, runtimeContract: contract('claude-code', 'authorization-code', 'oauth', ['model-catalog']) }],
+    ['an older control plane with no contract', { phase: 'Running' as const, runtime: 'claude-code', authType: 'oauth' as const }],
+  ])('is hidden for %s', (_name, agent) => {
+    for (const section of ['general', 'overview']) {
+      show(agent as Partial<Agent>, section)
+      expect(screen.queryByRole('checkbox', { name: new RegExp(label) })).not.toBeInTheDocument()
+    }
+  })
+
+  it('is hidden in the API-key recovery card', () => {
+    show({ ...claudeSubscription, phase: 'NeedsAuth', authType: 'api-key', runtimeContract: contract('claude-code', 'api-key', 'api-key', ['subscription-limits']) }, 'overview')
+    expect(screen.getByLabelText('API key')).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: new RegExp(label) })).not.toBeInTheDocument()
+  })
 })
