@@ -13,6 +13,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /build/kyber-token-reporter ./cmd/token-reporter
 RUN CGO_ENABLED=0 GOOS=linux go build -o /build/kyber-skills ./cmd/kyber-skills
+RUN CGO_ENABLED=0 GOOS=linux go build -o /build/kyber-claude-limits-reporter ./cmd/claude-limits-reporter
 
 FROM ${BASE_IMAGE}
 
@@ -104,6 +105,12 @@ COPY --from=tokenreporter-builder /build/kyber-token-reporter /usr/local/bin/kyb
 # The agent's own tool for its skills: install/link/commit/push, and the
 # scan+report the identity-repo sync fires at boot. See cmd/kyber-skills/.
 COPY --from=tokenreporter-builder /build/kyber-skills /usr/local/bin/kyber-skills
+# Subscription-limits poller (MAT-237) — a background process outside the
+# agent's tmux session that reads Claude Code's usage report every few minutes
+# and posts it to the status sidecar. See cmd/claude-limits-reporter/.
+# NOTE: cmd/claude-limits-reporter/** and pkg/subscriptionlimits/** are in the
+# claudeCode path filter in build.yml; keep them there or a fix ships nothing.
+COPY --from=tokenreporter-builder /build/kyber-claude-limits-reporter /usr/local/bin/kyber-claude-limits-reporter
 
 ENV KYBER_START_CMD="/usr/local/bin/start-claude.sh"
 

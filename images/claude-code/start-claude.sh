@@ -1055,6 +1055,36 @@ else
     echo "[kyber] token-reporter binary not found — skipping"
 fi
 
+# ---- BEGIN subscription-limits reporter (MAT-237) ----
+# Reads Claude Code's usage report every few minutes and posts it to the
+# status sidecar. Isolated from the boot chain like the token reporter:
+# backgrounded, never waited on, and a failure to start is only logged.
+#
+# It must stay invisible to the agent, so it is started here, outside the
+# agent's tmux session, and the binary runs the CLI from its own empty working
+# directory with flags that write no session file, load no settings (no hooks)
+# and start no MCP server. Do not replace it with a `claude -p "/usage"` call
+# from this script: that writes a session file the transcript watchers pick up
+# and runs the agent's hooks.
+#
+# It is started whether or not the operator opted this agent out: before each
+# cycle the binary asks the sidecar if collection is enabled and runs nothing
+# while it is not, so opting back in resumes within one interval with no pod
+# restart. KYBER_SUBSCRIPTION_USAGE is only its fallback when that check is
+# unavailable; do not gate the launch on it.
+# limits_reporter_test.go extracts and runs this block; keep the markers.
+KYBER_LIMITS_REPORTER="${KYBER_LIMITS_REPORTER:-/usr/local/bin/kyber-claude-limits-reporter}"
+if [ -x "$KYBER_LIMITS_REPORTER" ]; then
+    KYBER_LIMITS_LOG="${KYBER_LIMITS_LOG:-/persist/var/log/kyber-claude-limits-reporter.log}"
+    mkdir -p "$(dirname "$KYBER_LIMITS_LOG")" 2>/dev/null || true
+    [ -w "$(dirname "$KYBER_LIMITS_LOG")" ] || KYBER_LIMITS_LOG="${HOME:-/home/kyber}/.kyber-claude-limits-reporter.log"
+    nohup "$KYBER_LIMITS_REPORTER" </dev/null >> "$KYBER_LIMITS_LOG" 2>&1 &
+    echo "[kyber] limits reporter launched (pid=$!, log=$KYBER_LIMITS_LOG)"
+else
+    echo "[kyber] limits reporter binary not found — skipping"
+fi
+# ---- END subscription-limits reporter (MAT-237) ----
+
 # ---- Runtime version reporting (kyber#175) ----
 # Writes the installed Claude Code version to /var/run/kyber/runtime-version
 # for in-pod consumers (future node-agent probes, debugging) and best-effort

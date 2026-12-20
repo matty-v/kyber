@@ -64,6 +64,43 @@ If you legitimately need to broaden the allowed character set, update
 2. The bash regex guard in `start-claude.sh`'s
    boot-time-install block (search for `KYBER_REQUESTED_CC_VERSION`).
 
+## Subscription-limits reporter (MAT-237)
+
+The image ships `kyber-claude-limits-reporter` (`cmd/claude-limits-reporter`).
+`start-claude.sh` starts it in the background, outside the agent's tmux
+session, right after the token reporter. Every 5 minutes (first poll 45
+seconds after start) it reads the account from `claude auth status` and the
+limits from Claude Code's usage report, and posts them to the status sidecar's
+`/subscription-limits` path. Flow, mapping and failure behavior:
+`docs/architecture/status-pipeline.md` ("Subscription limits").
+
+- The usage call is `claude -p "/usage" --output-format stream-json --verbose
+  --max-turns 1 --no-session-persistence --setting-sources=
+  --strict-mcp-config`, run from `/tmp/kyber-subscription-limits`. It makes no
+  model request, writes no session file, runs no hooks and starts no MCP
+  server. **Do not shorten it and do not call `claude -p "/usage"` from the
+  start script**: without those flags the call writes a session file that the
+  transcript watchers pick up, and runs the agent's hooks. `--bare` returns no
+  report.
+- The reporter always starts and keeps running. Before each poll it asks the
+  sidecar (`GET /subscription-limits`) whether the operator allows collection
+  for this agent; while the answer is `{"enabled": false}` it runs no `claude`
+  command and posts nothing. A toggle on the agent page therefore takes effect
+  within one interval, with no pod restart.
+- `KYBER_SUBSCRIPTION_USAGE` (set by the controller at pod creation) is only
+  the fallback when that check gets no usable answer: `off` skips the poll,
+  unset or anything else runs it. Do not gate the launch on it in
+  `start-claude.sh`: a reporter that is not running cannot notice an opt-in.
+- Optional overrides: `KYBER_SUBSCRIPTION_LIMITS_INTERVAL` (default `5m`,
+  minimum `1m`), `KYBER_SUBSCRIPTION_LIMITS_INITIAL_DELAY` (default `45s`),
+  `KYBER_SUBSCRIPTION_LIMITS_WORKDIR`, `KYBER_SIDECAR_URL`.
+- Log: `/persist/var/log/kyber-claude-limits-reporter.log`. It records state
+  changes only, and never the account email or the command's output.
+- `limits_reporter_test.go` runs the start-script block with a stub binary and
+  checks the Dockerfile and the `build.yml` path filter. The poller's own
+  tests, with recorded fixtures and a fake `claude`, are in
+  `cmd/claude-limits-reporter/`.
+
 ## Data-driven `[1m]` opt-in
 
 The 1M-context opt-in suffix (`[1m]`) is applied based on
