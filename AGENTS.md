@@ -110,10 +110,16 @@ Storage is behind the operator's per-agent consent,
 `spec.subscriptionUsage.enabled` (absent means on; read it only through
 `Agent.SubscriptionUsageEnabled()`). Off means: ingest answers 403, the
 stored reading is deleted (agent PATCH, ingest, and every reconcile of the
-agent), and the read API leaves the agent out. Declaring runtimes get
-`KYBER_SUBSCRIPTION_USAGE=on|off` in the runtime container; pollers must not
-run on `off`. "Off" is in `PodConfigHash` (absent and `true` hash the same),
-so a toggle marks the agent dirty and reaches the pod on its next restart.
+agent), and the read API leaves the agent out. A toggle reaches the in-pod
+collector within one polling interval (5 minutes) with no pod restart: before
+each cycle it GETs the sidecar's `/subscription-limits`, which forwards to
+`GET /internal/agents/{name}/subscription-limits` (`200 {"enabled": bool}`,
+same self-only auth and 404/409/422/503 as the POST; the sidecar answers 502
+for anything but a 200) and skips the cycle on `false`. The collector always
+starts. `KYBER_SUBSCRIPTION_USAGE=on|off` in a declaring runtime's container
+is only its fallback when that check fails; never gate the collector's
+startup on it. The setting is a hot field, excluded from `PodConfigHash`: a
+toggle must not mark the agent dirty or its capabilities pending.
 The PWA shows the checkbox only for subscription sign-ins on harnesses that
 declare the feature (`offersSubscriptionUsage`), never for API-key or
 `spec.inference` agents. Operator doc: `docs/operator/subscription-usage.md`.

@@ -163,6 +163,8 @@ func main() {
 //	POST /event          → /internal/agents/{name}/status-event
 //	POST /token-usage    → /internal/agents/{name}/token-usage
 //	POST /subscription-limits → /internal/agents/{name}/subscription-limits
+//	GET  /subscription-limits → GET the same path: {"enabled": bool}, the
+//	                            collector's consent check before each cycle
 //	POST /runtime-version → /internal/agents/{name}/runtime-version
 //	POST /runtime-catalog → /internal/agents/{name}/runtime-catalog
 //	POST /skills          → /internal/agents/{name}/skills
@@ -172,7 +174,8 @@ func main() {
 //	POST /mcp            → MCP kyber-request-reply.respond tool
 //	POST /a2a/mcp        → MCP outbound A2A client tools
 //
-// Each handler reads the body and forwards verbatim via postToCP. The
+// Each POST handler reads the body and forwards verbatim via postToCP;
+// the one GET passes the control plane's 200 body back (getBodyFromCP). The
 // sidecar applies agent identity + auth to the outbound request.
 func runForwarder(ctx context.Context, cfg config, logger *slog.Logger, metrics *Metrics) {
 	client := &http.Client{Timeout: postTimeout}
@@ -232,14 +235,39 @@ func runForwarder(ctx context.Context, cfg config, logger *slog.Logger, metrics 
 
 // registerUsageForwarders registers the usage paths whose bodies are capped at
 // 8 KiB before forwarding: durable token evidence (usage-event, usage-gap) and
-// the subscription-limits reading (MAT-237).
+// the subscription-limits reading (MAT-237). GET /subscription-limits is the
+// collector's consent check and is answered by subscriptionLimitsEnabledHandler.
 func registerUsageForwarders(mux *http.ServeMux, client *http.Client, cfg config, metrics *Metrics, logger *slog.Logger) {
+	enabled := subscriptionLimitsEnabledHandler(client, cfg)
 	for _, endpoint := range []string{"usage-event", "usage-gap", "subscription-limits"} {
 		handler := forwardHandler(client, cfg, metrics, logger, endpoint, false)
 		mux.HandleFunc("/"+endpoint, func(w http.ResponseWriter, r *http.Request) {
+			if endpoint == "subscription-limits" && r.Method == http.MethodGet {
+				enabled(w, r)
+				return
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 			handler(w, r)
 		})
+	}
+}
+
+// subscriptionLimitsEnabledHandler answers GET /subscription-limits (MAT-237):
+// the in-pod collector asks, before each cycle, whether the operator allows
+// this agent's subscription usage to be stored. The control plane's 200 body
+// ({"enabled": bool}) is passed through unchanged. Anything else, a non-200
+// or a transport failure, is 502: the collector then falls back to
+// KYBER_SUBSCRIPTION_USAGE.
+func subscriptionLimitsEnabledHandler(client *http.Client, cfg config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := getBodyFromCP(r.Context(), client, cfg, "subscription-limits")
+		if err != nil {
+			http.Error(w, "forward: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(body)
 	}
 }
 
@@ -347,6 +375,33 @@ func postToCP(ctx context.Context, client *http.Client, cfg config, cpEndpoint s
 		return resp.StatusCode, fmt.Errorf("control plane returned %s", resp.Status)
 	}
 	return resp.StatusCode, nil
+}
+
+// getBodyFromCP reads /internal/agents/{name}/{cpEndpoint} with the pod token and
+// returns the body of a 200 response, capped at 4 KiB. Any other status, or a
+// transport failure, is an error.
+func getBodyFromCP(ctx context.Context, client *http.Client, cfg config, cpEndpoint string) ([]byte, error) {
+	url := fmt.Sprintf("%s/internal/agents/%s/%s", cfg.ControlPlaneURL, cfg.AgentName, cpEndpoint)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	if token, err := readPodToken(podTokenPath); err == nil && token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("get: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("control plane returned %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	return body, nil
 }
 
 func postToCPJSON(ctx context.Context, client *http.Client, cfg config, cpEndpoint string, body []byte, dst any) (int, error) {

@@ -3,11 +3,14 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -17,6 +20,8 @@ import (
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
 	"github.com/matty-v/kyber/pkg/briefstore"
 	"github.com/matty-v/kyber/pkg/limitstore"
+	"github.com/matty-v/kyber/pkg/podtoken"
+	"github.com/matty-v/kyber/pkg/runtimes"
 	"github.com/matty-v/kyber/pkg/subscriptionlimits"
 )
 
@@ -300,6 +305,185 @@ func TestAgents_CreateSubscriptionUsage(t *testing.T) {
 			agent := storedConsent(t, c, "dave")
 			if agent.SubscriptionUsageEnabled() != tc.wantEnabled || (agent.Spec.SubscriptionUsage == nil) != tc.wantSpecNil {
 				t.Errorf("spec.subscriptionUsage = %+v, want enabled=%v nil=%v", agent.Spec.SubscriptionUsage, tc.wantEnabled, tc.wantSpecNil)
+			}
+		})
+	}
+}
+
+// getLimitsEnabled asks the collector's consent check,
+// GET /internal/agents/{agent}/subscription-limits, with tokenFor's pod token.
+func getLimitsEnabled(t *testing.T, ts *httptest.Server, agent, tokenFor string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/internal/agents/"+agent+"/subscription-limits", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokenFor != "" {
+		req.Header.Set("Authorization", "Bearer "+podtoken.Sign(tokenFor, limitsInternalKey()))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+// The collector asks before each cycle; the answer follows the setting, so a
+// toggle reaches it without a pod restart. The check stores and deletes
+// nothing.
+func TestInternalSubscriptionLimitsEnabledCheck(t *testing.T) {
+	tests := []struct {
+		name    string
+		setting *kyberv1.AgentSubscriptionUsage
+		want    bool
+	}{
+		{"absent setting is on", nil, true},
+		{"setting without enabled is on", &kyberv1.AgentSubscriptionUsage{}, true},
+		{"explicit on", subscriptionUsage(boolPtr(true)), true},
+		{"off", subscriptionUsage(boolPtr(false)), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := limitstore.NewMemoryStore()
+			seedReading(t, store, "alice", "uid-alice")
+			agent := limitsAgent("alice", "claude-code", "uid-alice")
+			agent.Spec.SubscriptionUsage = tc.setting
+			ts := newLimitsInternalServer(t, store, agent)
+			status, raw := getLimitsEnabled(t, ts, "alice", "alice")
+			if status != http.StatusOK {
+				t.Fatalf("status = %d: %s", status, raw)
+			}
+			var body map[string]any
+			if err := json.Unmarshal([]byte(raw), &body); err != nil {
+				t.Fatalf("decoding %q: %v", raw, err)
+			}
+			if got, ok := body["enabled"].(bool); !ok || got != tc.want || len(body) != 1 {
+				t.Fatalf("body = %s, want exactly {\"enabled\":%v}", raw, tc.want)
+			}
+			if storedLimits(t, store, "alice") == nil {
+				t.Error("the check deleted the stored reading")
+			}
+		})
+	}
+
+	t.Run("follows a toggle on the next check", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(mustNewScheme(t)).WithObjects(limitsAgent("alice", "codex", "uid-alice")).Build()
+		ts := httptest.NewServer(api.NewInternalServer(briefstore.NewMemoryStore(),
+			api.WithKubeClient(c, "kyber-system"),
+			api.WithInternalAuth(api.NewHMACInternalAuthenticator(limitsInternalKey()), false),
+			api.WithLimitStore(limitstore.NewMemoryStore()),
+		).Handler())
+		t.Cleanup(ts.Close)
+		for _, enabled := range []bool{false, true, false} {
+			agent := &kyberv1.Agent{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: "kyber-system", Name: "alice"}, agent); err != nil {
+				t.Fatal(err)
+			}
+			agent.Spec.SubscriptionUsage = subscriptionUsage(boolPtr(enabled))
+			if err := c.Update(context.Background(), agent); err != nil {
+				t.Fatal(err)
+			}
+			want := `{"enabled":true}`
+			if !enabled {
+				want = `{"enabled":false}`
+			}
+			if status, raw := getLimitsEnabled(t, ts, "alice", "alice"); status != http.StatusOK || strings.TrimSpace(raw) != want {
+				t.Fatalf("after setting %v: status = %d, body = %q, want %s", enabled, status, raw, want)
+			}
+		}
+	})
+}
+
+// The check keeps the POST's statuses for an agent that could not report.
+func TestInternalSubscriptionLimitsEnabledCheckRequiresACurrentSupportedAgent(t *testing.T) {
+	deleting := limitsAgent("alice", "claude-code", "uid-alice")
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{"kyber.io/test"}
+	tests := []struct {
+		name       string
+		agent      *kyberv1.Agent // nil: no such Agent
+		store      limitstore.Store
+		wantStatus int
+	}{
+		{"agent does not exist", nil, limitstore.NewMemoryStore(), http.StatusNotFound},
+		{"agent is being deleted", deleting, limitstore.NewMemoryStore(), http.StatusConflict},
+		{"runtime is not registered", limitsAgent("alice", "made-up", "uid-alice"), limitstore.NewMemoryStore(), http.StatusUnprocessableEntity},
+		{"store is not configured", limitsAgent("alice", "claude-code", "uid-alice"), nil, http.StatusServiceUnavailable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var agents []*kyberv1.Agent
+			if tc.agent != nil {
+				agents = append(agents, tc.agent)
+			}
+			status, raw := getLimitsEnabled(t, newLimitsInternalServer(t, tc.store, agents...), "alice", "alice")
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", status, tc.wantStatus, raw)
+			}
+			if strings.Contains(raw, `"enabled"`) {
+				t.Fatalf("a refused check answered the setting: %s", raw)
+			}
+		})
+	}
+}
+
+// Enumerates the registry: the check answers exactly for runtimes that
+// declare subscription-limits, so a future runtime is covered.
+func TestInternalSubscriptionLimitsEnabledCheckFollowsTheRuntimeDeclaration(t *testing.T) {
+	declaring := 0
+	for _, rt := range runtimes.All() {
+		descriptor, ok := runtimes.Describe(rt.Type())
+		if !ok {
+			t.Fatalf("runtime %q has no descriptor", rt.Type())
+		}
+		want := http.StatusUnprocessableEntity
+		if descriptor.Supports(runtimes.SubscriptionLimits) {
+			want = http.StatusOK
+			declaring++
+		}
+		t.Run(rt.Type(), func(t *testing.T) {
+			ts := newLimitsInternalServer(t, limitstore.NewMemoryStore(), limitsAgent("alice", rt.Type(), "uid-alice"))
+			if status, raw := getLimitsEnabled(t, ts, "alice", "alice"); status != want {
+				t.Fatalf("status = %d, want %d: %s", status, want, raw)
+			}
+		})
+	}
+	if declaring == 0 {
+		t.Fatal("no registered runtime declares subscription-limits")
+	}
+}
+
+// A pod can only ask about itself: another pod's setting is not readable.
+func TestInternalSubscriptionLimitsEnabledCheckIsSelfOnly(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		tokenFor   string
+		wantStatus int
+	}{
+		{"own token reads own setting", "alice", "alice", http.StatusOK},
+		{"another pod's token is refused", "alice", "bob", http.StatusForbidden},
+		{"own token on another agent's path is refused", "bob", "alice", http.StatusForbidden},
+		{"no token is refused", "alice", "", http.StatusUnauthorized},
+		{"node-agent identity is refused", "alice", podtoken.NodeAgentIdentity, http.StatusForbidden},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bob := limitsAgent("bob", "claude-code", "uid-bob")
+			bob.Spec.SubscriptionUsage = subscriptionUsage(boolPtr(false))
+			ts := newLimitsInternalServer(t, limitstore.NewMemoryStore(), limitsAgent("alice", "claude-code", "uid-alice"), bob)
+			status, raw := getLimitsEnabled(t, ts, tc.path, tc.tokenFor)
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", status, tc.wantStatus, raw)
+			}
+			if status != http.StatusOK && strings.Contains(raw, `"enabled"`) {
+				t.Fatalf("a refused check answered the setting: %s", raw)
 			}
 		})
 	}

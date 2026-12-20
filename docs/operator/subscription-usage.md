@@ -45,18 +45,26 @@ On the agent page the change saves as soon as you tick or untick the box.
 - Kyber refuses any further reading from the agent.
 - The agent no longer appears under its subscription. If it was the only
   agent on that subscription, the subscription disappears from the page.
-- The agent is marked as needing a restart. Until its pod restarts, the
-  collector inside the pod may keep asking the provider for usage; Kyber
-  refuses and stores nothing. After the restart the collector does not run.
+- The collector inside the agent's pod stops within five minutes: it asks
+  Kyber before each run, and skips the run, including the call to the
+  provider, while the setting is off.
 
 Other agents on the same subscription are not affected: each agent has its
 own setting and its own reading.
 
 ## Turning it on again
 
-Tick the box. Kyber accepts readings for the agent again. If the agent's pod
-was started while the setting was off, restart the agent so its collector
-runs; the agent is marked as needing a restart until you do.
+Tick the box. Kyber accepts readings for the agent again, and the collector
+resumes within five minutes. The agent reappears under its subscription once
+its next reading arrives.
+
+## Does the agent restart?
+
+No. Changing the setting never stops or restarts the agent, and none is
+needed for it to take effect.
+
+The agent's pod also carries the setting as it was when the pod started. The
+collector uses that copy only if it cannot reach Kyber to ask.
 
 ## API
 

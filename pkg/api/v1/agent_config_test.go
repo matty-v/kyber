@@ -108,28 +108,31 @@ func TestSubscriptionUsageEnabledDefaultsOn(t *testing.T) {
 	}
 }
 
-// The setting reaches the pod as an env var, so turning it off (or on again)
-// needs a new pod. Absent and explicit on are the same pod: writing the
-// default must not flag an existing agent for a restart.
-func TestPodConfigHashSubscriptionUsage(t *testing.T) {
+// The setting is a hot field: the collector asks the control plane before
+// each cycle, so no value of it needs a new pod. A toggle must neither flag
+// the agent for restart nor leave its runtime capabilities pending.
+func TestPodConfigHashIgnoresSubscriptionUsage(t *testing.T) {
 	on, off := true, false
 	agent := &Agent{}
+	agent.Generation = 3
 	agent.Spec.Runtime = "claude-code"
+	agent.Status.ObservedGeneration = 3
+	agent.Status.JobsProjectedGeneration = 3
 	baseline := agent.PodConfigHash()
+	agent.Status.ObservedPodConfigHash = baseline
 
-	agent.Spec.SubscriptionUsage = &AgentSubscriptionUsage{}
-	if agent.PodConfigHash() != baseline {
-		t.Fatal("an empty setting changed the pod fingerprint")
-	}
-	agent.Spec.SubscriptionUsage = &AgentSubscriptionUsage{Enabled: &on}
-	if agent.PodConfigHash() != baseline {
-		t.Fatal("explicit on changed the pod fingerprint")
-	}
-	if agent.Spec.SubscriptionUsage == nil || agent.Spec.SubscriptionUsage.Enabled != &on {
-		t.Fatal("PodConfigHash modified the agent's spec")
-	}
-	agent.Spec.SubscriptionUsage = &AgentSubscriptionUsage{Enabled: &off}
-	if agent.PodConfigHash() == baseline {
-		t.Fatal("turning the setting off did not change the pod fingerprint")
+	for name, setting := range map[string]*AgentSubscriptionUsage{
+		"empty": {}, "on": {Enabled: &on}, "off": {Enabled: &off},
+	} {
+		agent.Spec.SubscriptionUsage = setting
+		if agent.PodConfigHash() != baseline {
+			t.Fatalf("%s setting changed the pod fingerprint", name)
+		}
+		if agent.PodRestartRequired() {
+			t.Fatalf("%s setting flagged the agent for restart", name)
+		}
+		if agent.Spec.SubscriptionUsage != setting {
+			t.Fatal("PodConfigHash modified the agent's spec")
+		}
 	}
 }

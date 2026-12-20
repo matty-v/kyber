@@ -97,9 +97,13 @@ provider interface: Claude Code's usage report and Codex's app-server
   to a subscription, and the operator has not turned storage off for the
   agent (`spec.subscriptionUsage.enabled`, absent means on). API-key and
   custom-endpoint agents have no subscription limits and report nothing.
-- Consent: a declaring runtime's container receives
-  `KYBER_SUBSCRIPTION_USAGE=on|off`. Its poller must not run when the value is
-  `off`, and treats an unset value as `on`.
+- Consent: before each cycle the collector asks the sidecar,
+  `GET /subscription-limits`, and skips the cycle (no provider call, no
+  report) when the answer is `{"enabled": false}`. A toggle therefore takes
+  effect within one polling interval (5 minutes) with no pod restart, and the
+  collector process must always start. Only when the check fails does it use
+  `KYBER_SUBSCRIPTION_USAGE` from its container env: `off` skips, unset or
+  any other value runs.
 - Availability (HC-09): the feature needs no boot evidence. Like the other
   non-hook features it is `available` while a declaring agent is Running with
   a usable runtime, and `unavailable` with reason `unsupported` for a runtime

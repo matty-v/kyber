@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -39,7 +40,14 @@ func WithLimitStore(store limitstore.Store) InternalServerOption {
 // deleted, 413 for an oversized body, 422 when its runtime does not declare
 // subscription-limits, and 503 when the store or the Agent registry is
 // unavailable.
+//
+// GET on the same route is the collector's consent check; see
+// handleSubscriptionLimitsEnabled.
 func (s *InternalServer) handleSubscriptionLimitsPost(w http.ResponseWriter, r *http.Request, agentName string) {
+	if r.Method == http.MethodGet {
+		s.handleSubscriptionLimitsEnabled(w, r, agentName)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -116,6 +124,58 @@ func (s *InternalServer) handleSubscriptionLimitsPost(w http.ResponseWriter, r *
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// subscriptionLimitsEnabledResponse is the body of
+// GET /internal/agents/{name}/subscription-limits.
+type subscriptionLimitsEnabledResponse struct {
+	Enabled bool `json:"enabled"`
+}
+
+// handleSubscriptionLimitsEnabled handles
+// GET /internal/agents/{name}/subscription-limits: the in-pod collector asks,
+// before each cycle, whether the operator allows this agent's subscription
+// usage to be stored. That is how an opt-out or opt-in reaches the collector
+// without a pod restart; KYBER_SUBSCRIPTION_USAGE is only its fallback when
+// this check fails.
+//
+// agentName is the server-trusted name (authorizeAgentSelf), so a pod can
+// only ask about itself. Returns 200 {"enabled": bool}, and the same statuses
+// as the POST for an agent that could not report anyway: 404 when the Agent
+// does not exist, 409 while it is being deleted, 422 when its runtime does
+// not declare subscription-limits, and 503 when the store or the Agent
+// registry is unavailable. It reads no stored reading.
+func (s *InternalServer) handleSubscriptionLimitsEnabled(w http.ResponseWriter, r *http.Request, agentName string) {
+	if s.limitStore == nil || s.k8sClient == nil {
+		http.Error(w, "not configured", http.StatusServiceUnavailable)
+		return
+	}
+	// The uncached reader, as for ingest: a toggle must be visible to the
+	// next check, not after an informer delay.
+	reader := s.usageAgentReader
+	if reader == nil {
+		reader = s.k8sClient
+	}
+	agent := &kyberv1.Agent{}
+	if err := reader.Get(r.Context(), types.NamespacedName{Namespace: s.namespace, Name: agentName}, agent); err != nil {
+		if apierrors.IsNotFound(err) {
+			http.Error(w, "agent not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "agent unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !agent.DeletionTimestamp.IsZero() {
+		http.Error(w, "agent is being deleted", http.StatusConflict)
+		return
+	}
+	if d, ok := runtimes.Describe(agent.Spec.Runtime); !ok || !d.Supports(runtimes.SubscriptionLimits) {
+		http.Error(w, "subscription limits are not reported by this runtime", http.StatusUnprocessableEntity)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(subscriptionLimitsEnabledResponse{Enabled: agent.SubscriptionUsageEnabled()})
 }
 
 // dropSubscriptionLimits deletes an opted-out agent's stored reading. The

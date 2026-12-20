@@ -927,7 +927,8 @@ type AgentSubscriptionUsage struct {
 	// Enabled stores the agent's subscription usage in Kyber. Absent means
 	// true. When false the control plane refuses readings for the agent,
 	// deletes the stored one and leaves the agent out of the usage-limits
-	// read API, and the in-pod poller does not run.
+	// read API, and the in-pod collector skips its cycles. A change takes
+	// effect without a pod restart.
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
 }
@@ -1450,14 +1451,12 @@ func (a *Agent) PodConfigHash() string {
 	spec.PublicCapabilities = nil
 	spec.Jobs = nil
 	spec.InboundBindings = nil
-	// Subscription usage reaches the pod as KYBER_SUBSCRIPTION_USAGE. Absent
-	// and explicit true are the same pod, so only "off" changes the hash.
-	if a.SubscriptionUsageEnabled() {
-		spec.SubscriptionUsage = nil
-	} else {
-		off := false
-		spec.SubscriptionUsage = &AgentSubscriptionUsage{Enabled: &off}
-	}
+	// Subscription usage is a hot field: the in-pod collector asks the control
+	// plane before each cycle, so a toggle needs no new pod. The pod's
+	// KYBER_SUBSCRIPTION_USAGE is only the collector's fallback and may lag
+	// until the next restart; counting it here would report every runtime
+	// capability as configuration_pending after a checkbox change.
+	spec.SubscriptionUsage = nil
 	encoded, _ := json.Marshal(spec) // AgentSpec contains no non-JSON values.
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])

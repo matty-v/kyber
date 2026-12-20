@@ -818,7 +818,8 @@ spec:
                       Enabled stores the agent's subscription usage in Kyber. Absent means
                       true. When false the control plane refuses readings for the agent,
                       deletes the stored one and leaves the agent out of the usage-limits
-                      read API, and the in-pod poller does not run.
+                      read API, and the in-pod collector skips its cycles. A change takes
+                      effect without a pod restart.
                     type: boolean
                 type: object
             required:

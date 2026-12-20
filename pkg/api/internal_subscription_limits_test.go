@@ -152,7 +152,8 @@ func TestInternalSubscriptionLimitsValidation(t *testing.T) {
 		{name: "unknown limit kind", method: http.MethodPost, body: `{"provider":"anthropic","account":{"email":"a@example.com"},"limits":[{"kind":"weekly_all","percentUsed":1}]}`, wantStatus: http.StatusBadRequest},
 		{name: "limit without percent", method: http.MethodPost, body: `{"provider":"anthropic","account":{"email":"a@example.com"},"limits":[{"kind":"weekly"}]}`, wantStatus: http.StatusBadRequest},
 		{name: "oversized body", method: http.MethodPost, body: oversized, wantStatus: http.StatusRequestEntityTooLarge},
-		{name: "get is not allowed", method: http.MethodGet, body: ``, wantStatus: http.StatusMethodNotAllowed},
+		{name: "put is not allowed", method: http.MethodPut, body: validLimitsReport, wantStatus: http.StatusMethodNotAllowed},
+		{name: "delete is not allowed", method: http.MethodDelete, body: ``, wantStatus: http.StatusMethodNotAllowed},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

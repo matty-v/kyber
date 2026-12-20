@@ -455,9 +455,11 @@ func BuildPodSpec(agent *kyberv1.Agent, adapter pkgruntimes.Adapter, nodeName st
 	if routeFingerprint != "" {
 		envVars = append(envVars, corev1.EnvVar{Name: "KYBER_USAGE_ROUTE_FINGERPRINT", Value: routeFingerprint})
 	}
-	// The operator's consent to store subscription usage (MAT-237). In-pod
-	// pollers do not run when this is "off" and read an unset value as "on".
-	// Only runtimes that declare the feature have a poller to tell.
+	// The operator's consent to store subscription usage (MAT-237), as it
+	// stood when the pod was built. The in-pod collector asks the control
+	// plane before each cycle and uses this only when that check fails ("off"
+	// skips, unset or anything else runs), so it may lag a later toggle.
+	// Only runtimes that declare the feature have a collector to tell.
 	if d, ok := pkgruntimes.Describe(agent.Spec.Runtime); ok && d.Supports(pkgruntimes.SubscriptionLimits) {
 		usage := "on"
 		if !agent.SubscriptionUsageEnabled() {

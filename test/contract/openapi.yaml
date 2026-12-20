@@ -3439,9 +3439,9 @@ components:
           description: >-
             Absent means true. When false the control plane refuses readings
             for the agent, deletes the stored one, and leaves the agent out of
-            GET /api/v1/usage/limits. The runtime container receives
-            KYBER_SUBSCRIPTION_USAGE=on|off, so a change is marked dirty and
-            reaches the in-pod poller on the next pod restart.
+            GET /api/v1/usage/limits. The in-pod collector asks before each
+            cycle, so a change reaches it within one polling interval (5
+            minutes) with no pod restart.
     SubscriptionAccount:
       type: object
       additionalProperties: false

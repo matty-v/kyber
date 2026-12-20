@@ -17,8 +17,7 @@ import (
 // TestReconciler_SubscriptionUsageOptOut covers the consent setting (MAT-237)
 // through Reconcile: an agent with the setting absent keeps its reading; once
 // the operator turns it off the next reconcile deletes the reading (and only
-// that agent's), the agent is marked for restart because the pod env changed,
-// and a store outage brings the next reconcile forward instead of failing the
+// that agent's) without flagging the agent for restart, and a store outage brings the next reconcile forward instead of failing the
 // agent's lifecycle.
 func TestReconciler_SubscriptionUsageOptOut(t *testing.T) {
 	ctx := context.Background()
@@ -83,8 +82,10 @@ func TestReconciler_SubscriptionUsageOptOut(t *testing.T) {
 	if !stored("han") {
 		t.Fatal("another agent's reading was deleted")
 	}
-	if !getAgent(t, k8sClient, key).PodRestartRequired() {
-		t.Error("turning the setting off must mark the agent for restart: its pod still has KYBER_SUBSCRIPTION_USAGE=on")
+	// The collector asks the control plane before each cycle, so the toggle
+	// needs no new pod and must not flag the agent.
+	if getAgent(t, k8sClient, key).PodRestartRequired() {
+		t.Error("turning the setting off flagged the agent for restart")
 	}
 
 	// A reading that slipped in after the opt-out goes on the next reconcile.

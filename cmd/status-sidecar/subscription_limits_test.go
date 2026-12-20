@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -179,7 +180,7 @@ func TestSubscriptionLimitsSidecarRefusals(t *testing.T) {
 		{"runtime that does not declare the feature", "made-up", http.MethodPost, valid, http.StatusBadGateway},
 		{"oversized body is refused at the sidecar", "codex", http.MethodPost,
 			`{"provider":"openai","account":{"email":"matt@example.com"},"limits":[],"pad":"` + strings.Repeat("x", subscriptionlimits.MaxReportBytes) + `"}`, http.StatusBadRequest},
-		{"get is not allowed", "codex", http.MethodGet, "", http.StatusMethodNotAllowed},
+		{"put is not allowed", "codex", http.MethodPut, valid, http.StatusMethodNotAllowed},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,4 +205,110 @@ func TestSubscriptionLimitsSidecarRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// enabledCheck asks the sidecar's GET /subscription-limits, the collector's
+// consent check before each cycle (MAT-237).
+func enabledCheck(t *testing.T, sidecarURL string) (int, string, string) {
+	t.Helper()
+	resp, err := http.Get(sidecarURL + "/subscription-limits")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, strings.TrimSpace(string(body)), resp.Header.Get("Content-Type")
+}
+
+// The check goes through the real control-plane handler: the sidecar passes
+// its 200 body through unchanged, it follows the operator's setting without a
+// restart, and reports keep flowing on the same path.
+func TestSubscriptionLimitsEnabledCheckPassesThrough(t *testing.T) {
+	off := false
+	for _, tc := range []struct {
+		name    string
+		setting *kyberv1.AgentSubscriptionUsage
+		want    string
+		post    int
+	}{
+		{"on by default", nil, `{"enabled":true}`, http.StatusNoContent},
+		// The control plane refuses the report (403); the sidecar says 502.
+		{"opted out", &kyberv1.AgentSubscriptionUsage{Enabled: &off}, `{"enabled":false}`, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := pipelineAgent("alice", "codex")
+			agent.Spec.SubscriptionUsage = tc.setting
+			p := newLimitsPipeline(t, "alice", agent)
+			status, body, contentType := enabledCheck(t, p.sidecar.URL)
+			if status != http.StatusOK || body != tc.want {
+				t.Fatalf("status = %d, body = %q, want 200 %s", status, body, tc.want)
+			}
+			if !strings.HasPrefix(contentType, "application/json") {
+				t.Errorf("Content-Type = %q", contentType)
+			}
+			// The check stores nothing, and POST still works as before.
+			if got, err := p.store.Get(context.Background(), "alice"); err != nil || got != nil {
+				t.Fatalf("the check stored a reading: %+v, %v", got, err)
+			}
+			report := `{"provider":"openai","account":{"email":"matt@example.com"},"limits":[{"kind":"weekly","percentUsed":10}]}`
+			if got := p.post(t, report); got != tc.post {
+				t.Fatalf("post status = %d, want %d", got, tc.post)
+			}
+		})
+	}
+}
+
+// Anything but a control-plane 200 is 502, so the collector falls back to
+// KYBER_SUBSCRIPTION_USAGE instead of trusting a body it cannot rely on.
+func TestSubscriptionLimitsEnabledCheckFailuresAreBadGateway(t *testing.T) {
+	sidecarFor := func(t *testing.T, controlPlaneURL string) string {
+		t.Helper()
+		mux := http.NewServeMux()
+		registerUsageForwarders(mux, &http.Client{Timeout: postTimeout}, config{AgentName: "alice", ControlPlaneURL: controlPlaneURL}, nil, testLogger(0))
+		sidecar := httptest.NewServer(mux)
+		t.Cleanup(sidecar.Close)
+		return sidecar.URL
+	}
+	for _, status := range []int{http.StatusNoContent, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status)+" from the control plane", func(t *testing.T) {
+			var gotMethod, gotPath string
+			cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod, gotPath = r.Method, r.URL.Path
+				w.WriteHeader(status)
+				if status != http.StatusNoContent {
+					_, _ = w.Write([]byte(`{"enabled":true}`))
+				}
+			}))
+			t.Cleanup(cp.Close)
+			got, body, _ := enabledCheck(t, sidecarFor(t, cp.URL))
+			if got != http.StatusBadGateway {
+				t.Fatalf("status = %d, want 502", got)
+			}
+			if strings.Contains(body, `"enabled"`) {
+				t.Fatalf("a failed check passed a body through: %s", body)
+			}
+			if gotMethod != http.MethodGet || gotPath != "/internal/agents/alice/subscription-limits" {
+				t.Fatalf("forwarded %s %s", gotMethod, gotPath)
+			}
+		})
+	}
+
+	t.Run("runtime that does not declare the feature", func(t *testing.T) {
+		p := newLimitsPipeline(t, "alice", pipelineAgent("alice", "made-up"))
+		if got, body, _ := enabledCheck(t, p.sidecar.URL); got != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502: %s", got, body)
+		}
+	})
+
+	t.Run("control plane unreachable", func(t *testing.T) {
+		cp := httptest.NewServer(http.NotFoundHandler())
+		unreachable := cp.URL
+		cp.Close()
+		if got, body, _ := enabledCheck(t, sidecarFor(t, unreachable)); got != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502: %s", got, body)
+		}
+	})
 }

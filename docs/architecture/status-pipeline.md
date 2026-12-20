@@ -154,15 +154,35 @@ in-pod poller ──POST 127.0.0.1:8091/subscription-limits──▶ status side
     taken back;
   - the read API leaves the agent out, even if a reading is still stored.
 
-  The controller passes the setting to the runtime container as
-  `KYBER_SUBSCRIPTION_USAGE=on|off`, on runtimes that declare
-  `subscription-limits` only. In-pod pollers must not run when it is `off`
-  and read an unset value as `on`. Pod env is fixed at pod creation, so "off"
-  is part of the pod config hash: a toggle marks the agent dirty and the
-  poller follows on the next pod restart (absent and explicit `true` hash the
-  same, so writing the default never flags an agent). The control-plane side
-  takes effect at once either way. Turning it on again needs nothing else:
-  the next accepted reading is stored.
+  The control-plane side takes effect at once. The collector follows within
+  one polling interval (5 minutes), with no pod restart, because it asks
+  before every cycle:
+
+  ```
+  in-pod poller ──GET 127.0.0.1:8091/subscription-limits──▶ status sidecar
+     ──GET /internal/agents/{name}/subscription-limits (pod token)──▶ control plane
+     ◀── 200 {"enabled": true|false}
+  ```
+
+  - **Control plane** (`handleSubscriptionLimitsEnabled`): same route and
+    same `authorizeAgentSelf` as the POST, so a pod can only ask about
+    itself. It reads the Agent uncached and answers `200 {"enabled": bool}`;
+    it keeps the POST's 404, 409, 422 and 503, and touches no stored reading.
+  - **Sidecar** (`subscriptionLimitsEnabledHandler`): passes a 200 body
+    through unchanged. Any other status, or a transport failure, is 502.
+  - **Collector**: `enabled: false` skips the whole cycle (no provider call,
+    no POST) and checks again next cycle; `enabled: true` runs it. If the
+    check fails (non-200, unreachable, bad body) it falls back to the env
+    var below. The collector process always starts, even when that env var
+    is `off`, which is what lets an opt-in resume on its own.
+
+  `KYBER_SUBSCRIPTION_USAGE=on|off` in the runtime container (runtimes that
+  declare `subscription-limits` only) is that boot-time fallback and nothing
+  more: `off` skips, unset or anything else runs. It is pod env, fixed at pod
+  creation, so it can lag a later toggle until the pod next restarts. The
+  setting is deliberately left out of the pod config hash: a toggle does not
+  mark the agent dirty and does not put its runtime capabilities into
+  `configuration_pending`.
 
 This change adds the transport, store and read API only. The in-pod pollers
 (Claude Code's usage report, Codex's app-server rate limits) ship separately;
