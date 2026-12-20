@@ -19,9 +19,21 @@ The full version breakdown (SHA, build date, chart version, substrate) is under 
 
 Agent detail groups Observe (Overview, Activity, Shell), Automate (Jobs,
 Webhooks), and Configure (General, Comms, Secrets, A2A). Settings groups
-Configure (General), Observe (Metrics, Logs), and System (Health, API access).
+Configure (General), Observe (Metrics, Logs, Subscriptions), and System (Health, API access).
 Both use a persistent desktop rail and a full-screen mobile menu. Legacy direct
 Metrics and Logs routes remain supported. General includes alias/description and runtime settings; Comms configures Telegram, Discord, and Slack.
+
+**Settings → Subscriptions** (`/settings/subscriptions`) shows one card per
+provider account that your agents are signed in to: Claude or Codex, the plan,
+the sign-in email, and each limit the provider reports (session, weekly, and
+any narrower one such as a per-model weekly limit) with its percent used and
+reset time in your local time. A bar turns amber from 80% and red at 100%. A
+limit shown in grey has reset since the last reading, so its number is out of
+date until the next one. The footer lists the agents on the subscription and
+the age of the reading, which turns amber after 30 minutes without a new one.
+Readings come from Claude Code and Codex agents and the page refreshes every
+minute; an
+account appears once one of its agents has reported.
 
 An agent's page can also be opened from its Telegram bot: allowed users get a
 **Console** menu button in the bot's chat that opens the page inside Telegram.
