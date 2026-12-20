@@ -129,9 +129,13 @@ five minutes using `claude auth status` and the non-interactive `/usage` call.
 Keep that call's flags exactly (`--no-session-persistence`,
 `--setting-sources=`, `--strict-mcp-config`, a neutral working directory):
 without them it writes a session file the transcript watchers count and runs
-the agent's hooks. It must not start when `KYBER_SUBSCRIPTION_USAGE` is `off`
-(unset means on), must never log the account email, and backs off on repeated
-sidecar 502s.
+the agent's hooks. Before every cycle it asks the sidecar
+(`GET /subscription-limits`, answered `{"enabled": bool}` by the control
+plane) and runs nothing while collection is off, so an opt-out or opt-in takes
+effect within one interval with no pod restart. The process therefore always
+starts: `KYBER_SUBSCRIPTION_USAGE` (`off`; unset means on) is only the
+fallback when that check is unavailable, never a launch gate. It must never
+log the account email, and backs off on repeated sidecar 502s to its POST.
 
 Job dispatch receipts use the authenticated status sidecar so cron can report
 outcomes from its minimal environment. Keep the legacy direct URL as a fallback

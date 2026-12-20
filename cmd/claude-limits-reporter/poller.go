@@ -32,6 +32,9 @@ const (
 	refusalThreshold = 3
 	maxBackoff       = time.Hour
 
+	// consentTimeout bounds the per-cycle "is collection enabled" question.
+	consentTimeout = 5 * time.Second
+
 	// A sidecar that is still binding at boot is retried sooner than a full
 	// interval, a few times.
 	quickRetryDelay = time.Minute
@@ -39,8 +42,8 @@ const (
 )
 
 // usageArgs is the one supported way to read the usage report without
-// touching the agent (checked live on Claude Code 2.1.353; the same call
-// without --strict-mcp-config also on 2.1.330, the image pin):
+// touching the agent (the full flag set was checked live on Claude Code
+// 2.1.330, the image pin, and on 2.1.353):
 //
 //   - `-p "/usage"` answers locally: zero turns, zero tokens, no model request.
 //   - --no-session-persistence writes no session file, so the transcript
@@ -264,6 +267,13 @@ type poller struct {
 	interval   time.Duration
 	logf       func(format string, args ...any)
 
+	// envEnabled is the boot-time KYBER_SUBSCRIPTION_USAGE value. It is only
+	// the fallback for a cycle whose consent check got no usable answer.
+	envEnabled bool
+	// lastConsent is the previous cycle's consent outcome, so each outcome
+	// is logged when it is entered, not every cycle.
+	lastConsent string
+
 	// lastState makes logging edge-triggered: a state is logged when it is
 	// entered, not on every cycle it persists.
 	lastState string
@@ -284,6 +294,13 @@ func (p *poller) note(state, msg string) {
 
 // cycle does one poll and returns how long to wait before the next one.
 func (p *poller) cycle(ctx context.Context) time.Duration {
+	if !p.allowed(ctx) {
+		// Opted out: run nothing at all, and start from a clean slate when
+		// collection comes back.
+		p.postFailures, p.refusals = 0, 0
+		p.lastState = ""
+		return p.interval
+	}
 	report, state, msg := p.read(ctx)
 	if report == nil {
 		p.note(state, msg)
@@ -307,6 +324,77 @@ func (p *poller) cycle(ctx context.Context) time.Duration {
 		return quickRetryDelay
 	}
 	return p.interval
+}
+
+// Consent outcomes, as kept in lastConsent.
+const (
+	consentEnabled     = "enabled"
+	consentDisabled    = "disabled"
+	consentFallbackOn  = "fallback-on"
+	consentFallbackOff = "fallback-off"
+)
+
+// allowed asks, before anything else in a cycle, whether the operator allows
+// collection for this agent. The control plane's answer (through the sidecar)
+// is authoritative, so opting out or back in takes effect on the next cycle
+// with no pod restart. Without a usable answer (an older control plane or
+// sidecar, the sidecar not listening, a malformed body) the boot-time
+// KYBER_SUBSCRIPTION_USAGE value decides.
+func (p *poller) allowed(ctx context.Context) bool {
+	enabled, err := p.askEnabled(ctx)
+	var outcome, msg string
+	switch {
+	case err == nil && enabled:
+		outcome = consentEnabled
+		if p.lastConsent == consentDisabled || p.lastConsent == consentFallbackOff {
+			msg = "subscription usage collection is on for this agent; polling"
+		}
+	case err == nil:
+		outcome = consentDisabled
+		msg = "subscription usage collection is off for this agent; not polling until it is turned on"
+	case p.envEnabled:
+		outcome = consentFallbackOn
+		msg = fmt.Sprintf("could not ask whether collection is enabled (%v); polling, as KYBER_SUBSCRIPTION_USAGE is not off", err)
+	default:
+		outcome = consentFallbackOff
+		msg = fmt.Sprintf("could not ask whether collection is enabled (%v); not polling, as KYBER_SUBSCRIPTION_USAGE is off", err)
+	}
+	if outcome != p.lastConsent {
+		p.lastConsent = outcome
+		if msg != "" {
+			p.logf("%s", msg)
+		}
+	}
+	return outcome == consentEnabled || outcome == consentFallbackOn
+}
+
+// askEnabled GETs the sidecar's /subscription-limits. Only a 200 whose body
+// has a boolean "enabled" is an answer; everything else is an error. Error
+// text names a status or a failure class only, so a persisting failure maps
+// to one log line.
+func (p *poller) askEnabled(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, consentTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.sidecarURL+"/subscription-limits", nil)
+	if err != nil {
+		return false, errors.New("invalid sidecar URL")
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false, errors.New("the status sidecar did not answer")
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("the status sidecar answered %d", resp.StatusCode)
+	}
+	var answer struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err != nil || json.Unmarshal(body, &answer) != nil || answer.Enabled == nil {
+		return false, errors.New("the answer was not readable")
+	}
+	return *answer.Enabled, nil
 }
 
 // refusalDelay is the interval until refusalThreshold consecutive 502s, then

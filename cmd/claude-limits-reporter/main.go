@@ -11,14 +11,20 @@
 //
 // Optional env:
 //
-//	KYBER_SUBSCRIPTION_USAGE                 — "off" disables the poller (the
-//	                                           operator opted the agent out);
-//	                                           unset or anything else is on
+//	KYBER_SUBSCRIPTION_USAGE                 — boot-time fallback only: "off"
+//	                                           skips a cycle whose consent
+//	                                           check got no usable answer;
+//	                                           unset or anything else runs it
 //	KYBER_SUBSCRIPTION_LIMITS_INTERVAL       — default "5m" (Go duration, min 1m)
 //	KYBER_SUBSCRIPTION_LIMITS_INITIAL_DELAY  — default "45s" (Go duration)
 //	KYBER_SUBSCRIPTION_LIMITS_WORKDIR        — neutral working directory for the
 //	                                           CLI, default /tmp/kyber-subscription-limits
 //	KYBER_SIDECAR_URL                        — default "http://127.0.0.1:8091"
+//
+// Before each cycle the poller asks the sidecar (GET /subscription-limits)
+// whether the operator allows collection for this agent, so opting out or back
+// in takes effect within one interval with no pod restart. The process always
+// starts and keeps running, also while collection is off.
 //
 // The poller never exits on a failed cycle; it logs a state change once and
 // tries again. SIGTERM shuts it down.
@@ -45,11 +51,6 @@ const (
 
 func main() {
 	log.SetPrefix("claude-limits-reporter: ")
-	if !collectionEnabled(os.Getenv("KYBER_SUBSCRIPTION_USAGE")) {
-		log.Print("subscription usage collection is off for this agent; not polling")
-		return
-	}
-
 	interval := durationEnv("KYBER_SUBSCRIPTION_LIMITS_INTERVAL", defaultInterval)
 	if interval < minInterval {
 		interval = minInterval
@@ -82,6 +83,7 @@ func main() {
 		sidecarURL: sidecarURL,
 		client:     &http.Client{Timeout: 10 * time.Second},
 		interval:   interval,
+		envEnabled: collectionEnabled(os.Getenv("KYBER_SUBSCRIPTION_USAGE")),
 		logf:       log.Printf,
 	}
 	log.Printf("started (interval=%s, first run in %s)", interval, initialDelay)
@@ -95,9 +97,9 @@ func main() {
 	}
 }
 
-// collectionEnabled applies the cross-part consent contract: the controller
-// passes KYBER_SUBSCRIPTION_USAGE=on|off; only an explicit "off" disables the
-// poller, so an older control plane that sets nothing leaves it on.
+// collectionEnabled reads the boot-time fallback: the controller passes
+// KYBER_SUBSCRIPTION_USAGE=on|off; only an explicit "off" means off, so an
+// older control plane that sets nothing leaves collection on.
 func collectionEnabled(value string) bool {
 	return !strings.EqualFold(strings.TrimSpace(value), "off")
 }

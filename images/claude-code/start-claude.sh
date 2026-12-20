@@ -1067,13 +1067,14 @@ fi
 # from this script: that writes a session file the transcript watchers pick up
 # and runs the agent's hooks.
 #
-# KYBER_SUBSCRIPTION_USAGE=off (the operator opted this agent out) means the
-# poller is not started at all; unset means on. The binary checks it again.
+# It is started whether or not the operator opted this agent out: before each
+# cycle the binary asks the sidecar if collection is enabled and runs nothing
+# while it is not, so opting back in resumes within one interval with no pod
+# restart. KYBER_SUBSCRIPTION_USAGE is only its fallback when that check is
+# unavailable; do not gate the launch on it.
 # limits_reporter_test.go extracts and runs this block; keep the markers.
 KYBER_LIMITS_REPORTER="${KYBER_LIMITS_REPORTER:-/usr/local/bin/kyber-claude-limits-reporter}"
-if [ "${KYBER_SUBSCRIPTION_USAGE:-on}" = "off" ]; then
-    echo "[kyber] subscription usage collection is off — limits reporter not started"
-elif [ -x "$KYBER_LIMITS_REPORTER" ]; then
+if [ -x "$KYBER_LIMITS_REPORTER" ]; then
     KYBER_LIMITS_LOG="${KYBER_LIMITS_LOG:-/persist/var/log/kyber-claude-limits-reporter.log}"
     mkdir -p "$(dirname "$KYBER_LIMITS_LOG")" 2>/dev/null || true
     [ -w "$(dirname "$KYBER_LIMITS_LOG")" ] || KYBER_LIMITS_LOG="${HOME:-/home/kyber}/.kyber-claude-limits-reporter.log"

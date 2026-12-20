@@ -194,12 +194,23 @@ first poll is 45 seconds after start, then one every 5 minutes
 `KYBER_SUBSCRIPTION_LIMITS_INTERVAL`), whether or not the agent is working, so
 an idle agent's reading stays fresh. Each poll:
 
-1. Runs `claude auth status` and reads `loggedIn`, `authMethod`, `email`,
+1. Asks whether the operator allows collection for this agent:
+   `GET http://127.0.0.1:8091/subscription-limits` (5-second timeout), which
+   the sidecar forwards with the pod token to
+   `GET /internal/agents/{name}/subscription-limits`. `200 {"enabled": false}`
+   ends the poll: no `claude` command runs and nothing is posted. `200
+   {"enabled": true}` continues. This is asked before every poll, so opting
+   an agent out or back in takes effect within one interval, with no pod
+   restart. Any other outcome (a non-200 such as 502, 404 or 405, no answer,
+   an unreadable body) falls back to the pod's boot-time
+   `KYBER_SUBSCRIPTION_USAGE`: `off` ends the poll, unset or anything else
+   continues.
+2. Runs `claude auth status` and reads `loggedIn`, `authMethod`, `email`,
    `planTier` and `subscriptionType`. Unless the agent is signed in with a
    claude.ai subscription (`authMethod` is `claude.ai`) and the status names an
    email, the poll ends there: API-key and third-party-provider agents have no
    subscription limits.
-2. Runs the usage report call, with a 60-second timeout, from its own empty
+3. Runs the usage report call, with a 60-second timeout, from its own empty
    working directory (`/tmp/kyber-subscription-limits`):
 
    ```
@@ -208,7 +219,7 @@ an idle agent's reading stays fresh. Each poll:
    ```
 
    and reads `usage_report.rate_limits.limits[]` from the `assistant` line.
-3. Maps each limit and posts the report to the sidecar:
+4. Maps each limit and posts the report to the sidecar:
 
    | Claude Code `kind` | Wire `kind` | Wire `scope` |
    |---|---|---|
@@ -256,9 +267,12 @@ Failure behavior:
   is posted. The reason is logged once when the state is entered, not every
   cycle, to `/persist/var/log/kyber-claude-limits-reporter.log`. The log never
   contains the account email or the command's output.
-- `KYBER_SUBSCRIPTION_USAGE=off` (the operator opted the agent out; unset
-  means on): `start-claude.sh` does not start the poller, and the binary exits
-  at once if started anyway.
+- Collection is off for the agent (step 1): the poller keeps running but does
+  nothing except ask again at the normal interval, and it never grows a
+  back-off while off. It always starts, also when `KYBER_SUBSCRIPTION_USAGE`
+  is `off`, because that value is only the fallback for a poll whose check got
+  no usable answer; this is what lets an opt-in resume without a restart.
+  Each change (off, on again, falling back to the env) is logged once.
 - The sidecar answers 502 when the control plane refused the report (for
   example the agent is opted out and this pod predates the change) or cannot
   be reached. After three consecutive 502s the poller doubles its wait each

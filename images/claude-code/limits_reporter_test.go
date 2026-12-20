@@ -42,7 +42,9 @@ func TestStartClaudeLimitsReporterBlock(t *testing.T) {
 	}{
 		{name: "unset means on", consent: "-", wantStarted: true, wantOutput: "limits reporter launched"},
 		{name: "on", consent: "on", wantStarted: true, wantOutput: "limits reporter launched"},
-		{name: "operator opted out", consent: "off", wantOutput: "limits reporter not started"},
+		// Opted out at boot: the reporter still starts. It asks before each
+		// cycle and must be running to notice an opt-in without a restart.
+		{name: "operator opted out still starts", consent: "off", wantStarted: true, wantOutput: "limits reporter launched"},
 		{name: "binary missing", consent: "on", noBinary: true, wantOutput: "binary not found"},
 		{name: "unwritable log directory falls back to HOME", consent: "on", badLogDir: true, wantStarted: true, wantOutput: "limits reporter launched"},
 	}

@@ -49,19 +49,36 @@ func (f *fakeCLI) run(_ context.Context, dir string, args ...string) ([]byte, er
 	return f.usage, f.usageErr
 }
 
-// fakeSidecar records posted bodies and answers with the queued statuses
-// (the last one repeats).
+// fakeSidecar answers the per-cycle consent GET and records posted bodies.
+// POSTs get the queued statuses (the last one repeats). GETs answer
+// checkStatus (default 200) with checkBody (default {"enabled":true}).
 type fakeSidecar struct {
-	mu       sync.Mutex
-	statuses []int
-	bodies   [][]byte
-	paths    []string
+	mu          sync.Mutex
+	statuses    []int
+	bodies      [][]byte
+	paths       []string
+	checkStatus int
+	checkBody   string
+	checks      int
 }
 
 func (s *fakeSidecar) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r.Method == http.MethodGet {
+		s.checks++
+		status, answer := s.checkStatus, s.checkBody
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if answer == "" {
+			answer = `{"enabled":true}`
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+		return
+	}
 	s.bodies = append(s.bodies, body)
 	s.paths = append(s.paths, r.Method+" "+r.URL.Path)
 	status := http.StatusNoContent
@@ -72,6 +89,13 @@ func (s *fakeSidecar) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(status)
+}
+
+// setCheck changes what the consent GET answers.
+func (s *fakeSidecar) setCheck(status int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkStatus, s.checkBody = status, body
 }
 
 func newTestPoller(t *testing.T, cli *fakeCLI, statuses ...int) (*poller, *fakeSidecar, *[]string) {
@@ -86,6 +110,7 @@ func newTestPoller(t *testing.T, cli *fakeCLI, statuses ...int) (*poller, *fakeS
 		sidecarURL: srv.URL,
 		client:     srv.Client(),
 		interval:   5 * time.Minute,
+		envEnabled: true,
 		logf:       func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	}
 	return p, sidecar, &logs
@@ -361,8 +386,150 @@ func TestSidecarUnreachableRetriesSoonerAFewTimes(t *testing.T) {
 			t.Fatalf("failure %d: next delay = %s, want %s", i+1, got, wantDelay)
 		}
 	}
-	if len(*logs) != 1 {
-		t.Fatalf("logs = %q, want one line", *logs)
+	// One line for the consent check falling back to the env, one for the
+	// failed post; neither repeats.
+	if len(*logs) != 2 || !strings.Contains((*logs)[0], "could not ask") || !strings.Contains((*logs)[1], "posting to the status sidecar failed") {
+		t.Fatalf("logs = %q, want one fallback line and one post-failure line", *logs)
+	}
+}
+
+// TestConsentCheckGatesEveryCycle covers the per-cycle question to the
+// sidecar: the control plane's answer wins, and the boot-time env decides
+// only when there is no usable answer.
+func TestConsentCheckGatesEveryCycle(t *testing.T) {
+	tests := []struct {
+		name        string
+		checkStatus int
+		checkBody   string
+		envEnabled  bool
+		wantRun     bool
+		wantLog     string // "" means no consent log line at all
+	}{
+		{name: "enabled", checkBody: `{"enabled":true}`, envEnabled: true, wantRun: true},
+		{name: "enabled wins over env off", checkBody: `{"enabled":true}`, envEnabled: false, wantRun: true},
+		{name: "disabled", checkBody: `{"enabled":false}`, envEnabled: true, wantLog: "collection is off for this agent"},
+		{name: "502 and env off", checkStatus: http.StatusBadGateway, envEnabled: false, wantLog: "not polling, as KYBER_SUBSCRIPTION_USAGE is off"},
+		{name: "502 and env unset", checkStatus: http.StatusBadGateway, envEnabled: true, wantRun: true, wantLog: "polling, as KYBER_SUBSCRIPTION_USAGE is not off"},
+		{name: "404 from an older sidecar and env unset", checkStatus: http.StatusNotFound, envEnabled: true, wantRun: true, wantLog: "answered 404"},
+		{name: "405 from an older sidecar and env off", checkStatus: http.StatusMethodNotAllowed, envEnabled: false, wantLog: "answered 405"},
+		{name: "unparseable body and env off", checkBody: "not json", envEnabled: false, wantLog: "not readable"},
+		{name: "body without the field and env unset", checkBody: `{}`, envEnabled: true, wantRun: true, wantLog: "not readable"},
+		{name: "non-boolean field and env off", checkBody: `{"enabled":"yes"}`, envEnabled: false, wantLog: "not readable"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
+			p, sidecar, logs := newTestPoller(t, cli)
+			p.envEnabled = tc.envEnabled
+			sidecar.setCheck(tc.checkStatus, tc.checkBody)
+
+			const cycles = 3
+			for i := 0; i < cycles; i++ {
+				if delay := p.cycle(context.Background()); delay != p.interval {
+					t.Fatalf("cycle %d: next delay = %s, want the interval", i, delay)
+				}
+			}
+			if sidecar.checks != cycles {
+				t.Fatalf("consent checks = %d, want one per cycle (%d)", sidecar.checks, cycles)
+			}
+			if tc.wantRun {
+				if len(cli.calls) != 2*cycles || len(sidecar.bodies) != cycles {
+					t.Fatalf("CLI calls = %d, posts = %d; want %d and %d", len(cli.calls), len(sidecar.bodies), 2*cycles, cycles)
+				}
+			} else if len(cli.calls) != 0 || len(sidecar.bodies) != 0 {
+				t.Fatalf("a skipped cycle ran the CLI %d times and posted %d reports; want neither", len(cli.calls), len(sidecar.bodies))
+			}
+			var consentLogs []string
+			for _, line := range *logs {
+				if !strings.HasPrefix(line, "reporting subscription limits") {
+					consentLogs = append(consentLogs, line)
+				}
+			}
+			if tc.wantLog == "" {
+				if len(consentLogs) != 0 {
+					t.Fatalf("unexpected log lines: %q", consentLogs)
+				}
+				return
+			}
+			if len(consentLogs) != 1 || !strings.Contains(consentLogs[0], tc.wantLog) {
+				t.Fatalf("logs over %d cycles = %q, want one line containing %q", cycles, consentLogs, tc.wantLog)
+			}
+		})
+	}
+}
+
+func TestConsentCheckUnreachableFallsBackToEnv(t *testing.T) {
+	for _, envEnabled := range []bool{false, true} {
+		cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
+		p, _, _ := newTestPoller(t, cli)
+		closed := httptest.NewServer(http.NotFoundHandler())
+		closed.Close()
+		p.sidecarURL = closed.URL
+		p.envEnabled = envEnabled
+		p.cycle(context.Background())
+		if ran := len(cli.calls) > 0; ran != envEnabled {
+			t.Fatalf("env enabled=%v: CLI ran=%v", envEnabled, ran)
+		}
+	}
+}
+
+// TestOptOutAndBackInWithoutRestart walks one poller through on -> off -> on.
+// While off, the fake CLI must never be invoked; turning collection back on
+// resumes on the very next cycle.
+func TestOptOutAndBackInWithoutRestart(t *testing.T) {
+	cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
+	p, sidecar, logs := newTestPoller(t, cli)
+	// Booted while opted out: the env says off too.
+	p.envEnabled = false
+	sidecar.setCheck(0, `{"enabled":false}`)
+	for i := 0; i < 3; i++ {
+		if delay := p.cycle(context.Background()); delay != p.interval {
+			t.Fatalf("off cycle %d: next delay = %s, want the interval (no back-off growth)", i, delay)
+		}
+	}
+	if len(cli.calls) != 0 || len(sidecar.bodies) != 0 {
+		t.Fatalf("while off: CLI calls = %q, posts = %d; want none", cli.calls, len(sidecar.bodies))
+	}
+
+	sidecar.setCheck(0, `{"enabled":true}`)
+	p.cycle(context.Background())
+	if len(cli.calls) != 2 || len(sidecar.bodies) != 1 {
+		t.Fatalf("after opting in: CLI calls = %d, posts = %d; want 2 and 1", len(cli.calls), len(sidecar.bodies))
+	}
+
+	sidecar.setCheck(0, `{"enabled":false}`)
+	p.cycle(context.Background())
+	p.cycle(context.Background())
+	if len(cli.calls) != 2 || len(sidecar.bodies) != 1 {
+		t.Fatalf("after opting out again: CLI calls = %d, posts = %d; want still 2 and 1", len(cli.calls), len(sidecar.bodies))
+	}
+
+	want := []string{"collection is off", "collection is on", "reporting subscription limits", "collection is off"}
+	if len(*logs) != len(want) {
+		t.Fatalf("logs = %q, want %d lines", *logs, len(want))
+	}
+	for i, fragment := range want {
+		if !strings.Contains((*logs)[i], fragment) {
+			t.Fatalf("log %d = %q, want it to contain %q", i, (*logs)[i], fragment)
+		}
+	}
+}
+
+// TestOptOutClearsRefusalBackOff: a pod that was being refused (502 on POST)
+// and is then told collection is off waits the normal interval, and starts
+// without back-off when collection returns.
+func TestOptOutClearsRefusalBackOff(t *testing.T) {
+	cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
+	p, sidecar, _ := newTestPoller(t, cli, http.StatusBadGateway)
+	for i := 0; i < 4; i++ {
+		p.cycle(context.Background())
+	}
+	if p.refusals != 4 {
+		t.Fatalf("refusals = %d, want 4", p.refusals)
+	}
+	sidecar.setCheck(0, `{"enabled":false}`)
+	if delay := p.cycle(context.Background()); delay != p.interval || p.refusals != 0 {
+		t.Fatalf("off cycle: delay = %s, refusals = %d; want the interval and 0", delay, p.refusals)
 	}
 }
 

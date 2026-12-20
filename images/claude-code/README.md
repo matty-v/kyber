@@ -82,8 +82,15 @@ limits from Claude Code's usage report, and posts them to the status sidecar's
   start script**: without those flags the call writes a session file that the
   transcript watchers pick up, and runs the agent's hooks. `--bare` returns no
   report.
-- `KYBER_SUBSCRIPTION_USAGE=off` (set by the controller when the operator opts
-  the agent out) means the reporter is not started. Unset means on.
+- The reporter always starts and keeps running. Before each poll it asks the
+  sidecar (`GET /subscription-limits`) whether the operator allows collection
+  for this agent; while the answer is `{"enabled": false}` it runs no `claude`
+  command and posts nothing. A toggle on the agent page therefore takes effect
+  within one interval, with no pod restart.
+- `KYBER_SUBSCRIPTION_USAGE` (set by the controller at pod creation) is only
+  the fallback when that check gets no usable answer: `off` skips the poll,
+  unset or anything else runs it. Do not gate the launch on it in
+  `start-claude.sh`: a reporter that is not running cannot notice an opt-in.
 - Optional overrides: `KYBER_SUBSCRIPTION_LIMITS_INTERVAL` (default `5m`,
   minimum `1m`), `KYBER_SUBSCRIPTION_LIMITS_INITIAL_DELAY` (default `45s`),
   `KYBER_SUBSCRIPTION_LIMITS_WORKDIR`, `KYBER_SIDECAR_URL`.
