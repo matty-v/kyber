@@ -71,6 +71,7 @@ import type {
   UsageEventPage,
   UsageDailyPage,
   UsageQuery,
+  SubscriptionLimitsResponse,
   MetricsLastActive,
   MetricsNodeResources,
   MetricsStateChange,
@@ -1171,6 +1172,11 @@ export function createApiClient(cluster: Cluster) {
       for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value))
       return request<UsageDailyPage>('GET', `/api/v1/usage/aggregates?${params}`)
     },
+
+    // Latest subscription-limits reading per provider account (MAT-237).
+    // Needs usage:read; only agents the caller may access contribute.
+    getSubscriptionLimits: (signal?: AbortSignal): Promise<SubscriptionLimitsResponse> =>
+      request<SubscriptionLimitsResponse>('GET', '/api/v1/usage/limits', undefined, signal),
 
     getMetricsLastActive: (): Promise<MetricsLastActive[]> =>
       request<MetricsLastActive[]>('GET', '/api/v1/metrics/last-active'),

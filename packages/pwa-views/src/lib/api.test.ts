@@ -178,6 +178,48 @@ describe('getVersion', () => {
   })
 })
 
+describe('getSubscriptionLimits (MAT-237)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('GETs /api/v1/usage/limits and returns the subscriptions as sent', async () => {
+    const body = {
+      subscriptions: [{
+        provider: 'anthropic',
+        account: { email: 'operator@example.com', plan: 'max' },
+        limits: [
+          { kind: 'weekly', percentUsed: 29, resetsAt: '2026-12-24T09:00:00Z', windowMinutes: 10080, stale: false },
+          { kind: 'weekly', scope: 'Fable', percentUsed: 54, resetsAt: '2026-12-24T09:00:00Z', stale: false },
+          { kind: 'other', scope: 'codex_other', percentUsed: 3, stale: false },
+        ],
+        observedAt: '2026-12-20T12:00:00Z',
+        sourceAgent: 'dave',
+        agents: ['dave', 'k2so'],
+      }],
+    }
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body }) as unknown as typeof fetch
+    vi.stubGlobal('fetch', fetchMock)
+
+    const api = createApiClient(mockCluster)
+    const got = await api.getSubscriptionLimits()
+
+    const [url, init] = (fetchMock as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]
+    expect(url).toBe('http://localhost:8080/api/v1/usage/limits')
+    expect(init.method).toBe('GET')
+    expect(got).toEqual(body)
+    // A scoped limit keeps its scope; an absent reset time stays absent.
+    expect(got.subscriptions[0].limits[1].scope).toBe('Fable')
+    expect(got.subscriptions[0].limits[2].resetsAt).toBeUndefined()
+  })
+
+  it('returns an empty list when no agent has reported', async () => {
+    mockFetch({ subscriptions: [] })
+    const api = createApiClient(mockCluster)
+    expect((await api.getSubscriptionLimits()).subscriptions).toEqual([])
+  })
+})
+
 describe('forceNeedsAuthAgent (#395)', () => {
   beforeEach(() => {
     localStorage.clear()

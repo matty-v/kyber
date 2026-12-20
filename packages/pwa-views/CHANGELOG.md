@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.90.0
+
+- Add the client for subscription limits: `getSubscriptionLimits()` on the API client, the `useSubscriptionLimits()` hook, and the `SubscriptionLimitsResponse`, `Subscription`, `SubscriptionAccount` and `SubscriptionLimit` types for `GET /api/v1/usage/limits`. No page uses them yet; the Settings page follows (MAT-237).
+
 ## 0.89.0
 
 - Show the state of the Telegram "Console" menu button on an agent's Comms tab. The Telegram card says whether the button is on, still waiting on Telegram, or not available on this installation, with the reason from the API. Adds the optional `consoleButton` field to `CommsChannel`; agents without a Telegram bot render as before (MAT-236).

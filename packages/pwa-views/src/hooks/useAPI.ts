@@ -1461,6 +1461,20 @@ export function useUsageEventsForRange(start: number, end: number) {
   })
 }
 
+// Subscription limits per provider account (MAT-237). Pollers report every
+// few minutes, so a one-minute refresh keeps the view current without load.
+export function useSubscriptionLimits() {
+  const cluster = useCluster()
+  const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
+  return useQuery({
+    queryKey: ['cluster', cluster.id, 'usage', 'limits'],
+    queryFn: ({ signal }) => api.getSubscriptionLimits(signal),
+    refetchInterval: 60000,
+    staleTime: 30000,
+    retry: false,
+  })
+}
+
 export function useMetricsLastActive() {
   const cluster = useCluster()
   const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
