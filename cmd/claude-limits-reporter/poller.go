@@ -373,7 +373,7 @@ func (p *poller) read(ctx context.Context) (*subscriptionlimits.Report, string, 
 		Provider: subscriptionlimits.ProviderAnthropic,
 		Account: subscriptionlimits.Account{
 			Email: email,
-			Plan:  truncate(plan, subscriptionlimits.MaxPlanLength),
+			Plan:  truncate(displayPlan(plan), subscriptionlimits.MaxPlanLength),
 		},
 		Limits: limits,
 	}, "", ""
@@ -404,4 +404,15 @@ func (p *poller) post(ctx context.Context, report *subscriptionlimits.Report) (i
 		return resp.StatusCode, fmt.Errorf("sidecar returned %s", resp.Status)
 	}
 	return resp.StatusCode, nil
+}
+
+// displayPlan turns the CLI's plan identifier into the label the PWA shows
+// verbatim: "max_20x" -> "Max 20x", "pro" -> "Pro". Separators become spaces
+// and the first letter is capitalised; anything else is left as reported.
+func displayPlan(plan string) string {
+	plan = strings.Join(strings.FieldsFunc(plan, func(r rune) bool { return r == '_' || r == '-' || r == ' ' }), " ")
+	if plan == "" {
+		return ""
+	}
+	return strings.ToUpper(plan[:1]) + plan[1:]
 }

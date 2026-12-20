@@ -163,7 +163,7 @@ func TestCycleMapsUsageReport(t *testing.T) {
 			}
 			want := subscriptionlimits.Report{
 				Provider: subscriptionlimits.ProviderAnthropic,
-				Account:  subscriptionlimits.Account{Email: strings.ToLower(fixtureEmail), Plan: "max_20x"},
+				Account:  subscriptionlimits.Account{Email: strings.ToLower(fixtureEmail), Plan: "Max 20x"},
 				Limits:   tc.want,
 			}
 			if !reflect.DeepEqual(got, want) {
@@ -215,8 +215,8 @@ func TestCyclePlanFallsBackToSubscriptionType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Account.Plan != "pro" {
-		t.Fatalf("plan = %q, want pro", got.Account.Plan)
+	if got.Account.Plan != "Pro" {
+		t.Fatalf("plan = %q, want Pro", got.Account.Plan)
 	}
 }
 
@@ -506,5 +506,13 @@ func TestCappedBufferKeepsOnlyTheLimit(t *testing.T) {
 	}
 	if got := b.String(); got != "abcde" {
 		t.Fatalf("buffer = %q, want abcde", got)
+	}
+}
+
+func TestDisplayPlan(t *testing.T) {
+	for in, want := range map[string]string{"max_20x": "Max 20x", "pro": "Pro", "max": "Max", "": "", "team-premium": "Team premium"} {
+		if got := displayPlan(in); got != want {
+			t.Errorf("displayPlan(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
