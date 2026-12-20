@@ -11,6 +11,7 @@ import { UpdatesCard } from '../components/UpdatesCard'
 import { LocalNavigation, type LocalNavigationGroup } from '../components/LocalNavigation'
 import { MetricsTab } from './MetricsTab'
 import { Logs } from './Logs'
+import { SubscriptionsTab } from './SubscriptionsTab'
 import { usePrefixedPath } from '../lib/route-prefix'
 import { useCluster } from '../lib/cluster-context'
 import { OperatorCredentialsCard } from '../components/OperatorCredentialsCard'
@@ -22,7 +23,7 @@ import {
   useUpdateFleetDefaults,
 } from '../hooks/useAPI'
 
-type SettingsSection = 'general' | 'metrics' | 'logs' | 'health' | 'access'
+type SettingsSection = 'general' | 'metrics' | 'logs' | 'subscriptions' | 'health' | 'access'
 
 const settingsNavigation: LocalNavigationGroup<SettingsSection>[] = [
   { label: 'Configure', items: [
@@ -31,6 +32,7 @@ const settingsNavigation: LocalNavigationGroup<SettingsSection>[] = [
   { label: 'Observe', items: [
     { id: 'metrics', label: 'Metrics', description: 'Fleet performance' },
     { id: 'logs', label: 'Logs', description: 'Fleet and agent logs' },
+    { id: 'subscriptions', label: 'Subscriptions', description: 'Limits and resets' },
   ] },
   { label: 'System', items: [
     { id: 'health', label: 'Health', description: 'Diagnostics and updates' },
@@ -60,6 +62,7 @@ export function Settings() {
         {activeSection === 'general' && <FleetDefaultsCard />}
         {activeSection === 'metrics' && <MetricsTab />}
         {activeSection === 'logs' && <Logs />}
+        {activeSection === 'subscriptions' && <SubscriptionsTab />}
         {activeSection === 'health' && (
           <div className="space-y-4">
             <DiagnosticsCard />
