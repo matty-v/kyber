@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.92.0
+
+- Added the "Store subscription usage in Kyber" checkbox to Create Agent → Authentication, the Claude re-authorize card, the Codex device-login panel and the agent's General tab, for subscription sign-ins on harnesses that report limits. New `Agent.subscriptionUsage`, `CreateAgentRequest.subscriptionUsage`, `PatchAgentRequest.subscriptionUsage`, `useSetSubscriptionUsage`, and an optional `footer` prop on `CodexDeviceAuthPanel`. The `usage:read` permission label is now "Read token usage and subscription limits" (MAT-237).
+
 ## 0.91.0
 
 - Settings → Subscriptions: one card per Claude or Codex account showing each limit's percent used and reset time, the agents on it and the reading's age (MAT-237).
