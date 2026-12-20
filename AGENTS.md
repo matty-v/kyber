@@ -136,6 +136,19 @@ effect within one interval with no pod restart. The process therefore always
 starts: `KYBER_SUBSCRIPTION_USAGE` (`off`; unset means on) is only the
 fallback when that check is unavailable, never a launch gate. It must never
 log the account email, and backs off on repeated sidecar 502s to its POST.
+The Codex source is a goroutine in `cmd/codex-reporter` (`limits.go`): each
+poll runs one short-lived `codex app-server --listen stdio://` exchange
+(`account/read`, then `account/rateLimits/read`) and kills it. Never point it
+at the session's `app-server-control.sock` and never send a thread or turn
+method: that is what keeps it out of the rollout files and the work
+inventory. Classify each window by `windowDurationMins`, never by its
+`primary`/`secondary` slot (a weekly-only plan reports weekly as primary), and
+forward only provider, account email, plan and limits, never credits or
+account ids. It is not started for `KYBER_INFERENCE_BASE_URL` or
+`OPENAI_API_KEY` agents. Consent check, POST, back-off and log-once live once
+in `pkg/subscriptionlimits/collector` for both sources; keep that package
+free of Redis and Kubernetes imports and change behavior there, not per
+runtime.
 
 Job dispatch receipts use the authenticated status sidecar so cron can report
 outcomes from its minimal environment. Keep the legacy direct URL as a fallback
@@ -218,8 +231,9 @@ reasoning effort in managed config: passing `-c` on fresh or resumed TUI
 launches bypasses the shared app server and disables work inventory.
 Runtime image path filters include `pkg/activity/**` alongside `pkg/tokenreport/**`
 so changes to their shared observation wire contract rebuild all three images. The
-Claude Code filter also includes `cmd/claude-limits-reporter/**` and
-`pkg/subscriptionlimits/**`. Do not activate or ship the new dashboard
+Claude Code filter also includes `cmd/claude-limits-reporter/**`, and the
+Claude Code and Codex filters both include `pkg/subscriptionlimits/**` (the
+wire type and the shared collector). Do not activate or ship the new dashboard
 as a complete reporting fix until native inventory producers and trusted
 admission have been qualified for every registered harness.
 

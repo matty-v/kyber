@@ -136,7 +136,9 @@
         {"file": "pkg/api/internal_subscription_limits_test.go", "test": "TestInternalSubscriptionLimitsFollowsTheRuntimeDeclaration"},
         {"file": "pkg/api/internal_subscription_limits_test.go", "test": "TestInternalSubscriptionLimitsPodCanOnlyWriteItsOwnReading"},
         {"file": "pkg/api/internal_subscription_limits_test.go", "test": "TestInternalSubscriptionLimitsValidation"},
-        {"file": "cmd/status-sidecar/subscription_limits_test.go", "test": "TestSubscriptionLimitsRoundTrip"}
+        {"file": "cmd/status-sidecar/subscription_limits_test.go", "test": "TestSubscriptionLimitsRoundTrip"},
+        {"file": "cmd/codex-reporter/limits_test.go", "test": "TestLimitsCycleMapsRateLimits"},
+        {"file": "cmd/codex-reporter/limits_test.go", "test": "TestLimitsCyclePostsNothingAndLogsOnce"}
       ]
     },
     {

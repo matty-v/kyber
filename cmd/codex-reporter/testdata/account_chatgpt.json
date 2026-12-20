@@ -1,0 +1,15 @@
+{
+  "account": {
+    "type": "chatgpt",
+    "email": "operator@example.com",
+    "planType": "prolite",
+    "workspaceName": null
+  },
+  "userId": "user-EXAMPLE",
+  "requiresOpenaiAuth": true,
+  "workspaceRouting": {
+    "chatgptAccountId": "00000000-0000-4000-8000-000000000000",
+    "backendOrigin": "https://chatgpt.com",
+    "accountRoutingOverride": "NO_CONSTRAINT"
+  }
+}
