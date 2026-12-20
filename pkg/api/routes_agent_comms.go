@@ -50,6 +50,7 @@ import (
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
 	"github.com/matty-v/kyber/pkg/controllers/agent"
 	pkgruntimes "github.com/matty-v/kyber/pkg/runtimes"
+	"github.com/matty-v/kyber/pkg/telegrammenu"
 )
 
 const (
@@ -121,6 +122,18 @@ type commsChannelResponse struct {
 	// plane to hold the Discord token.
 	DiscordConnection *discordConnectionResponse `json:"discordConnection,omitempty"`
 	SlackConnection   *discordConnectionResponse `json:"slackConnection,omitempty"`
+
+	// ConsoleButton is Telegram-only (MAT-236): the state of the menu button
+	// that opens this agent's console page from the bot's chat. Absent when
+	// the agent has no bot.
+	ConsoleButton *consoleButtonResponse `json:"consoleButton,omitempty"`
+}
+
+// consoleButtonResponse reports whether the bot's allowed users have the
+// "Console" menu button. Status is active, pending or unavailable.
+type consoleButtonResponse struct {
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type discordConnectionResponse struct {
@@ -279,7 +292,11 @@ func (s *Server) secretData(ctx context.Context, name string) map[string][]byte 
 
 func (s *Server) telegramCommsState(ctx context.Context, ag *kyberv1.Agent, pod *corev1.Pod) commsChannelResponse {
 	enabled := ag.Spec.Secrets.TelegramEnabled
-	data := s.secretData(ctx, ag.Name+telegramSecretSuffix)
+	sec := s.telegramSecret(ctx, ag.Name)
+	var data map[string][]byte
+	if sec != nil {
+		data = sec.Data
+	}
 
 	resp := commsChannelResponse{
 		Channel:        commsChannelTelegram,
@@ -291,7 +308,59 @@ func (s *Server) telegramCommsState(ctx context.Context, ag *kyberv1.Agent, pod 
 	if pod != nil {
 		resp.PodRestartRequired = enabled != podHasContainer(pod, agent.TelegramSidecarContainerName)
 	}
+	if st := s.TelegramMenu.Status(ag, sec); st.State != "" {
+		resp.ConsoleButton = &consoleButtonResponse{Status: st.State, Detail: st.Detail}
+	}
 	return resp
+}
+
+// telegramSecret returns the agent's "<name>-telegram" Secret, or nil when it
+// does not exist or cannot be read.
+func (s *Server) telegramSecret(ctx context.Context, agentName string) *corev1.Secret {
+	sec := &corev1.Secret{}
+	key := types.NamespacedName{Name: agentName + telegramSecretSuffix, Namespace: s.Namespace}
+	// Uncached where possible: this is read straight after writes in the same
+	// request (the stored allowlist, the button record), and the informer
+	// cache can still be showing the object from before them.
+	var reader client.Reader = s.K8sClient
+	if s.APIReader != nil {
+		reader = s.APIReader
+	}
+	if err := reader.Get(ctx, key, sec); err != nil {
+		return nil
+	}
+	return sec
+}
+
+// telegramButtonBudget returns a context limiting how long one request spends
+// on the console button, however many Telegram calls it makes.
+func telegramButtonBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, telegrammenu.RequestBudget)
+}
+
+// syncTelegramConsoleButton brings the bot's "Console" menu button in line
+// with what was just stored (MAT-236). Best-effort: Telegram being slow or
+// unreachable must not fail the operator's request, and the leader's periodic
+// pass retries whatever is left. ctx must come from telegramButtonBudget.
+func (s *Server) syncTelegramConsoleButton(ctx context.Context, ag *kyberv1.Agent) {
+	if s.TelegramMenu == nil {
+		return
+	}
+	if err := s.TelegramMenu.Sync(ctx, ag); err != nil {
+		slog.Warn("comms: telegram console button not fully applied; will retry",
+			"agent", ag.Name, "error", err)
+	}
+}
+
+// removeTelegramConsoleButton takes the button away from the chats recorded on
+// sec, using the token in sec. It has to run while that token is still the
+// one stored: once the Secret is deleted or its token replaced, nothing can
+// speak for the old bot. ctx must come from telegramButtonBudget.
+func (s *Server) removeTelegramConsoleButton(ctx context.Context, sec *corev1.Secret) {
+	if s.TelegramMenu == nil || sec == nil {
+		return
+	}
+	s.TelegramMenu.Remove(ctx, sec)
 }
 
 func channelConnectionState(configured, restartRequired bool, pod *corev1.Pod, container, label string) *discordConnectionResponse {
@@ -346,7 +415,11 @@ func (s *Server) putTelegramComms(w http.ResponseWriter, r *http.Request, ag *ky
 	}
 
 	secretName := ag.Name + telegramSecretSuffix
-	existing := s.secretData(r.Context(), secretName)
+	previous := s.telegramSecret(r.Context(), ag.Name)
+	var existing map[string][]byte
+	if previous != nil {
+		existing = previous.Data
+	}
 	if req.BotToken == "" && len(existing[telegramTokenKey]) == 0 {
 		writeJSONErrorWithField(w, http.StatusBadRequest, "VALIDATION_ERROR",
 			"botToken is required — this agent has no stored Telegram token", "botToken")
@@ -385,6 +458,14 @@ func (s *Server) putTelegramComms(w http.ResponseWriter, r *http.Request, ag *ky
 		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to store bot token")
 		return
 	}
+	buttonCtx, cancelButton := telegramButtonBudget(r.Context())
+	defer cancelButton()
+	// A different bot is taking over. Its predecessor's buttons can only be
+	// removed with the predecessor's token, which now exists only in the copy
+	// read above.
+	if req.BotToken != "" && len(existing[telegramTokenKey]) > 0 && req.BotToken != string(existing[telegramTokenKey]) {
+		s.removeTelegramConsoleButton(buttonCtx, previous)
+	}
 
 	if err := s.patchAgentForComms(r.Context(), ag, func(a *kyberv1.Agent) {
 		a.Spec.Secrets.TelegramEnabled = true
@@ -401,6 +482,8 @@ func (s *Server) putTelegramComms(w http.ResponseWriter, r *http.Request, ag *ky
 		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to enable Telegram")
 		return
 	}
+
+	s.syncTelegramConsoleButton(buttonCtx, ag)
 
 	resp := s.telegramCommsState(r.Context(), ag, s.podForComms(r.Context(), ag.Name))
 	// The spec just changed; whatever the pod has is by definition stale until
@@ -424,6 +507,12 @@ func (s *Server) deleteTelegramComms(w http.ResponseWriter, r *http.Request, ag 
 		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to disable Telegram")
 		return
 	}
+
+	// Take the console button off the bot while its token is still here to do
+	// it with. Best-effort: a button that outlives this is only a link.
+	buttonCtx, cancelButton := telegramButtonBudget(r.Context())
+	defer cancelButton()
+	s.removeTelegramConsoleButton(buttonCtx, s.telegramSecret(r.Context(), ag.Name))
 
 	// Drop the stored token too — "disable" should not leave a live bot token
 	// sitting in the cluster. The Secret holds nothing else.

@@ -1476,6 +1476,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		hold.uid = agent.UID
 		hold.secrets = createdSecrets
 	}
+	if req.Secrets.TelegramEnabled && hold == nil {
+		// Give the new agent's bot its console button (MAT-236). A held
+		// import is skipped: it is not an agent yet. Sync leaves held agents
+		// alone too, so the leader's pass sets it once the hold is released.
+		buttonCtx, cancelButton := telegramButtonBudget(r.Context())
+		s.syncTelegramConsoleButton(buttonCtx, agent)
+		cancelButton()
+	}
 	completeManagementMutation(r, "lifecycle:write")
 	writeJSON(w, http.StatusCreated, agentToResponse(agent))
 }

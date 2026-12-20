@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- Add a "Console" menu button to every agent's Telegram bot. In the bot's private chat with each allowed user, it opens that agent's page in the Kyber console inside Telegram, using the console's normal sign-in. There is no setting; it requires `api.publicURL` to be an `https://` URL. The Telegram channel in the comms API gains an optional `consoleButton` (`active`, `pending` or `unavailable`), shown on the Comms tab. Upgrade note: existing bots get the button automatically when the new control plane starts, and the control plane now needs outbound HTTPS access to `api.telegram.org` (previously only the agent's Telegram sidecar did). Without that access nothing else is affected and the button stays `pending`. See [the comms guide](docs/agents-comms.md#console-button-in-telegram) (MAT-236).
+
 - Show an agent's native subagents live in the console: the Activity section lists each running subagent with its type, task, state, elapsed time and tool calls, and a row opens a read-only peek of that subagent's steps as it works. Available for Claude Code agents to viewers with transcript access (MAT-231).
 
 - Add read-only API endpoints for an agent's native subagents while they run: `GET /api/v1/agents/{name}/subagents` (the list) and `GET /api/v1/agents/{name}/subagents/{id}/steps` (one subagent's steps), each with a streamed mode (`stream=1`) that is audited once per viewing session. They require `transcripts:read` on the agent and are available for Claude Code agents; other runtimes answer "not reported by runtime". The transcript pruner no longer deletes the files of the session in use (MAT-231).

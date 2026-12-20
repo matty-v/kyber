@@ -291,6 +291,7 @@ function TelegramCard({
           </div>
 
         {channel?.podRestartRequired && <RestartNotice onRestartPod={onRestartPod} />}
+        {channel?.consoleButton && <ConsoleButtonStatus button={channel.consoleButton} />}
       </div>
 
       <ConfirmDialog
@@ -309,6 +310,29 @@ function TelegramCard({
         }}
       />
     </Card>
+  )
+}
+
+/**
+ * One line on the bot's "Console" menu button (MAT-236), which opens this
+ * agent's console page inside Telegram. The API omits the field until a bot is
+ * configured, and writes `detail` for the two states that need explaining.
+ */
+function ConsoleButtonStatus({ button }: { button: NonNullable<CommsChannel['consoleButton']> }) {
+  const labels: Record<typeof button.status, string> = {
+    active: 'on',
+    pending: 'waiting',
+    unavailable: 'not available',
+  }
+  const explanation =
+    button.status === 'active'
+      ? "Tap “Console” next to the message box in the bot's chat to open this agent here."
+      : button.detail
+  return (
+    <p className="text-xs text-text-muted">
+      <span className="font-medium text-text-primary">Console button: {labels[button.status]}.</span>
+      {explanation && <> {explanation}</>}
+    </p>
   )
 }
 

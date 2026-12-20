@@ -3652,6 +3652,22 @@ components:
           $ref: '#/components/schemas/DiscordConnection'
         slackConnection:
           $ref: '#/components/schemas/DiscordConnection'
+        consoleButton:
+          type: object
+          description: >-
+            Telegram only; absent until the agent has a Telegram bot configured.
+            State of the "Console" menu button on the agent's bot, which opens
+            the agent's page in the Kyber console inside Telegram. active: every
+            allowed user has the button. pending: Telegram has not accepted it
+            for every allowed user yet; Kyber retries. unavailable: this
+            installation has no public HTTPS address to open.
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [active, pending, unavailable]
+            detail:
+              type: string
 
     CommsListResponse:
       type: object

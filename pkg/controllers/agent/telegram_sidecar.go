@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"context"
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -21,6 +24,18 @@ const (
 	TelegramAllowedUserIDsKey = "allowed-user-ids"
 	TelegramWebhookSecretKey  = "webhook-secret"
 )
+
+// TelegramMenuRemover takes the console menu button off the chats recorded on
+// an agent's Telegram Secret. Implemented by pkg/telegrammenu; declared here so
+// this package does not import it.
+type TelegramMenuRemover interface {
+	Remove(ctx context.Context, sec *corev1.Secret)
+}
+
+// telegramMenuRemoveBudget bounds the Telegram calls made while deleting an
+// agent. Short on purpose: it runs inside the reconcile worker, so a hung
+// Telegram holds up every other agent for this long.
+const telegramMenuRemoveBudget = 4 * time.Second
 
 // DefaultTelegramAction is the instruction an agent receives with each inbound
 // Telegram message. It lives here rather than in pkg/api for the same reason

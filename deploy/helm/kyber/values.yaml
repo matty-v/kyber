@@ -115,7 +115,9 @@ api:
   # The control plane rejects all requests when this is unset.
   apiKey: ""
   # publicURL: externally-reachable HTTPS URL for this Kyber instance.
-  # Used to render inbound-binding webhook URLs shown in the PWA/API.
+  # Used to render inbound-binding webhook URLs shown in the PWA/API, and as
+  # the console address the "Console" menu button on each agent's Telegram
+  # bot opens (docs/agents-comms.md). The button needs an https:// URL.
   # Example: "https://kyber.your-tailnet.ts.net"
   publicURL: ""
   # Defensive limits for authenticated, per-agent opt-in request/reply.

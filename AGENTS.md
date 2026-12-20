@@ -703,6 +703,23 @@ forwarder (`docs/architecture/status-pipeline.md`).
 See § 1.4. Outcomes (`dispatched` | `dropped` + reason) land on the Agent CR;
 debug/replay/rotation surfaces are `pkg/api/routes_inbound_{debug,replay,...}.go`.
 
+### Control plane → Telegram (console menu button, MAT-236)
+`pkg/telegrammenu` is the ONLY control-plane code that calls Telegram; message
+traffic stays in the sidecar. It sets a per-chat "Console" menu button
+(`setChatMenuButton`, `chat_id` = allowed user ID) opening
+`KYBER_PUBLIC_URL/agents/<name>` (HTTPS only, else no button), and records what
+it set in the `kyber.io/telegram-console-button` annotation on the
+`<agent>-telegram` Secret, so a steady state makes no calls. Call sites: comms
+PUT/DELETE (`pkg/api/routes_agent_comms.go`), agent creation
+(`pkg/api/routes_agents.go`), the delete finalizer
+(`pkg/controllers/agent/reconciler.go`), and a leader-only startup + 5-minute
+pass registered in `cmd/control-plane/main.go`. Every call is best-effort and
+time-boxed (8 s per API request, 4 s in the finalizer): Telegram being down must never fail an
+operator action. Agents under an archive hold are skipped. The record is written with an
+optimistic lock and Secrets are read uncached (`Syncer.Reader`), because a
+sync usually runs in the request that just wrote the Secret. Operator doc:
+`docs/agents-comms.md`.
+
 ### Build → deploy (code → cluster)
 Push to `main` → `.github/workflows/build.yml` (path-filtered, per-image jobs)
 → GHCR `:latest` + `:<sha>` for explicitly configured development consumers.
@@ -875,6 +892,11 @@ Full living list: `docs/contributing/reviewing.md` (append-on-discovery). Highes
     never every registered provider's codes. Do not inject a transcript pruner
     when the runtime has no declared transcript root; empty env paths fall back
     to the script's historical Claude defaults.
+21. **Telegram console-button removal needs the OLD bot token.** `Remove` must
+    run before the `<agent>-telegram` Secret is deleted, and on a token
+    replacement with the Secret copy read before the write; afterwards nothing
+    can speak for that bot. Bot API URLs contain the token: never log or `%w`
+    a request URL or a raw `*url.Error` (`withoutURL` in `client.go`).
 
 ---
 

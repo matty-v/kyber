@@ -252,6 +252,10 @@ type AgentReconciler struct {
 	// SlackSidecarImage is the Slack Socket Mode MCP sidecar image.
 	SlackSidecarImage string
 
+	// TelegramMenu removes the "Console" menu button from an agent's Telegram
+	// bot before the agent's bot token is deleted (MAT-236). Nil skips it.
+	TelegramMenu TelegramMenuRemover
+
 	// TelegramDefaultAllowedUserIDs is a comma-separated list of Telegram user
 	// IDs an install trusts by default (chart value
 	// `telegram.defaultAllowedUserIds`, env KYBER_TELEGRAM_DEFAULT_ALLOWED_USER_IDS).
@@ -1915,6 +1919,15 @@ func (r *AgentReconciler) handleDeletion(ctx context.Context, agent *kyberv1.Age
 	}
 	for i := range secretList.Items {
 		sec := &secretList.Items[i]
+		if r.TelegramMenu != nil && sec.Name == agent.Name+"-telegram" {
+			// The token in this Secret is the only thing that can take the
+			// console button off the bot, so this has to come first.
+			// Time-boxed and best-effort: an unreachable Telegram must not
+			// hold up deletion, and a leftover button is only a link.
+			removeCtx, cancel := context.WithTimeout(ctx, telegramMenuRemoveBudget)
+			r.TelegramMenu.Remove(removeCtx, sec)
+			cancel()
+		}
 		if err := r.Delete(ctx, sec); err != nil && !errors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("deleting secret %s: %w", sec.Name, err)
 		}
