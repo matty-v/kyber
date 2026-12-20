@@ -280,8 +280,89 @@ Failure behavior:
   accepted report. A sidecar that is not listening yet is retried after one
   minute, three times, then at the normal interval.
 
-Codex's source (the app-server `account/rateLimits/read` call) ships
-separately; until it does, Codex agents post nothing.
+The consent check (step 1), the POST, the 502 back-off, the retry of a
+sidecar that is not listening yet and the log-once behavior are
+`pkg/subscriptionlimits/collector`, which both runtimes' collectors use, so
+they behave the same in both. Each runtime supplies only its own read.
+
+#### Codex source
+
+The Codex source is a goroutine in `kyber-codex-reporter`
+(`cmd/codex-reporter/limits.go`), the reporter `start-codex.sh` already
+starts outside the agent's tmux session. It uses the same schedule and
+environment variables as the Claude source (first poll after 45 seconds, then
+every 5 minutes, idle or not). Each poll:
+
+1. Asks whether the operator allows collection, exactly as in step 1 of the
+   Claude source. While collection is off no `codex` process is started.
+2. Starts a short-lived `codex app-server --listen stdio://` in its own
+   process group, completes the `initialize` / `initialized` handshake, and
+   kills the process group when the exchange ends. The whole exchange has a
+   45-second timeout. This is the same supported protocol and process shape
+   the reporter's model-catalog discovery uses.
+3. Calls `account/read` with `{"refreshToken": false}`. Unless the account's
+   `type` is `chatgpt` and it has an `email`, the poll ends there and the
+   rate-limits call is not made: an API-key login answers `apiKey` and a
+   signed-out CLI answers a null account.
+4. Calls `account/rateLimits/read` (no parameters) and maps the answer:
+
+   | Codex window `windowDurationMins` | Wire `kind` | Wire `scope` |
+   |---|---|---|
+   | `300` | `session` | none for the default bucket, else the limit's name |
+   | `10080` | `weekly` | none for the default bucket, else the limit's name |
+   | any other number N | `other` | `N min`, prefixed with `<limit name>: ` outside the default bucket |
+   | null | `other` | `unknown window`, prefixed the same way |
+
+   `usedPercent` becomes `percentUsed`, `resetsAt` (Unix seconds) becomes an
+   RFC 3339 `resetsAt` and is left out when null, and the duration becomes
+   `windowMinutes`. The `primary` and `secondary` slots are each classified by
+   their duration, never by position: a weekly-only plan reports its weekly
+   window as `primary` with a null `secondary` (seen live on Codex 0.171.0).
+   `rateLimits` is the default bucket (limit id `codex`).
+   `rateLimitsByLimitId` repeats it under that id, so that entry is skipped;
+   every other entry is an additional limit whose windows are scoped by its
+   `limitName`, else its limit id. A window without a percentage is left out.
+   The provider is `openai`; the plan is the account's `planType` (else the
+   default bucket's) as a display label ("prolite" becomes "Prolite").
+
+Only the provider, the account email and plan, and the limits leave the pod.
+The same answers also carry `credits`, `rateLimitResetCredits`, `accountId`,
+`userId` and workspace routing; none of them is decoded or forwarded.
+
+The collector is not started at all for an agent that cannot have a ChatGPT
+subscription: one with a `spec.inference` override (`KYBER_INFERENCE_BASE_URL`
+is set) or an API key (`OPENAI_API_KEY` is set), the same two variables
+`start-codex.sh` branches on. The environment is checked as well as
+`account/read` because an `auth.json` left on the persistent volume by an
+earlier ChatGPT sign-in would still answer `chatgpt` for an agent that has
+since moved to its own endpoint.
+
+The exchange is invisible to the agent:
+
+- It is a separate process over stdio. It never connects to the running
+  session's `app-server-control.sock`, so the agent's app-server, its threads
+  and the native work inventory (`pkg/tokenreport/codex_work.go`, which lists
+  the threads loaded in that daemon) never see it.
+- It sends only `initialize`, `initialized`, `account/read` and
+  `account/rateLimits/read`. It starts, resumes or reads no thread and no
+  turn, so no model request is made and no rollout file is written under
+  `$CODEX_HOME/sessions`. Every Codex activity and token signal (the token
+  snapshot, usage events, the rollout activity detector) reads only those
+  rollout files. The model-catalog discovery has run the same process and
+  handshake at boot and hourly without producing one.
+- `refreshToken: false` asks `account/read` not to refresh the sign-in. If
+  Codex itself refreshes an expired token for the rate-limits call, the
+  reporter's credential syncer pushes the new `auth.json` to the Secret, as
+  it does for any refresh the CLI performs.
+
+Failure behavior, beyond the shared behavior described for the Claude source:
+not a ChatGPT account, no email, a JSON-RPC error from either call (for
+example `-32600` "authentication required"), a `usageUnavailable` answer, an
+answer with no windows, an app-server that does not start or times out:
+nothing is posted, and the reason is logged once when the state is entered, to
+`/persist/var/log/kyber-codex-reporter.log` with the prefix
+`codex-reporter: subscription limits:`. JSON-RPC errors are logged by code
+only. The log never contains the account email or any app-server answer.
 
 The only remaining direct-to-control-plane path from an agent pod is
 `start-claude.sh`'s boot-time OAuth push, which runs before the sidecar
