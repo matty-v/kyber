@@ -35,9 +35,10 @@ func WithLimitStore(store limitstore.Store) InternalServerOption {
 //
 // Returns 204 on success, 400 for a malformed report, 403 when the operator
 // turned subscription usage storage off for the Agent (the stored reading is
-// deleted as well), 404 when the Agent does not exist, 409 while it is being deleted, 413 for an oversized body, 422
-// when its runtime does not declare subscription-limits, and 503 when the
-// store or the Agent registry is unavailable.
+// deleted as well), 404 when the Agent does not exist, 409 while it is being
+// deleted, 413 for an oversized body, 422 when its runtime does not declare
+// subscription-limits, and 503 when the store or the Agent registry is
+// unavailable.
 func (s *InternalServer) handleSubscriptionLimitsPost(w http.ResponseWriter, r *http.Request, agentName string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
