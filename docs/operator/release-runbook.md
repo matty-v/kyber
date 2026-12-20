@@ -13,6 +13,12 @@ check or rollout passed.
 
 ## Before cutting the tag
 
+The proposed next release has a [complete change checklist and smoke plan](../releases/v1.10.0-checklist.md).
+Its [runner](../../scripts/release/README.md) validates the pinned commit inventory,
+executes source/read-only checks and records evidence for agent-driven acceptance.
+Preparing the plan is not release approval; incomplete, blocked or stale cases
+must remain visible before dispatching this workflow.
+
 1. Fetch main and tags. Identify the latest **Kyber** release (`vX.Y.Z`), keeping
    the independently versioned `pwa-views/vX.Y.Z` tags out of the comparison.
 2. Review all commits since that release against code, migration requirements,
@@ -89,7 +95,7 @@ TCK, and independent-client evidence; see
 
 After the GitHub Release:
 
-- `publish-chart` checks chart version parity, stamps all nine release image
+- `publish-chart` checks chart version parity, stamps all ten release image
   tags into the packaged values, verifies Helm rendering, and publishes
   `oci://ghcr.io/matty-v/charts/kyber` at `X.Y.Z`. The source values keep their
   deliberate empty-image guards. An already-published chart version is skipped.

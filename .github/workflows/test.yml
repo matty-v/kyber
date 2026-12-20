@@ -160,6 +160,9 @@ jobs:
       - name: OpenRouter task qualification fixture
         run: python3 -m unittest discover -s scripts/devenv -p 'test_qualify_openrouter_task_contract.py'
 
+      - name: Release smoke ledger safeguards
+        run: python3 -m unittest discover -s scripts/release -p 'test_*.py'
+
       - name: Lint
         if: needs.changes.outputs.go == 'true'
         run: make lint
