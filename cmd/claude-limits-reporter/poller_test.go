@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/matty-v/kyber/pkg/subscriptionlimits"
+	"github.com/matty-v/kyber/pkg/subscriptionlimits/collector"
 )
 
 const fixtureEmail = "Operator@Example.com"
@@ -104,15 +105,9 @@ func newTestPoller(t *testing.T, cli *fakeCLI, statuses ...int) (*poller, *fakeS
 	srv := httptest.NewServer(sidecar)
 	t.Cleanup(srv.Close)
 	var logs []string
-	p := &poller{
-		run:        cli.run,
-		workDir:    "/neutral",
-		sidecarURL: srv.URL,
-		client:     srv.Client(),
-		interval:   5 * time.Minute,
-		envEnabled: true,
-		logf:       func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
-	}
+	p := newPoller(collector.Config{Interval: 5 * time.Minute, SidecarURL: srv.URL, EnvEnabled: true},
+		cli.run, "/neutral", func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+	p.Client = srv.Client()
 	return p, sidecar, &logs
 }
 
@@ -172,8 +167,8 @@ func TestCycleMapsUsageReport(t *testing.T) {
 			cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, tc.usage)}
 			p, sidecar, _ := newTestPoller(t, cli)
 
-			if delay := p.cycle(context.Background()); delay != p.interval {
-				t.Fatalf("next delay = %s, want the interval %s", delay, p.interval)
+			if delay := p.Cycle(context.Background()); delay != p.Interval {
+				t.Fatalf("next delay = %s, want the interval %s", delay, p.Interval)
 			}
 			if len(sidecar.bodies) != 1 {
 				t.Fatalf("posted %d reports, want 1", len(sidecar.bodies))
@@ -201,7 +196,7 @@ func TestCycleMapsUsageReport(t *testing.T) {
 func TestCycleUsesTheSafeInvocationFromANeutralDirectory(t *testing.T) {
 	cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
 	p, _, _ := newTestPoller(t, cli)
-	p.cycle(context.Background())
+	p.Cycle(context.Background())
 
 	wantCalls := [][]string{
 		{"auth", "status"},
@@ -232,7 +227,7 @@ func TestCyclePlanFallsBackToSubscriptionType(t *testing.T) {
 		usage: fixture(t, "usage_weekly.jsonl"),
 	}
 	p, sidecar, _ := newTestPoller(t, cli)
-	p.cycle(context.Background())
+	p.Cycle(context.Background())
 	if len(sidecar.bodies) != 1 {
 		t.Fatalf("posted %d reports, want 1", len(sidecar.bodies))
 	}
@@ -281,7 +276,7 @@ func TestCyclePostsNothingAndLogsOnce(t *testing.T) {
 			p, sidecar, logs := newTestPoller(t, cli)
 
 			for i := 0; i < 3; i++ {
-				if delay := p.cycle(context.Background()); delay != p.interval {
+				if delay := p.Cycle(context.Background()); delay != p.Interval {
 					t.Fatalf("cycle %d: next delay = %s, want the interval", i, delay)
 				}
 			}
@@ -308,14 +303,14 @@ func TestLogsNeverContainTheEmailOrTheCommandOutput(t *testing.T) {
 	cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
 	p, _, logs := newTestPoller(t, cli, http.StatusNoContent, http.StatusBadGateway, http.StatusBadRequest, http.StatusNoContent)
 	for i := 0; i < 4; i++ {
-		p.cycle(context.Background())
+		p.Cycle(context.Background())
 	}
 	// Then walk through the read-side states too.
 	cli.usage = fixture(t, "usage_no_report.jsonl")
-	p.cycle(context.Background())
+	p.Cycle(context.Background())
 	cli.usageErr = errors.New("exit status 1")
 	cli.usage = nil
-	p.cycle(context.Background())
+	p.Cycle(context.Background())
 
 	if len(*logs) < 5 {
 		t.Fatalf("expected a log line per state change, got %q", *logs)
@@ -346,7 +341,7 @@ func TestSidecarRefusalBackOff(t *testing.T) {
 		time.Hour, time.Hour,
 	}
 	for i, wantDelay := range want {
-		if got := p.cycle(context.Background()); got != wantDelay {
+		if got := p.Cycle(context.Background()); got != wantDelay {
 			t.Fatalf("after %d consecutive 502s: next delay = %s, want %s", i+1, got, wantDelay)
 		}
 	}
@@ -358,16 +353,13 @@ func TestSidecarRefusalBackOff(t *testing.T) {
 	sidecar.mu.Lock()
 	sidecar.statuses = []int{http.StatusNoContent}
 	sidecar.mu.Unlock()
-	if got := p.cycle(context.Background()); got != p.interval {
+	if got := p.Cycle(context.Background()); got != p.Interval {
 		t.Fatalf("after success: next delay = %s, want the interval", got)
-	}
-	if p.refusals != 0 || p.postFailures != 0 {
-		t.Fatalf("counters not reset: refusals=%d postFailures=%d", p.refusals, p.postFailures)
 	}
 	sidecar.mu.Lock()
 	sidecar.statuses = []int{http.StatusBadGateway}
 	sidecar.mu.Unlock()
-	if got := p.cycle(context.Background()); got != p.interval {
+	if got := p.Cycle(context.Background()); got != p.Interval {
 		t.Fatalf("first 502 after a success: next delay = %s, want the interval", got)
 	}
 }
@@ -378,11 +370,11 @@ func TestSidecarUnreachableRetriesSoonerAFewTimes(t *testing.T) {
 	// A sidecar that is not listening yet (boot) or has gone away.
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
-	p.sidecarURL = closed.URL
+	p.SidecarURL = closed.URL
 
 	want := []time.Duration{time.Minute, time.Minute, time.Minute, 5 * time.Minute, 5 * time.Minute}
 	for i, wantDelay := range want {
-		if got := p.cycle(context.Background()); got != wantDelay {
+		if got := p.Cycle(context.Background()); got != wantDelay {
 			t.Fatalf("failure %d: next delay = %s, want %s", i+1, got, wantDelay)
 		}
 	}
@@ -420,12 +412,12 @@ func TestConsentCheckGatesEveryCycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
 			p, sidecar, logs := newTestPoller(t, cli)
-			p.envEnabled = tc.envEnabled
+			p.EnvEnabled = tc.envEnabled
 			sidecar.setCheck(tc.checkStatus, tc.checkBody)
 
 			const cycles = 3
 			for i := 0; i < cycles; i++ {
-				if delay := p.cycle(context.Background()); delay != p.interval {
+				if delay := p.Cycle(context.Background()); delay != p.Interval {
 					t.Fatalf("cycle %d: next delay = %s, want the interval", i, delay)
 				}
 			}
@@ -464,9 +456,9 @@ func TestConsentCheckUnreachableFallsBackToEnv(t *testing.T) {
 		p, _, _ := newTestPoller(t, cli)
 		closed := httptest.NewServer(http.NotFoundHandler())
 		closed.Close()
-		p.sidecarURL = closed.URL
-		p.envEnabled = envEnabled
-		p.cycle(context.Background())
+		p.SidecarURL = closed.URL
+		p.EnvEnabled = envEnabled
+		p.Cycle(context.Background())
 		if ran := len(cli.calls) > 0; ran != envEnabled {
 			t.Fatalf("env enabled=%v: CLI ran=%v", envEnabled, ran)
 		}
@@ -480,10 +472,10 @@ func TestOptOutAndBackInWithoutRestart(t *testing.T) {
 	cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
 	p, sidecar, logs := newTestPoller(t, cli)
 	// Booted while opted out: the env says off too.
-	p.envEnabled = false
+	p.EnvEnabled = false
 	sidecar.setCheck(0, `{"enabled":false}`)
 	for i := 0; i < 3; i++ {
-		if delay := p.cycle(context.Background()); delay != p.interval {
+		if delay := p.Cycle(context.Background()); delay != p.Interval {
 			t.Fatalf("off cycle %d: next delay = %s, want the interval (no back-off growth)", i, delay)
 		}
 	}
@@ -492,14 +484,14 @@ func TestOptOutAndBackInWithoutRestart(t *testing.T) {
 	}
 
 	sidecar.setCheck(0, `{"enabled":true}`)
-	p.cycle(context.Background())
+	p.Cycle(context.Background())
 	if len(cli.calls) != 2 || len(sidecar.bodies) != 1 {
 		t.Fatalf("after opting in: CLI calls = %d, posts = %d; want 2 and 1", len(cli.calls), len(sidecar.bodies))
 	}
 
 	sidecar.setCheck(0, `{"enabled":false}`)
-	p.cycle(context.Background())
-	p.cycle(context.Background())
+	p.Cycle(context.Background())
+	p.Cycle(context.Background())
 	if len(cli.calls) != 2 || len(sidecar.bodies) != 1 {
 		t.Fatalf("after opting out again: CLI calls = %d, posts = %d; want still 2 and 1", len(cli.calls), len(sidecar.bodies))
 	}
@@ -521,15 +513,22 @@ func TestOptOutAndBackInWithoutRestart(t *testing.T) {
 func TestOptOutClearsRefusalBackOff(t *testing.T) {
 	cli := &fakeCLI{auth: fixture(t, "auth_subscription.json"), usage: fixture(t, "usage_weekly.jsonl")}
 	p, sidecar, _ := newTestPoller(t, cli, http.StatusBadGateway)
+	var delay time.Duration
 	for i := 0; i < 4; i++ {
-		p.cycle(context.Background())
+		delay = p.Cycle(context.Background())
 	}
-	if p.refusals != 4 {
-		t.Fatalf("refusals = %d, want 4", p.refusals)
+	if delay != 4*p.Interval {
+		t.Fatalf("after four 502s: delay = %s, want a grown back-off of %s", delay, 4*p.Interval)
 	}
 	sidecar.setCheck(0, `{"enabled":false}`)
-	if delay := p.cycle(context.Background()); delay != p.interval || p.refusals != 0 {
-		t.Fatalf("off cycle: delay = %s, refusals = %d; want the interval and 0", delay, p.refusals)
+	if delay := p.Cycle(context.Background()); delay != p.Interval {
+		t.Fatalf("off cycle: delay = %s, want the interval", delay)
+	}
+	// The refusal count is gone: the first 502 after opting back in waits
+	// the plain interval again.
+	sidecar.setCheck(0, `{"enabled":true}`)
+	if delay := p.Cycle(context.Background()); delay != p.Interval {
+		t.Fatalf("first 502 after opting back in: delay = %s, want the interval", delay)
 	}
 }
 
@@ -547,8 +546,8 @@ func TestCollectionEnabled(t *testing.T) {
 		{"0", true},
 	}
 	for _, tc := range tests {
-		if got := collectionEnabled(tc.value); got != tc.want {
-			t.Errorf("collectionEnabled(%q) = %v, want %v", tc.value, got, tc.want)
+		if got := collector.EnabledFromEnv(tc.value); got != tc.want {
+			t.Errorf("collector.EnabledFromEnv(%q) = %v, want %v", tc.value, got, tc.want)
 		}
 	}
 }
@@ -615,7 +614,7 @@ cat "` + mustAbs(t, "testdata/usage_weekly.jsonl") + `"
 	p, sidecar, _ := newTestPoller(t, cli)
 	p.run = execRunner(fake)
 	p.workDir = work
-	if delay := p.cycle(context.Background()); delay != p.interval {
+	if delay := p.Cycle(context.Background()); delay != p.Interval {
 		t.Fatalf("next delay = %s", delay)
 	}
 	if len(sidecar.bodies) != 1 {
@@ -678,8 +677,8 @@ func TestCappedBufferKeepsOnlyTheLimit(t *testing.T) {
 
 func TestDisplayPlan(t *testing.T) {
 	for in, want := range map[string]string{"max_20x": "Max 20x", "pro": "Pro", "max": "Max", "": "", "team-premium": "Team premium"} {
-		if got := displayPlan(in); got != want {
-			t.Errorf("displayPlan(%q) = %q, want %q", in, got, want)
+		if got := collector.DisplayPlan(in); got != want {
+			t.Errorf("collector.DisplayPlan(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

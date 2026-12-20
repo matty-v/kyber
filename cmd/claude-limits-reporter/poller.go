@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -16,6 +14,7 @@ import (
 	"time"
 
 	"github.com/matty-v/kyber/pkg/subscriptionlimits"
+	"github.com/matty-v/kyber/pkg/subscriptionlimits/collector"
 )
 
 const (
@@ -25,20 +24,6 @@ const (
 	// maxCommandOutput bounds what is kept of a CLI call's stdout. The usage
 	// call prints a few JSON lines of roughly 10 KiB each.
 	maxCommandOutput = 4 << 20
-
-	// After this many consecutive 502s from the sidecar (the control plane
-	// refused the report, for example because the agent is opted out, or is
-	// unreachable) the poller doubles its wait each cycle up to maxBackoff.
-	refusalThreshold = 3
-	maxBackoff       = time.Hour
-
-	// consentTimeout bounds the per-cycle "is collection enabled" question.
-	consentTimeout = 5 * time.Second
-
-	// A sidecar that is still binding at boot is retried sooner than a full
-	// interval, a few times.
-	quickRetryDelay = time.Minute
-	quickRetries    = 3
 )
 
 // usageArgs is the one supported way to read the usage report without
@@ -218,7 +203,7 @@ func mapLimits(raw []json.RawMessage) []subscriptionlimits.Limit {
 				limit.Scope = kind + ": " + name
 			}
 		}
-		limit.Scope = truncate(limit.Scope, subscriptionlimits.MaxScopeLength)
+		limit.Scope = collector.Truncate(limit.Scope, subscriptionlimits.MaxScopeLength)
 		if resetsAt, err := time.Parse(time.RFC3339Nano, in.ResetsAt); err == nil && !resetsAt.IsZero() {
 			resetsAt = resetsAt.UTC()
 			limit.ResetsAt = &resetsAt
@@ -246,172 +231,19 @@ func scopeName(raw json.RawMessage) string {
 	return ""
 }
 
-// truncate cuts s to at most max bytes without splitting a UTF-8 sequence.
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	cut := max
-	for cut > 0 && s[cut]&0xC0 == 0x80 {
-		cut--
-	}
-	return s[:cut]
-}
-
-// poller runs one read-map-post cycle at a time.
+// poller is the Claude Code reader behind the shared collector: the
+// collector asks for consent, posts and backs off; read supplies the report.
 type poller struct {
-	run        commandRunner
-	workDir    string
-	sidecarURL string
-	client     *http.Client
-	interval   time.Duration
-	logf       func(format string, args ...any)
-
-	// envEnabled is the boot-time KYBER_SUBSCRIPTION_USAGE value. It is only
-	// the fallback for a cycle whose consent check got no usable answer.
-	envEnabled bool
-	// lastConsent is the previous cycle's consent outcome, so each outcome
-	// is logged when it is entered, not every cycle.
-	lastConsent string
-
-	// lastState makes logging edge-triggered: a state is logged when it is
-	// entered, not on every cycle it persists.
-	lastState string
-	// postFailures counts consecutive failed posts; refusals counts
-	// consecutive 502s among them.
-	postFailures int
-	refusals     int
+	*collector.Collector
+	run     commandRunner
+	workDir string
 }
 
-// note logs msg only when the poller's state changes.
-func (p *poller) note(state, msg string) {
-	if p.lastState == state {
-		return
-	}
-	p.lastState = state
-	p.logf("%s", msg)
-}
-
-// cycle does one poll and returns how long to wait before the next one.
-func (p *poller) cycle(ctx context.Context) time.Duration {
-	if !p.allowed(ctx) {
-		// Opted out: run nothing at all, and start from a clean slate when
-		// collection comes back.
-		p.postFailures, p.refusals = 0, 0
-		p.lastState = ""
-		return p.interval
-	}
-	report, state, msg := p.read(ctx)
-	if report == nil {
-		p.note(state, msg)
-		return p.interval
-	}
-	status, err := p.post(ctx, report)
-	if err == nil {
-		p.postFailures, p.refusals = 0, 0
-		p.note("reporting", fmt.Sprintf("reporting subscription limits (%d limits)", len(report.Limits)))
-		return p.interval
-	}
-	p.postFailures++
-	if status == http.StatusBadGateway {
-		p.refusals++
-		p.note("refused", "the status sidecar answered 502 (the control plane refused the report or is unreachable); backing off while it lasts")
-		return p.refusalDelay()
-	}
-	p.refusals = 0
-	p.note("post-failed", fmt.Sprintf("posting to the status sidecar failed: %v", err))
-	if p.postFailures <= quickRetries && quickRetryDelay < p.interval {
-		return quickRetryDelay
-	}
-	return p.interval
-}
-
-// Consent outcomes, as kept in lastConsent.
-const (
-	consentEnabled     = "enabled"
-	consentDisabled    = "disabled"
-	consentFallbackOn  = "fallback-on"
-	consentFallbackOff = "fallback-off"
-)
-
-// allowed asks, before anything else in a cycle, whether the operator allows
-// collection for this agent. The control plane's answer (through the sidecar)
-// is authoritative, so opting out or back in takes effect on the next cycle
-// with no pod restart. Without a usable answer (an older control plane or
-// sidecar, the sidecar not listening, a malformed body) the boot-time
-// KYBER_SUBSCRIPTION_USAGE value decides.
-func (p *poller) allowed(ctx context.Context) bool {
-	enabled, err := p.askEnabled(ctx)
-	var outcome, msg string
-	switch {
-	case err == nil && enabled:
-		outcome = consentEnabled
-		if p.lastConsent == consentDisabled || p.lastConsent == consentFallbackOff {
-			msg = "subscription usage collection is on for this agent; polling"
-		}
-	case err == nil:
-		outcome = consentDisabled
-		msg = "subscription usage collection is off for this agent; not polling until it is turned on"
-	case p.envEnabled:
-		outcome = consentFallbackOn
-		msg = fmt.Sprintf("could not ask whether collection is enabled (%v); polling, as KYBER_SUBSCRIPTION_USAGE is not off", err)
-	default:
-		outcome = consentFallbackOff
-		msg = fmt.Sprintf("could not ask whether collection is enabled (%v); not polling, as KYBER_SUBSCRIPTION_USAGE is off", err)
-	}
-	if outcome != p.lastConsent {
-		p.lastConsent = outcome
-		if msg != "" {
-			p.logf("%s", msg)
-		}
-	}
-	return outcome == consentEnabled || outcome == consentFallbackOn
-}
-
-// askEnabled GETs the sidecar's /subscription-limits. Only a 200 whose body
-// has a boolean "enabled" is an answer; everything else is an error. Error
-// text names a status or a failure class only, so a persisting failure maps
-// to one log line.
-func (p *poller) askEnabled(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, consentTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.sidecarURL+"/subscription-limits", nil)
-	if err != nil {
-		return false, errors.New("invalid sidecar URL")
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return false, errors.New("the status sidecar did not answer")
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("the status sidecar answered %d", resp.StatusCode)
-	}
-	var answer struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if err != nil || json.Unmarshal(body, &answer) != nil || answer.Enabled == nil {
-		return false, errors.New("the answer was not readable")
-	}
-	return *answer.Enabled, nil
-}
-
-// refusalDelay is the interval until refusalThreshold consecutive 502s, then
-// doubles per further 502 up to maxBackoff.
-func (p *poller) refusalDelay() time.Duration {
-	limit := maxBackoff
-	if limit < p.interval {
-		limit = p.interval
-	}
-	delay := p.interval
-	for i := refusalThreshold; i <= p.refusals && delay < limit; i++ {
-		delay *= 2
-	}
-	if delay > limit {
-		delay = limit
-	}
-	return delay
+// newPoller wires the reader into a shared collector.
+func newPoller(cfg collector.Config, run commandRunner, workDir string, logf func(format string, args ...any)) *poller {
+	p := &poller{run: run, workDir: workDir}
+	p.Collector = collector.New(cfg, p.read, logf)
+	return p
 }
 
 // read asks the CLI for the account and the usage report. It returns a nil
@@ -461,46 +293,8 @@ func (p *poller) read(ctx context.Context) (*subscriptionlimits.Report, string, 
 		Provider: subscriptionlimits.ProviderAnthropic,
 		Account: subscriptionlimits.Account{
 			Email: email,
-			Plan:  truncate(displayPlan(plan), subscriptionlimits.MaxPlanLength),
+			Plan:  collector.Truncate(collector.DisplayPlan(plan), subscriptionlimits.MaxPlanLength),
 		},
 		Limits: limits,
 	}, "", ""
-}
-
-// post sends the report to the sidecar. It returns the HTTP status (0 when
-// the request never got an answer) and a non-nil error for anything but 2xx.
-func (p *poller) post(ctx context.Context, report *subscriptionlimits.Report) (int, error) {
-	body, err := json.Marshal(report)
-	if err != nil {
-		return 0, fmt.Errorf("encoding report: %w", err)
-	}
-	if len(body) > subscriptionlimits.MaxReportBytes {
-		return 0, fmt.Errorf("report is %d bytes, over the %d byte cap", len(body), subscriptionlimits.MaxReportBytes)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.sidecarURL+"/subscription-limits", bytes.NewReader(body))
-	if err != nil {
-		return 0, fmt.Errorf("building request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("sending report: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
-	if resp.StatusCode/100 != 2 {
-		return resp.StatusCode, fmt.Errorf("sidecar returned %s", resp.Status)
-	}
-	return resp.StatusCode, nil
-}
-
-// displayPlan turns the CLI's plan identifier into the label the PWA shows
-// verbatim: "max_20x" -> "Max 20x", "pro" -> "Pro". Separators become spaces
-// and the first letter is capitalised; anything else is left as reported.
-func displayPlan(plan string) string {
-	plan = strings.Join(strings.FieldsFunc(plan, func(r rune) bool { return r == '_' || r == '-' || r == ' ' }), " ")
-	if plan == "" {
-		return ""
-	}
-	return strings.ToUpper(plan[:1]) + plan[1:]
 }
