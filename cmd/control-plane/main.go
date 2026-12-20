@@ -51,6 +51,7 @@ import (
 	"github.com/matty-v/kyber/pkg/gceemulator"
 	"github.com/matty-v/kyber/pkg/githubapp"
 	"github.com/matty-v/kyber/pkg/inbound"
+	"github.com/matty-v/kyber/pkg/limitstore"
 	"github.com/matty-v/kyber/pkg/logging"
 	"github.com/matty-v/kyber/pkg/metrics"
 	"github.com/matty-v/kyber/pkg/metricsstore"
@@ -356,6 +357,7 @@ func main() {
 	// Fall back to in-memory implementations otherwise.
 	var (
 		tokenStore       tokenstore.TokenStore
+		limitStore       limitstore.Store
 		metricsStore     metricsstore.MetricsStore
 		nodeStore        metricsstore.NodeStore
 		stateChangeAccum statechangestore.Accumulator
@@ -383,6 +385,7 @@ func main() {
 	redisStoreEnabled := os.Getenv("KYBER_METRICS_REDIS_STORE_ENABLED") != "false"
 	if redisClient != nil {
 		tokenStore = tokenstore.NewRedisStore(redisClient)
+		limitStore = limitstore.NewRedisStore(redisClient)
 		if redisStoreEnabled {
 			metricsStore = metricsstore.NewRedisMetricsStore(redisClient)
 			nodeStore = metricsstore.NewRedisNodeStore(redisClient)
@@ -397,6 +400,7 @@ func main() {
 	} else {
 		setupLog.Info("WARN: metrics: Redis not configured; using in-memory metrics store. Data evaporates on restart and is not shared across replicas.")
 		tokenStore = tokenstore.NewMemoryStore()
+		limitStore = limitstore.NewMemoryStore()
 		metricsStore = metricsstore.NewMemoryMetricsStore()
 		nodeStore = metricsstore.NewMemoryNodeStore()
 		stateChangeAccum = statechangestore.NewMemoryAccumulator()
@@ -752,6 +756,7 @@ func main() {
 		// confirmed agent delete leaves zero orphaned identity state. Same
 		// handles the InternalServer uses for the metrics read/write path.
 		TokenStore:             tokenStore,
+		LimitStore:             limitStore,
 		UsageStore:             usageStore,
 		MetricsStore:           metricsStore,
 		StateChangeAccumulator: stateChangeAccum,
@@ -801,6 +806,7 @@ func main() {
 		internalapi.WithKubeClient(mgr.GetClient(), kyberNamespace),
 		internalapi.WithUsageAgentReader(mgr.GetAPIReader()),
 		internalapi.WithTokenStore(tokenStore),
+		internalapi.WithLimitStore(limitStore),
 		internalapi.WithMetricsStore(metricsStore),
 		internalapi.WithNodeStore(nodeStore),
 		internalapi.WithStateChangeAccumulator(stateChangeAccum),
@@ -1497,6 +1503,7 @@ func main() {
 		K8sClient:                     mgr.GetClient(),
 		APIReader:                     mgr.GetAPIReader(),
 		TokenStore:                    tokenStore,
+		LimitStore:                    limitStore,
 		UsageStore:                    usageStore,
 		SkillStore:                    skillStore,
 		APIKey:                        os.Getenv("KYBER_API_KEY"),

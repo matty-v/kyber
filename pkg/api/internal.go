@@ -30,6 +30,7 @@ import (
 	"github.com/matty-v/kyber/pkg/briefstore"
 	"github.com/matty-v/kyber/pkg/credentialsync"
 	"github.com/matty-v/kyber/pkg/githubapp"
+	"github.com/matty-v/kyber/pkg/limitstore"
 	"github.com/matty-v/kyber/pkg/metricsstore"
 	"github.com/matty-v/kyber/pkg/modelprobe"
 	"github.com/matty-v/kyber/pkg/reasoningeffort"
@@ -127,6 +128,7 @@ type InternalServer struct {
 	// (MAT-87/MAT-88). Nil leaves those routes answering 503.
 	archives           *ArchiveService
 	tokenStore         tokenstore.TokenStore
+	limitStore         limitstore.Store
 	usageStore         UsageStore
 	metricsStore       metricsstore.MetricsStore
 	nodeStore          metricsstore.NodeStore
@@ -403,6 +405,8 @@ func (s *InternalServer) handleAgentRoutes(w http.ResponseWriter, r *http.Reques
 		s.handleUsageEventPost(w, r, agentName)
 	case "usage-gap":
 		s.handleUsageGapPost(w, r, agentName)
+	case "subscription-limits":
+		s.handleSubscriptionLimitsPost(w, r, agentName)
 	case "job-events":
 		s.handleJobEvent(w, r, agentName)
 	case "runtime-capabilities":

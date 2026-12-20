@@ -127,6 +127,19 @@
       }
     },
     {
+      "id": "subscription-limits-reporting",
+      "requirements": ["HC-09", "HC-10"],
+      "runtimes": ["claude-code", "codex"],
+      "guarantee": "A subscription-limits report is accepted only from the agent's own pod and only for a runtime that declares the feature; malformed or oversized reports are refused, percentages are clamped, and an absent reading stays absent rather than zero.",
+      "automated": [
+        {"file": "pkg/runtimes/availability_test.go", "test": "TestSubscriptionLimitsDeclaredOnlyByQualifiedRuntimes"},
+        {"file": "pkg/api/internal_subscription_limits_test.go", "test": "TestInternalSubscriptionLimitsFollowsTheRuntimeDeclaration"},
+        {"file": "pkg/api/internal_subscription_limits_test.go", "test": "TestInternalSubscriptionLimitsPodCanOnlyWriteItsOwnReading"},
+        {"file": "pkg/api/internal_subscription_limits_test.go", "test": "TestInternalSubscriptionLimitsValidation"},
+        {"file": "cmd/status-sidecar/subscription_limits_test.go", "test": "TestSubscriptionLimitsRoundTrip"}
+      ]
+    },
+    {
       "id": "native-model-usage-tools-and-channels",
       "requirements": ["HC-10"],
       "runtimes": ["claude-code", "codex"],

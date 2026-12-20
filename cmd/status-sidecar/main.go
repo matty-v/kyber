@@ -162,6 +162,7 @@ func main() {
 //
 //	POST /event          → /internal/agents/{name}/status-event
 //	POST /token-usage    → /internal/agents/{name}/token-usage
+//	POST /subscription-limits → /internal/agents/{name}/subscription-limits
 //	POST /runtime-version → /internal/agents/{name}/runtime-version
 //	POST /runtime-catalog → /internal/agents/{name}/runtime-catalog
 //	POST /skills          → /internal/agents/{name}/skills
@@ -229,8 +230,11 @@ func runForwarder(ctx context.Context, cfg config, logger *slog.Logger, metrics 
 	}
 }
 
+// registerUsageForwarders registers the usage paths whose bodies are capped at
+// 8 KiB before forwarding: durable token evidence (usage-event, usage-gap) and
+// the subscription-limits reading (MAT-237).
 func registerUsageForwarders(mux *http.ServeMux, client *http.Client, cfg config, metrics *Metrics, logger *slog.Logger) {
-	for _, endpoint := range []string{"usage-event", "usage-gap"} {
+	for _, endpoint := range []string{"usage-event", "usage-gap", "subscription-limits"} {
 		handler := forwardHandler(client, cfg, metrics, logger, endpoint, false)
 		mux.HandleFunc("/"+endpoint, func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 8<<10)

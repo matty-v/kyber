@@ -844,6 +844,29 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/usage/limits:
+    get:
+      operationId: listSubscriptionLimits
+      summary: Read the latest subscription limits per provider account
+      description: >
+        Requires usage:read and current Agent resource access. Returns one
+        entry per provider account (provider plus sign-in email) among the
+        agents the caller may access, carrying the freshest reading any of
+        those agents reported: every limit the provider reports with its
+        percent used and reset time. Only the latest reading is kept, for
+        eight days. An agent that has reported nothing is absent; a limit the
+        provider did not report is absent, never zero. The response names the
+        account email and is not cacheable. It takes no parameters.
+      tags: [usage]
+      responses:
+        '200':
+          description: Subscriptions ordered by provider, then account email
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubscriptionLimitsResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /api/v1/agents/{name}/tasks:
     parameters:
       - name: name
@@ -3395,6 +3418,50 @@ components:
         rows: {type: array, items: {$ref: '#/components/schemas/UsageDailyAggregate'}}
         nextCursor: {type: string, nullable: true}
         coverage: {$ref: '#/components/schemas/UsageCoverage'}
+    SubscriptionAccount:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: {type: string, description: "Sign-in email of the subscription, lower-cased."}
+        plan: {type: string, description: "The provider's plan name, when it reports one."}
+    SubscriptionLimit:
+      type: object
+      additionalProperties: false
+      required: [kind, percentUsed, stale]
+      properties:
+        kind:
+          type: string
+          enum: [session, weekly, other]
+          description: "The limit's window. Anything that is not a session or weekly window is other, named by scope."
+        scope: {type: string, description: "What the limit covers when narrower than the whole subscription: a model name such as Fable, or the provider's limit id. Absent for a subscription-wide limit."}
+        percentUsed: {type: number, minimum: 0, maximum: 100}
+        resetsAt: {type: string, format: date-time, description: "When the window resets. Absent when the provider did not say."}
+        windowMinutes: {type: integer, minimum: 1, description: "Window length in minutes, when known."}
+        stale: {type: boolean, description: "True once resetsAt has passed: the window has reset since the reading, so percentUsed is out of date until the next reading."}
+    Subscription:
+      type: object
+      additionalProperties: false
+      required: [provider, account, limits, observedAt, sourceAgent, agents]
+      properties:
+        provider: {type: string, enum: [anthropic, openai]}
+        account: {$ref: '#/components/schemas/SubscriptionAccount'}
+        limits:
+          type: array
+          description: "Every limit in the freshest reading, in the order the provider reported them. May be empty."
+          items: {$ref: '#/components/schemas/SubscriptionLimit'}
+        observedAt: {type: string, format: date-time, description: "When the control plane accepted the freshest reading."}
+        sourceAgent: {type: string, description: "The agent the freshest reading came from."}
+        agents:
+          type: array
+          description: "The agents on this subscription that the caller may access, by name."
+          items: {type: string}
+    SubscriptionLimitsResponse:
+      type: object
+      additionalProperties: false
+      required: [subscriptions]
+      properties:
+        subscriptions: {type: array, items: {$ref: '#/components/schemas/Subscription'}}
     SubagentsNotReported:
       type: object
       additionalProperties: false

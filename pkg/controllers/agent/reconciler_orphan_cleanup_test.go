@@ -14,10 +14,12 @@ import (
 
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
 	"github.com/matty-v/kyber/pkg/briefstore"
+	"github.com/matty-v/kyber/pkg/limitstore"
 	"github.com/matty-v/kyber/pkg/metricsstore"
 	"github.com/matty-v/kyber/pkg/skillscan"
 	"github.com/matty-v/kyber/pkg/skillstore"
 	"github.com/matty-v/kyber/pkg/statechangestore"
+	"github.com/matty-v/kyber/pkg/subscriptionlimits"
 	"github.com/matty-v/kyber/pkg/tokenreport"
 	"github.com/matty-v/kyber/pkg/tokenstore"
 )
@@ -27,6 +29,7 @@ import (
 type orphanTestStores struct {
 	brief   briefstore.BriefStore
 	token   tokenstore.TokenStore
+	limits  limitstore.Store
 	stAccum statechangestore.Accumulator
 	metrics metricsstore.MetricsStore
 	skills  skillstore.Store
@@ -44,6 +47,7 @@ func newOrphanTestStores() orphanTestStores {
 	return orphanTestStores{
 		brief:   briefstore.NewMemoryStore(),
 		token:   tokenstore.NewMemoryStore(),
+		limits:  limitstore.NewMemoryStore(),
 		stAccum: statechangestore.NewMemoryAccumulator(),
 		metrics: metricsstore.NewMemoryMetricsStore(),
 		skills:  skillstore.NewMemoryStore(),
@@ -55,6 +59,10 @@ func newOrphanTestStores() orphanTestStores {
 func (s orphanTestStores) seed(ctx context.Context, ns, agent string) {
 	_ = s.brief.Put(ctx, agent, &briefstore.Brief{Version: 1, AgentName: agent})
 	_ = s.token.Put(ctx, agent, &tokenreport.Snapshot{Tokens: tokenreport.Tokens{Used: 1}})
+	_ = s.limits.Put(ctx, agent, &subscriptionlimits.Reading{
+		Provider: subscriptionlimits.ProviderAnthropic,
+		Account:  subscriptionlimits.Account{Email: agent + "@example.com"},
+	})
 	_ = s.stAccum.IncrBy(ctx, ns, agent, "working", 1)
 	_ = s.metrics.AddPoint(ctx, metricsstore.ActivityKey(ns, agent, "working"), 100, 0.5)
 	_ = s.skills.Put(ctx, agent, &skillscan.Report{
@@ -66,6 +74,7 @@ func (s orphanTestStores) seed(ctx context.Context, ns, agent string) {
 func (s orphanTestStores) wire(r *AgentReconciler) {
 	r.BriefStore = s.brief
 	r.TokenStore = s.token
+	r.LimitStore = s.limits
 	r.UsageStore = s.usage
 	r.StateChangeAccumulator = s.stAccum
 	r.MetricsStore = s.metrics
@@ -131,6 +140,10 @@ func TestReconciler_Deletion_ReapsAllOrphanState(t *testing.T) {
 	if snap, _ := stores.token.Get(ctx, "dave"); snap != nil {
 		t.Error("token-usage for dave must be reaped")
 	}
+	// The reading carries the account email; it must not outlive the agent.
+	if reading, _ := stores.limits.Get(ctx, "dave"); reading != nil {
+		t.Error("subscription-limits reading for dave must be reaped")
+	}
 	if len(stores.usage.deleted) != 1 || stores.usage.deleted[0] != string(created.UID) {
 		t.Errorf("usage evidence deletion must use Agent UID, got %v", stores.usage.deleted)
 	}
@@ -149,6 +162,9 @@ func TestReconciler_Deletion_ReapsAllOrphanState(t *testing.T) {
 	// The unrelated agent han must be fully intact (no collateral cleanup).
 	if b, _ := stores.brief.Get(ctx, "han"); b == nil {
 		t.Error("han's brief must survive dave's deletion")
+	}
+	if reading, _ := stores.limits.Get(ctx, "han"); reading == nil {
+		t.Error("han's subscription-limits reading must survive dave's deletion")
 	}
 	if pts, _ := stores.metrics.RangeQuery(ctx, metricsstore.ActivityKey(ns, "han", "working"), 0, 1<<62); len(pts) != 1 {
 		t.Error("han's metrics time-series must survive")
