@@ -123,6 +123,15 @@ toggle must not mark the agent dirty or its capabilities pending.
 The PWA shows the checkbox only for subscription sign-ins on harnesses that
 declare the feature (`offersSubscriptionUsage`), never for API-key or
 `spec.inference` agents. Operator doc: `docs/operator/subscription-usage.md`.
+The Claude source is `cmd/claude-limits-reporter` in the Claude Code image:
+started by `start-claude.sh` outside the agent's tmux session, it polls every
+five minutes using `claude auth status` and the non-interactive `/usage` call.
+Keep that call's flags exactly (`--no-session-persistence`,
+`--setting-sources=`, `--strict-mcp-config`, a neutral working directory):
+without them it writes a session file the transcript watchers count and runs
+the agent's hooks. It must not start when `KYBER_SUBSCRIPTION_USAGE` is `off`
+(unset means on), must never log the account email, and backs off on repeated
+sidecar 502s.
 
 Job dispatch receipts use the authenticated status sidecar so cron can report
 outcomes from its minimal environment. Keep the legacy direct URL as a fallback
@@ -204,7 +213,9 @@ pins remain unchanged and unsupported native methods fail closed. Keep Codex
 reasoning effort in managed config: passing `-c` on fresh or resumed TUI
 launches bypasses the shared app server and disables work inventory.
 Runtime image path filters include `pkg/activity/**` alongside `pkg/tokenreport/**`
-so changes to their shared observation wire contract rebuild all three images. Do not activate or ship the new dashboard
+so changes to their shared observation wire contract rebuild all three images. The
+Claude Code filter also includes `cmd/claude-limits-reporter/**` and
+`pkg/subscriptionlimits/**`. Do not activate or ship the new dashboard
 as a complete reporting fix until native inventory producers and trusted
 admission have been qualified for every registered harness.
 
