@@ -134,3 +134,57 @@ func TestSubagentVisibilityDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
 		})
 	}
 }
+
+// Subscription limits are declared per runtime (MAT-237): Claude Code reads
+// its usage report and Codex its app-server rate limits; Hermes has no
+// subscription. Enumerates the whole registry so a new runtime cannot inherit
+// the capability by accident, and pins the availability rule: the feature
+// needs no boot evidence, so it is available whenever a declaring agent runs.
+func TestSubscriptionLimitsDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
+	qualified := map[string]bool{"claude-code": true, "codex": true}
+	descriptors := runtimes.Descriptors()
+	if len(descriptors) < 3 {
+		t.Fatalf("expected every registered runtime, got %d descriptors", len(descriptors))
+	}
+	now := time.Now()
+	for _, d := range descriptors {
+		for _, tc := range []struct {
+			name      string
+			mutate    func(*kyberv1.Agent)
+			wantState string // for a qualified runtime
+			wantWhy   string
+		}{
+			{"running", func(*kyberv1.Agent) {}, "available", "supported"},
+			{"running without boot evidence", func(a *kyberv1.Agent) { a.Status.Runtime.Capabilities = nil }, "available", "supported"},
+			{"stopped", func(a *kyberv1.Agent) { a.Status.Phase = kyberv1.AgentPhaseStopped }, "unavailable", "agent_not_running"},
+			{"needs auth", func(a *kyberv1.Agent) { a.Status.Phase = kyberv1.AgentPhaseNeedsAuth }, "unavailable", "agent_not_running"},
+			{"runtime unusable", func(a *kyberv1.Agent) { unusable := false; a.Status.Runtime.Usable = &unusable }, "unavailable", "runtime_unusable"},
+		} {
+			t.Run(d.ID+"/"+tc.name, func(t *testing.T) {
+				if got := d.Supports(runtimes.SubscriptionLimits); got != qualified[d.ID] {
+					t.Fatalf("%s declares subscription-limits=%v, want %v", d.ID, got, qualified[d.ID])
+				}
+				a := &kyberv1.Agent{}
+				a.Spec.Runtime = d.ID
+				a.Status.Phase = kyberv1.AgentPhaseRunning
+				tc.mutate(a)
+				got, present := runtimes.AvailabilityMap(a, now)[runtimes.SubscriptionLimits]
+				if !present {
+					t.Fatal("runtimeCapabilities omits subscription-limits")
+				}
+				if got != runtimes.AvailabilityFor(a, runtimes.SubscriptionLimits, now) {
+					t.Fatalf("AvailabilityMap %+v disagrees with AvailabilityFor", got)
+				}
+				if !qualified[d.ID] {
+					if got.Supported || got.State != "unavailable" || got.Reason != "unsupported" {
+						t.Fatalf("an undeclared runtime reports %+v", got)
+					}
+					return
+				}
+				if !got.Supported || got.State != tc.wantState || got.Reason != tc.wantWhy {
+					t.Fatalf("got %+v, want supported %s (%s)", got, tc.wantState, tc.wantWhy)
+				}
+			})
+		}
+	}
+}
