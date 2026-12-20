@@ -140,6 +140,29 @@ in-pod poller ──POST 127.0.0.1:8091/subscription-limits──▶ status side
   (matched by UID), so it never carries over to a later agent of the same
   name. Authorization is in
   [api-authorization.md](api-authorization.md#scope-vocabulary).
+- **Consent** (`spec.subscriptionUsage.enabled`, absent means on): the
+  operator can turn storage off per agent, because a reading carries the
+  account email. While it is off:
+  - ingest answers 403 and stores nothing (the sidecar reports that to the
+    poller as 502);
+  - the stored reading is deleted by the `PATCH /api/v1/agents/{name}` that
+    turns it off, by any ingest attempt, and on every reconcile of the agent
+    (`dropSubscriptionUsageIfOptedOut`), which also covers a spec edited
+    outside the API. A failed delete in the reconciler is retried after 30
+    seconds without holding up the agent's lifecycle. Ingest looks at the
+    setting again after its write, so a reading that raced the opt-out is
+    taken back;
+  - the read API leaves the agent out, even if a reading is still stored.
+
+  The controller passes the setting to the runtime container as
+  `KYBER_SUBSCRIPTION_USAGE=on|off`, on runtimes that declare
+  `subscription-limits` only. In-pod pollers must not run when it is `off`
+  and read an unset value as `on`. Pod env is fixed at pod creation, so "off"
+  is part of the pod config hash: a toggle marks the agent dirty and the
+  poller follows on the next pod restart (absent and explicit `true` hash the
+  same, so writing the default never flags an agent). The control-plane side
+  takes effect at once either way. Turning it on again needs nothing else:
+  the next accepted reading is stored.
 
 This change adds the transport, store and read API only. The in-pod pollers
 (Claude Code's usage report, Codex's app-server rate limits) ship separately;

@@ -148,7 +148,10 @@ request ── authMiddleware ──> Authenticate(r) -> (*Caller{Name,Scopes}, 
 | `usage:read` | read locally observed usage events and UTC daily aggregates for currently authorized Agent resources; read the latest subscription-limits reading (provider, account email and plan, each limit's percent used and reset time) of the subscriptions those Agents are signed in to | `GET /usage/events`, `GET /usage/aggregates`, `GET /usage/limits` |
 
 `GET /usage/limits` (MAT-237) returns account emails, so its response is
-`no-store`. It applies the usage Agent-access rule twice: a subscription
+`no-store`. An agent whose operator turned subscription usage storage off
+(`spec.subscriptionUsage.enabled: false`) is left out for every caller;
+changing that setting is a `PATCH /agents/{agent}` lifecycle field
+(`lifecycle:write`). It applies the usage Agent-access rule twice: a subscription
 appears only when the caller can access at least one agent on it, built only
 from those agents' readings, and its `agents` list names only agents in the
 caller's `agentResources`. A reading reported by an agent the caller cannot

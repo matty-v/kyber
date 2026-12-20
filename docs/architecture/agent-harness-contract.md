@@ -93,9 +93,13 @@ provider interface: Claude Code's usage report and Codex's app-server
 `account/rateLimits/read`. Hermes does not declare it. It is separate from
 `usage-reporting`, which means token events.
 
-- Prerequisites: the runtime declares the feature, and the agent is signed in
-  to a subscription. API-key and custom-endpoint agents have no subscription
-  limits and report nothing.
+- Prerequisites: the runtime declares the feature, the agent is signed in
+  to a subscription, and the operator has not turned storage off for the
+  agent (`spec.subscriptionUsage.enabled`, absent means on). API-key and
+  custom-endpoint agents have no subscription limits and report nothing.
+- Consent: a declaring runtime's container receives
+  `KYBER_SUBSCRIPTION_USAGE=on|off`. Its poller must not run when the value is
+  `off`, and treats an unset value as `on`.
 - Availability (HC-09): the feature needs no boot evidence. Like the other
   non-hook features it is `available` while a declaring agent is Running with
   a usable runtime, and `unavailable` with reason `unsupported` for a runtime
@@ -110,7 +114,9 @@ provider interface: Claude Code's usage report and Codex's app-server
   absent from the read API. A missing limit or reading stays unknown; it is
   never shown as zero. A limit whose reset time has passed is marked stale
   rather than dropped. A malformed or oversized report is rejected, not
-  partially stored.
+  partially stored. A report for an agent whose operator turned storage off is
+  refused with 403, the agent's stored reading is deleted, and the agent is
+  left out of the read API.
 
 The transport and storage are described in
 [status-pipeline.md](status-pipeline.md#subscription-limits-mat-237).
@@ -191,6 +197,7 @@ new runtime never inherits another provider's credentials, transcripts or defaul
 | Unknown capability/contract version | Do not advertise availability; preserve unrelated supported features where compatible |
 | Subscription limits unreadable or not reported | No reading is sent; the last one ages, then expires. Absence is unknown, never zero usage |
 | Subscription-limits report from an undeclared runtime | Refused (422); nothing stored |
+| Subscription-limits report for an agent with storage turned off | Refused (403); the stored reading is deleted; the agent is absent from the read API |
 
 ### Lifecycle conformance evidence
 
