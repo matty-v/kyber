@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.91.0
+
+- Settings → Subscriptions: one card per Claude or Codex account showing each limit's percent used and reset time, the agents on it and the reading's age (MAT-237).
+
 ## 0.90.0
 
 - Add the client for subscription limits: `getSubscriptionLimits()` on the API client, the `useSubscriptionLimits()` hook, and the `SubscriptionLimitsResponse`, `Subscription`, `SubscriptionAccount` and `SubscriptionLimit` types for `GET /api/v1/usage/limits`. No page uses them yet; the Settings page follows (MAT-237).
