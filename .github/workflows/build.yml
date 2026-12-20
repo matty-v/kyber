@@ -114,6 +114,11 @@ jobs:
               # scanner fix ships to no agent.
               - 'cmd/kyber-skills/**'
               - 'pkg/skillscan/**'
+              # And kyber-claude-limits-reporter (MAT-237), which imports the
+              # subscription-limits wire type. Without these a poller fix, or a
+              # wire-contract change, never reaches a Claude agent.
+              - 'cmd/claude-limits-reporter/**'
+              - 'pkg/subscriptionlimits/**'
               - 'go.mod'
               - 'go.sum'
               # values.yaml carries the pinned runtime.claudeCode.version
