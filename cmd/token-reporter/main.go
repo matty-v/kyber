@@ -96,6 +96,7 @@ func main() {
 	// file as a no-op).
 	syncer := &tokenreport.CredentialSyncer{
 		CredentialsPath: credsPath,
+		SeedMarkerPath:  filepath.Join(home, ".claude", ".kyber-seeded-credential"),
 		SidecarURL:      sidecarURL,
 		PushInitial:     os.Getenv("KYBER_CLAUDE_PUSH_INITIAL") == "1",
 		// Polling Interval is the fsnotify-miss backstop; primary

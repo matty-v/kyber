@@ -50,6 +50,16 @@ type CredentialSyncer struct {
 	InitialCredentialHash string
 	PushInitial           bool
 
+	// SeedMarkerPath is the file where the start script records the hash of
+	// the Secret it last agreed with (~/.claude/.kyber-seeded-credential).
+	// After each confirmed push the syncer writes the pushed hash there, so
+	// the next start can tell "the Secret holds what this pod last pushed"
+	// from "someone else changed the Secret". Left stale, every routine
+	// refresh looked like an operator credential on the next start, and the
+	// start script then replaced the pod's newer single-use refresh token
+	// with whatever the Secret held. Empty disables the write.
+	SeedMarkerPath string
+
 	// Configurable for deterministic tests. Zero values use 1s -> 5m.
 	RetryInitial time.Duration
 	RetryMax     time.Duration
@@ -160,6 +170,11 @@ func (s *CredentialSyncer) Run(ctx context.Context) {
 		if pushed {
 			lastLocalHash = observedHash
 			expectedHash = observedHash
+			if err := s.writeSeedMarker(observedHash); err != nil {
+				// Not fatal: a stale marker makes the next start take the
+				// Secret, which at this moment equals the local credential.
+				log.Printf("[credential-sync] could not record the pushed credential hash: %v", err)
+			}
 		}
 	}
 
@@ -210,6 +225,35 @@ func (s *CredentialSyncer) Run(ctx context.Context) {
 			doTick()
 		}
 	}
+}
+
+// writeSeedMarker records hash as the credential the Secret now holds. The
+// write is a rename so the start script never reads a partial marker.
+func (s *CredentialSyncer) writeSeedMarker(hash string) error {
+	if s.SeedMarkerPath == "" || hash == "" {
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.SeedMarkerPath), filepath.Base(s.SeedMarkerPath)+".tmp.*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(hash); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.SeedMarkerPath)
 }
 
 // ErrCredentialSuperseded means the Secret changed after this runtime read its

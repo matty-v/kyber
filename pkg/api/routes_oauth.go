@@ -119,7 +119,9 @@ func (s *Server) handleReauthorize(w http.ResponseWriter, r *http.Request, name 
 		return
 	}
 
-	s.startAfterAuthorization(w, r, key, func(current *kyberv1.Agent) bool {
+	// Read before the credential write: an agent that was Running then has a
+	// live harness that will not pick the new login up without a restart.
+	s.startAfterAuthorization(w, r, key, agent.Status.Phase == kyberv1.AgentPhaseRunning, func(current *kyberv1.Agent) bool {
 		return current.UID == agent.UID && current.Spec.Runtime == agent.Spec.Runtime && current.Spec.Secrets.AuthType == agent.Spec.Secrets.AuthType &&
 			current.Spec.DesiredPhase != kyberv1.AgentPhaseStopped && current.Spec.DesiredPhase != kyberv1.AgentPhaseRestarting
 	})
