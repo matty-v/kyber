@@ -2341,3 +2341,65 @@ func TestStartCodexLatestEffortChecksNativeSupport(t *testing.T) {
 		}
 	}
 }
+
+// MAT-244: every credential decision at boot is recorded beside auth.json,
+// without credential material, and a stored copy that is older than the local
+// one it replaces is flagged.
+func TestStartCodex_RecordsCredentialDecision(t *testing.T) {
+	home := t.TempDir()
+	path := stubBin(t)
+	logPath := filepath.Join(home, ".codex", ".kyber-credential-decisions.log")
+	readLog := func() string {
+		t.Helper()
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("no decision log: %v", err)
+		}
+		for _, secret := range []string{"SECRET-ORIGINAL", "ROTATED-BY-CLI", "OPERATOR-REAUTH"} {
+			if strings.Contains(string(data), secret) {
+				t.Fatalf("decision log contains credential material %q:\n%s", secret, data)
+			}
+		}
+		return string(data)
+	}
+	lastLine := func() string {
+		lines := strings.Split(strings.TrimSpace(readLog()), "\n")
+		return lines[len(lines)-1]
+	}
+
+	if out, err := runBoot(t, home, secretCred, path); err != nil {
+		t.Fatalf("first boot failed: %v\n%s", err, out)
+	}
+	if got := lastLine(); !strings.Contains(got, "harness=codex decision=stored-copy-applied reason=no-local-copy") {
+		t.Fatalf("first boot recorded %q", got)
+	}
+
+	// The CLI refreshes; the Secret is unchanged.
+	authPath := filepath.Join(home, ".codex", "auth.json")
+	if err := os.WriteFile(authPath, []byte(refreshedCred), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runBoot(t, home, secretCred, path); err != nil {
+		t.Fatalf("second boot failed: %v\n%s", err, out)
+	}
+	if got := lastLine(); !strings.Contains(got, "decision=local-copy-kept reason=stored-copy-unchanged write_back=pending") {
+		t.Fatalf("keep-local boot recorded %q", got)
+	}
+
+	// The Secret now holds a different document that was refreshed EARLIER
+	// than the local one: the signature of a stale stored copy.
+	older := strings.Replace(secretCred, "SECRET-ORIGINAL", "OPERATOR-REAUTH", 1)
+	if out, err := runBoot(t, home, older, path); err != nil {
+		t.Fatalf("third boot failed: %v\n%s", err, out)
+	}
+	got := lastLine()
+	for _, want := range []string{"decision=stored-copy-applied", "stored_copy=OLDER-THAN-LOCAL", "stored_last_refresh=2026-07-25T20:18:23Z", "local_last_refresh=2026-08-04T20:18:23Z", "warning=local-credential-replaced-by-older-stored-copy"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stale-copy boot recorded %q, missing %q", got, want)
+		}
+	}
+	// Recording must not change the decision: the Secret still wins.
+	if readAuth(t, home) != older {
+		t.Fatal("the stored copy was not applied")
+	}
+}

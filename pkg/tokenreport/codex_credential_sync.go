@@ -51,6 +51,12 @@ type CodexCredentialSyncer struct {
 	// InitialCredentialHash identifies the opaque auth.json stored in the
 	// bootstrap Secret and is sent as the write-back precondition.
 	InitialCredentialHash string
+	// SeedMarkerPath is the start script's record of the Secret payload it
+	// last agreed with ($CODEX_HOME/.kyber-seeded-auth). After each confirmed
+	// write-back the syncer stores the pushed hash there, so the next start
+	// does not mistake this pod's own refresh for an operator credential and
+	// overwrite a newer single-use token (MAT-244). Empty disables the write.
+	SeedMarkerPath string
 
 	// Configurable for deterministic tests. Zero values use 1s -> 5m.
 	RetryInitial time.Duration
@@ -156,6 +162,11 @@ func (s *CodexCredentialSyncer) Run(ctx context.Context) {
 		if pushed {
 			lastHash = newHash
 			expectedHash = newHash
+			if err := writeSeedMarker(s.SeedMarkerPath, newHash); err != nil {
+				// Not fatal: a stale marker makes the next start take the
+				// Secret, which at this moment equals the local credential.
+				log.Printf("[codex-credential-sync] could not record the pushed credential marker: %v", err)
+			}
 		}
 	}
 
