@@ -97,7 +97,7 @@ func (s *Server) handleAPIKeyReauthorize(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to rearm authorization recovery")
 		return
 	}
-	s.startAfterAuthorization(w, r, types.NamespacedName{Name: name, Namespace: s.Namespace}, func(current *kyberv1.Agent) bool {
+	s.startAfterAuthorization(w, r, types.NamespacedName{Name: name, Namespace: s.Namespace}, false, func(current *kyberv1.Agent) bool {
 		if current.UID != agent.UID || current.Spec.Runtime != agent.Spec.Runtime || current.Spec.Secrets.AuthType != agent.Spec.Secrets.AuthType {
 			return false
 		}
@@ -119,7 +119,12 @@ var startAfterAuthBackoff = wait.Backoff{Steps: 10, Duration: 50 * time.Millisec
 // milliseconds, so conflicts are retried. The credential is already saved and
 // a one-time authorization code cannot be replayed, so this never answers
 // 500: success is 204, and a changed or held agent is a 409 saying so.
-func (s *Server) startAfterAuthorization(w http.ResponseWriter, r *http.Request, key types.NamespacedName, unchanged func(*kyberv1.Agent) bool) {
+//
+// restartRunning is set when the agent was Running as the credential arrived.
+// A harness reads its login only at start, so a live pod would keep the old
+// one and stay at its sign-in prompt while the call reported success. Such an
+// agent is restarted instead, the same way POST /restart does it.
+func (s *Server) startAfterAuthorization(w http.ResponseWriter, r *http.Request, key types.NamespacedName, restartRunning bool, unchanged func(*kyberv1.Agent) bool) {
 	var status int
 	var code, message string
 	err := retry.RetryOnConflict(startAfterAuthBackoff, func() error {
@@ -138,11 +143,15 @@ func (s *Server) startAfterAuthorization(w http.ResponseWriter, r *http.Request,
 		}
 		// The new Secret already reopens NeedsAuth's recovery gate, so an
 		// agent whose intent is already Running needs no spec write.
-		if current.Spec.DesiredPhase == kyberv1.AgentPhaseRunning {
+		want := kyberv1.AgentPhaseRunning
+		if restartRunning && current.Status.Phase == kyberv1.AgentPhaseRunning {
+			want = kyberv1.AgentPhaseRestarting
+		}
+		if current.Spec.DesiredPhase == want {
 			return nil
 		}
 		patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
-		current.Spec.DesiredPhase = kyberv1.AgentPhaseRunning
+		current.Spec.DesiredPhase = want
 		return s.K8sClient.Patch(r.Context(), current, patch)
 	})
 	if err != nil {

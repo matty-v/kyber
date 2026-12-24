@@ -432,3 +432,84 @@ func TestCredentialSyncer_PermanentRejectionIsNotRetried(t *testing.T) {
 		t.Fatalf("rejected credential attempts = %d, want exactly 1", got)
 	}
 }
+
+// MAT-221: the start script treats "Secret differs from the seed marker" as
+// an operator-supplied credential and discards the pod's own. The marker must
+// therefore follow every confirmed push; otherwise each routine refresh makes
+// the next start prefer the Secret, even when it is one refresh behind.
+func TestCredentialSyncer_RecordsPushedHashInSeedMarker(t *testing.T) {
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	markerPath := filepath.Join(dir, ".kyber-seeded-credential")
+	oldHash := credentialsync.HashClaude("at-old", "rt-old", 1000)
+	if err := os.WriteFile(markerPath, []byte(oldHash), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCredentials(t, credsPath, "at-new", "rt-new", 2000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &CredentialSyncer{
+		CredentialsPath: credsPath, SeedMarkerPath: markerPath, SidecarURL: srv.URL,
+		Interval: time.Minute, InitialCredentialHash: oldHash, PushInitial: true,
+	}
+	go s.Run(ctx)
+
+	want := credentialsync.HashClaude("at-new", "rt-new", 2000)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		got, _ := os.ReadFile(markerPath)
+		if string(got) == want {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("seed marker = %q, want the pushed hash %q", got, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if info, err := os.Stat(markerPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("seed marker mode = %v (err %v), want 0600", info.Mode().Perm(), err)
+	}
+	if leftovers, _ := filepath.Glob(markerPath + ".tmp.*"); len(leftovers) != 0 {
+		t.Fatalf("staging files left behind: %v", leftovers)
+	}
+}
+
+// A push the control plane refused must leave the marker alone: the Secret
+// does not hold this credential, and the next start has to see that.
+func TestCredentialSyncer_SeedMarkerUntouchedWhenPushIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	credsPath := filepath.Join(dir, ".credentials.json")
+	markerPath := filepath.Join(dir, ".kyber-seeded-credential")
+	oldHash := credentialsync.HashClaude("at-old", "rt-old", 1000)
+	if err := os.WriteFile(markerPath, []byte(oldHash), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCredentials(t, credsPath, "at-new", "rt-new", 2000)
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &CredentialSyncer{
+		CredentialsPath: credsPath, SeedMarkerPath: markerPath, SidecarURL: srv.URL,
+		Interval: time.Minute, InitialCredentialHash: oldHash, PushInitial: true,
+	}
+	go s.Run(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for attempts.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := os.ReadFile(markerPath); string(got) != oldHash {
+		t.Fatalf("seed marker changed to %q after a refused push", got)
+	}
+}

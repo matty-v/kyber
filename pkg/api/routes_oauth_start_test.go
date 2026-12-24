@@ -25,6 +25,11 @@ import (
 // spent, so the handler must retry the conflict and never answer 500.
 func oauthStartHarness(t *testing.T, desired kyberv1.AgentPhase, conflicts int) (http.Handler, client.Client, *int, string) {
 	t.Helper()
+	return oauthStartHarnessInPhase(t, desired, kyberv1.AgentPhaseNeedsAuth, conflicts)
+}
+
+func oauthStartHarnessInPhase(t *testing.T, desired, phase kyberv1.AgentPhase, conflicts int) (http.Handler, client.Client, *int, string) {
+	t.Helper()
 	mock := mockserver.New()
 	mockSrv := httptest.NewServer(mock)
 	t.Cleanup(mockSrv.Close)
@@ -34,7 +39,7 @@ func oauthStartHarness(t *testing.T, desired kyberv1.AgentPhase, conflicts int) 
 	agent := &kyberv1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "racer", Namespace: "kyber-system"},
 		Spec:       kyberv1.AgentSpec{Machine: "testvm", Runtime: "claude-code", DesiredPhase: desired},
-		Status:     kyberv1.AgentStatus{Phase: kyberv1.AgentPhaseNeedsAuth},
+		Status:     kyberv1.AgentStatus{Phase: phase},
 	}
 	agent.Spec.Secrets.AuthType = kyberv1.AgentAuthTypeOAuth
 	secret := &corev1.Secret{
@@ -137,5 +142,26 @@ func TestReauthorize_PersistentConflictIsNot500(t *testing.T) {
 	rr := postOAuth(t, h, code)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("status=%d body=%s, want 409 once retries are exhausted", rr.Code, rr.Body.String())
+	}
+}
+
+// MAT-221: Claude Code reads its login only at start. A sign-in on an agent
+// that is Running (its harness sitting at "Please run /login") used to store
+// the credential, answer 204 and leave the pod alone, so the prompt stayed.
+func TestReauthorize_RunningAgentIsRestarted(t *testing.T) {
+	h, c, patches, code := oauthStartHarnessInPhase(t, kyberv1.AgentPhaseRunning, kyberv1.AgentPhaseRunning, 0)
+	rr := postOAuth(t, h, code)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status=%d body=%s, want 204", rr.Code, rr.Body.String())
+	}
+	if *patches != 1 {
+		t.Fatalf("agent patches=%d, want 1 restart request", *patches)
+	}
+	got := &kyberv1.Agent{}
+	if err := c.Get(t.Context(), types.NamespacedName{Name: "racer", Namespace: "kyber-system"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.DesiredPhase != kyberv1.AgentPhaseRestarting {
+		t.Fatalf("desiredPhase=%q, want Restarting so the live pod picks up the new login", got.Spec.DesiredPhase)
 	}
 }
