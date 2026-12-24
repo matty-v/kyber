@@ -170,7 +170,7 @@ func (s *CredentialSyncer) Run(ctx context.Context) {
 		if pushed {
 			lastLocalHash = observedHash
 			expectedHash = observedHash
-			if err := s.writeSeedMarker(observedHash); err != nil {
+			if err := writeSeedMarker(s.SeedMarkerPath, observedHash); err != nil {
 				// Not fatal: a stale marker makes the next start take the
 				// Secret, which at this moment equals the local credential.
 				log.Printf("[credential-sync] could not record the pushed credential hash: %v", err)
@@ -227,13 +227,14 @@ func (s *CredentialSyncer) Run(ctx context.Context) {
 	}
 }
 
-// writeSeedMarker records hash as the credential the Secret now holds. The
-// write is a rename so the start script never reads a partial marker.
-func (s *CredentialSyncer) writeSeedMarker(hash string) error {
-	if s.SeedMarkerPath == "" || hash == "" {
+// writeSeedMarker records hash at path as the credential the Secret now
+// holds. The write is a rename so a start script never reads a partial marker.
+// An empty path or hash is a no-op. Shared by the Claude Code and Codex syncers.
+func writeSeedMarker(path, hash string) error {
+	if path == "" || hash == "" {
 		return nil
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.SeedMarkerPath), filepath.Base(s.SeedMarkerPath)+".tmp.*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
 	if err != nil {
 		return err
 	}
@@ -253,7 +254,7 @@ func (s *CredentialSyncer) writeSeedMarker(hash string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.SeedMarkerPath)
+	return os.Rename(tmp.Name(), path)
 }
 
 // ErrCredentialSuperseded means the Secret changed after this runtime read its

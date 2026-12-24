@@ -418,6 +418,25 @@ kyber_write_claude_seed_marker() {
     sync -f "$marker_path" 2>/dev/null || true
 }
 
+# Durable record of each credential decision made at start (MAT-244). The pod
+# log is gone by the time anyone investigates a lost login, so the same line
+# goes to a file beside the credential, on the same persistent home. It carries the decision, the reason
+# and non-secret facts only: never a token, a credential document or a hash of
+# one. Failure to write is ignored; this must never stop a boot.
+kyber_record_credential_decision() {
+    local harness="$1" decision="$2"
+    shift 2
+    local log="${KYBER_CREDENTIAL_DECISION_LOG:-$HOME/.claude/.kyber-credential-decisions.log}"
+    echo "[kyber] credential decision: $decision${*:+ $*}"
+    {
+        mkdir -p "$(dirname "$log")" &&
+        printf '%s harness=%s decision=%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$harness" "$decision" "${*:+ $*}" >> "$log" &&
+        if [ "$(wc -l < "$log")" -gt 2000 ]; then
+            tail -n 1000 "$log" > "$log.trim" && mv -f "$log.trim" "$log"
+        fi
+    } 2>/dev/null || true
+}
+
 # ---- Credential handling ----
 # On every boot we reach this block with three potentially-set env vars from
 # the <agent>-oauth Secret:
@@ -497,6 +516,7 @@ if [ -n "$login_id" ] && [ "$login_id" != "$applied_login_id" ]; then
     fi
     seeded_hash="$secret_hash"
     echo "[kyber] applied newly authorized Claude Code login"
+    kyber_record_credential_decision claude-code stored-copy-applied reason=new-browser-login
 fi
 
 local_access=""
@@ -530,6 +550,7 @@ if [ -n "$local_hash" ]; then
         CLAUDE_ACCESS_TOKEN_EXPIRES_AT="$local_expires"
         kyber_write_claude_seed_marker "$CLAUDE_SEED_MARKER" "$secret_hash"
         echo "[kyber] adopted existing Claude Code credentials (first boot with seed tracking)"
+        kyber_record_credential_decision claude-code local-copy-kept reason=no-marker-yet
     elif [ -n "$secret_hash" ] && [ "$secret_hash" != "$seeded_hash" ]; then
         # The Secret moved independently of the last seeded copy: explicit
         # reauthorization wins over the old local file.
@@ -538,6 +559,20 @@ if [ -n "$local_hash" ]; then
         CLAUDE_ACCESS_TOKEN_EXPIRES_AT="$secret_expires"
         kyber_write_claude_seed_marker "$CLAUDE_SEED_MARKER" "$secret_hash"
         echo "[kyber] selected newly supplied Claude Code credentials"
+        # The facts that tell a real operator credential from a stale stored
+        # copy: whether the two copies were the same, and which one expires
+        # later. A stored copy that is older than the local one and arrived
+        # without a new browser login is the signature of a lost write-back.
+        if [ "$local_hash" = "$secret_hash" ]; then
+            kyber_record_credential_decision claude-code stored-copy-applied reason=stored-copy-changed copies=identical
+        elif [ "$secret_expires" -lt "$local_expires" ]; then
+            kyber_record_credential_decision claude-code stored-copy-applied reason=stored-copy-changed copies=differ \
+                stored_copy=OLDER-THAN-LOCAL "stored_expires_at=$secret_expires" "local_expires_at=$local_expires" \
+                warning=local-credential-replaced-by-older-stored-copy
+        else
+            kyber_record_credential_decision claude-code stored-copy-applied reason=stored-copy-changed copies=differ \
+                stored_copy=newer-than-local "stored_expires_at=$secret_expires" "local_expires_at=$local_expires"
+        fi
     else
         CLAUDE_ACCESS_TOKEN="$local_access"
         CLAUDE_REFRESH_TOKEN="$local_refresh"
@@ -547,7 +582,12 @@ if [ -n "$local_hash" ]; then
             if [ "$local_hash" != "$seeded_hash" ]; then
                 SYNC_PENDING=true
                 echo "[kyber] recovered a locally rotated Claude Code credential pending write-back"
+                kyber_record_credential_decision claude-code local-copy-kept reason=stored-copy-unchanged write_back=pending
+            else
+                kyber_record_credential_decision claude-code local-copy-kept reason=copies-identical
             fi
+        else
+            kyber_record_credential_decision claude-code local-copy-kept reason=no-stored-copy
         fi
     fi
 elif [ -n "$secret_hash" ]; then
@@ -556,6 +596,7 @@ elif [ -n "$secret_hash" ]; then
     CLAUDE_ACCESS_TOKEN_EXPIRES_AT="$secret_expires"
     kyber_write_claude_seed_marker "$CLAUDE_SEED_MARKER" "$secret_hash"
     echo "[kyber] seeded Claude Code credentials from the Secret"
+    kyber_record_credential_decision claude-code stored-copy-applied reason=no-usable-local-copy
 fi
 
 if [ -n "$expected_hash" ]; then

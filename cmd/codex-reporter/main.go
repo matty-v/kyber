@@ -70,6 +70,7 @@ func main() {
 	}
 	credSyncer := &tokenreport.CodexCredentialSyncer{
 		AuthPath:              filepath.Join(codexHome, "auth.json"),
+		SeedMarkerPath:        filepath.Join(codexHome, ".kyber-seeded-auth"),
 		SidecarURL:            os.Getenv("KYBER_SIDECAR_URL"),
 		PushInitial:           os.Getenv("KYBER_CODEX_PUSH_INITIAL") == "1",
 		InitialCredentialHash: os.Getenv("KYBER_CODEX_CREDENTIAL_HASH"),
