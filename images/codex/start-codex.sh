@@ -259,9 +259,33 @@ fi
 #                                     disk is that credential or a newer refresh
 #                                     of it. Leave it alone.
 #
+# The marker follows the Secret: the credential reporter rewrites it after each
+# write-back the control plane confirms (MAT-244). Written only at boot, it went
+# stale on the first routine refresh, so "differs from the marker" was true on
+# every later boot and a Secret one refresh behind replaced a newer local
+# single-use token.
+#
 # Comparing payloads rather than parsing last_refresh keeps this robust against
 # credential documents whose shape we do not control. The marker holds only a
 # hash, never the credential.
+# Durable record of each credential decision made at start (MAT-244). The pod
+# log is gone by the time anyone investigates a lost login, so the same line
+# goes to a file beside the credential, on the same persistent home. It carries the decision, the reason
+# and non-secret facts only: never a token, a credential document or a hash of
+# one. Failure to write is ignored; this must never stop a boot.
+kyber_record_credential_decision() {
+    local harness="$1" decision="$2"
+    shift 2
+    local log="${KYBER_CREDENTIAL_DECISION_LOG:-${CODEX_HOME:-$HOME/.codex}/.kyber-credential-decisions.log}"
+    echo "[kyber] credential decision: $decision${*:+ $*}"
+    {
+        mkdir -p "$(dirname "$log")" &&
+        printf '%s harness=%s decision=%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$harness" "$decision" "${*:+ $*}" >> "$log" &&
+        if [ "$(wc -l < "$log")" -gt 2000 ]; then
+            tail -n 1000 "$log" > "$log.trim" && mv -f "$log.trim" "$log"
+        fi
+    } 2>/dev/null || true
+}
 _device_auth_pending=false
 if [ -n "${CODEX_AUTH_JSON:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
     # `codex login status` currently treats an empty JSON object as ChatGPT
@@ -301,6 +325,7 @@ if [ -n "${CODEX_AUTH_JSON:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
         printf '%s' "$CODEX_AUTH_JSON" > "$CODEX_HOME/auth.json"
         printf '%s' "$_secret_hash" > "$_seed_marker"
         echo "[kyber] seeded Codex credentials (no local copy)"
+        kyber_record_credential_decision codex stored-copy-applied reason=no-local-copy "device_login_pending=$_device_auth_pending"
     elif [ -z "$_seeded_hash" ]; then
         # ADOPTION PATH — first boot on a version that has this fix, for an agent
         # that predates it. There is a local credential but no marker yet.
@@ -313,10 +338,31 @@ if [ -n "${CODEX_AUTH_JSON:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
         # baseline instead and leave the live credential alone.
         printf '%s' "$_secret_hash" > "$_seed_marker"
         echo "[kyber] adopted existing Codex credentials (first boot with seed tracking)"
+        kyber_record_credential_decision codex local-copy-kept reason=no-marker-yet
     elif [ "$_secret_hash" != "$_seeded_hash" ]; then
+        # Record, before overwriting, whether the copy being replaced was the
+        # same document and which one was refreshed later. last_refresh is read
+        # for the record only: the decision itself still compares payloads, so
+        # an unfamiliar document shape changes nothing but this line.
+        _local_hash="$(sha256sum "$CODEX_HOME/auth.json" | cut -d' ' -f1)"
+        _local_refreshed="$(jq -r '.last_refresh // empty | select(type == "string")' "$CODEX_HOME/auth.json" 2>/dev/null | tr -cd '0-9TZ:.+-' | head -c 40 || true)"
+        _stored_refreshed="$(printf '%s' "$CODEX_AUTH_JSON" | jq -r '.last_refresh // empty | select(type == "string")' 2>/dev/null | tr -cd '0-9TZ:.+-' | head -c 40 || true)"
         printf '%s' "$CODEX_AUTH_JSON" > "$CODEX_HOME/auth.json"
         printf '%s' "$_secret_hash" > "$_seed_marker"
         echo "[kyber] seeded Codex credentials (secret changed since last boot)"
+        if [ "$_local_hash" = "$_secret_hash" ]; then
+            kyber_record_credential_decision codex stored-copy-applied reason=stored-copy-changed copies=identical
+        elif [ "$_device_auth_pending" = true ]; then
+            kyber_record_credential_decision codex stored-copy-applied reason=device-login-requested
+        elif [ -n "$_local_refreshed" ] && [ -n "$_stored_refreshed" ] && [[ "$_stored_refreshed" < "$_local_refreshed" ]]; then
+            kyber_record_credential_decision codex stored-copy-applied reason=stored-copy-changed copies=differ \
+                stored_copy=OLDER-THAN-LOCAL "stored_last_refresh=$_stored_refreshed" "local_last_refresh=$_local_refreshed" \
+                warning=local-credential-replaced-by-older-stored-copy
+        else
+            kyber_record_credential_decision codex stored-copy-applied reason=stored-copy-changed copies=differ \
+                "stored_last_refresh=${_stored_refreshed:-unknown}" "local_last_refresh=${_local_refreshed:-unknown}"
+        fi
+        unset _local_refreshed _stored_refreshed
     else
         _local_hash="$(sha256sum "$CODEX_HOME/auth.json" | cut -d' ' -f1)"
         if [ "$_local_hash" != "$_secret_hash" ]; then
@@ -326,8 +372,10 @@ if [ -n "${CODEX_AUTH_JSON:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
             # is too late for a pod-replacement recovery path.
             export KYBER_CODEX_PUSH_INITIAL=1
             echo "[kyber] keeping locally refreshed Codex credentials and scheduling write-back (secret unchanged)"
+            kyber_record_credential_decision codex local-copy-kept reason=stored-copy-unchanged write_back=pending
         else
             echo "[kyber] keeping Codex credentials (local and secret copies match)"
+            kyber_record_credential_decision codex local-copy-kept reason=copies-identical
         fi
     fi
     chmod 0600 "$CODEX_HOME/auth.json" "$_seed_marker" 2>/dev/null || true

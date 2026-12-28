@@ -205,3 +205,39 @@ func TestCodexDeviceAuthReopensGateWhenCredentialIsAlreadyPlaceholder(t *testing
 		t.Fatalf("desiredPhase=%q, want Running", gotAgent.Spec.DesiredPhase)
 	}
 }
+
+// MAT-244: Codex begins a device login only at boot. Asking for one on an
+// agent that is Running used to reset the Secret, answer 204 and leave the
+// live pod untouched, so nothing happened.
+func TestCodexDeviceAuthRestartsRunningAgent(t *testing.T) {
+	s := newTestPublicServer(t, testAPIKey)
+	agent := &kyberv1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: s.Namespace},
+		Spec: kyberv1.AgentSpec{
+			Runtime: "codex", DesiredPhase: kyberv1.AgentPhaseRunning,
+			Secrets: kyberv1.AgentSecrets{AuthType: kyberv1.AgentAuthTypeOAuth},
+		},
+		Status: kyberv1.AgentStatus{Phase: kyberv1.AgentPhaseRunning},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "live-codex-auth", Namespace: s.Namespace},
+		Data:       map[string][]byte{"auth.json": []byte(`{"tokens":{"refresh_token":"spent"}}`)},
+	}
+	s.K8sClient = fake.NewClientBuilder().WithScheme(mustNewScheme(t)).
+		WithObjects(agent, secret).WithStatusSubresource(agent).Build()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/live/codex-device-auth", nil)
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	rr := httptest.NewRecorder()
+	buildTestHandler(s).ServeHTTP(rr, req)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	got := &kyberv1.Agent{}
+	if err := s.K8sClient.Get(context.Background(), types.NamespacedName{Name: "live", Namespace: s.Namespace}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.DesiredPhase != kyberv1.AgentPhaseRestarting {
+		t.Fatalf("desiredPhase=%q, want Restarting so the live pod starts the device login", got.Spec.DesiredPhase)
+	}
+}

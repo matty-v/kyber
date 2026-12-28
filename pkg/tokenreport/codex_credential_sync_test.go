@@ -300,3 +300,70 @@ func TestCodexCredentialSyncer_PermanentRejectionIsNotRetried(t *testing.T) {
 		t.Fatalf("rejected credential attempts = %d, want exactly 1", got)
 	}
 }
+
+// MAT-244: the start script reads "Secret differs from the seed marker" as an
+// operator credential and overwrites auth.json. The marker must follow every
+// confirmed write-back, or each routine refresh makes the next boot re-seed
+// from a Secret that may be one refresh behind.
+func TestCodexCredentialSyncer_RecordsPushedHashInSeedMarker(t *testing.T) {
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "auth.json")
+	markerPath := filepath.Join(dir, ".kyber-seeded-auth")
+	writeAuth(t, authPath, origCred)
+	if err := os.WriteFile(markerPath, []byte(credentialsync.HashOpaque([]byte(origCred))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &pushRecorder{}
+	srv := httptest.NewServer(rec.handler())
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &CodexCredentialSyncer{
+		AuthPath: authPath, SeedMarkerPath: markerPath, SidecarURL: srv.URL, Interval: 50 * time.Millisecond,
+		InitialCredentialHash: credentialsync.HashOpaque([]byte(origCred)),
+	}
+	go s.Run(ctx)
+	time.Sleep(150 * time.Millisecond)
+	writeAuth(t, authPath, rotatedCred)
+
+	want := credentialsync.HashOpaque([]byte(rotatedCred))
+	if !waitFor(t, 3*time.Second, func() bool {
+		got, _ := os.ReadFile(markerPath)
+		return string(got) == want
+	}) {
+		got, _ := os.ReadFile(markerPath)
+		t.Fatalf("seed marker = %q, want the pushed hash %q", got, want)
+	}
+}
+
+// A write-back the control plane refused leaves the marker alone: the Secret
+// does not hold this credential.
+func TestCodexCredentialSyncer_SeedMarkerUntouchedWhenPushIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "auth.json")
+	markerPath := filepath.Join(dir, ".kyber-seeded-auth")
+	writeAuth(t, authPath, rotatedCred)
+	orig := credentialsync.HashOpaque([]byte(origCred))
+	if err := os.WriteFile(markerPath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &pushRecorder{status: http.StatusConflict}
+	srv := httptest.NewServer(rec.handler())
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &CodexCredentialSyncer{
+		AuthPath: authPath, SeedMarkerPath: markerPath, SidecarURL: srv.URL, Interval: time.Minute,
+		InitialCredentialHash: orig, PushInitial: true,
+	}
+	go s.Run(ctx)
+	if !waitFor(t, 3*time.Second, func() bool { return len(rec.got()) > 0 }) {
+		t.Fatal("syncer never attempted the push")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := os.ReadFile(markerPath); string(got) != orig {
+		t.Fatalf("seed marker changed to %q after a refused push", got)
+	}
+}

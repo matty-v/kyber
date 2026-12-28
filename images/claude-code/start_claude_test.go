@@ -3626,3 +3626,66 @@ func TestStartClaude_ExplicitLoginDoesNotRefreshBeforeMarkersAreDurable(t *testi
 		t.Fatal("unspent credential was not safely staged")
 	}
 }
+
+// MAT-244: a start that replaces the pod's credential with the stored one must
+// leave a durable record of why, including the one fact that separates an
+// operator credential from a stale stored copy: which of the two is older.
+func TestStartClaude_RecordsCredentialDecision(t *testing.T) {
+	boot := func(t *testing.T, localExpires, storedExpires int64) string {
+		t.Helper()
+		home := t.TempDir()
+		dir := filepath.Join(home, ".claude")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		doc := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"local-access","refreshToken":"local-refresh","expiresAt":%d}}`, localExpires)
+		if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The marker names a third credential: the Secret moved since.
+		marker := credentialsync.HashClaude("seeded-access", "seeded-refresh", 1)
+		if err := os.WriteFile(filepath.Join(dir, ".kyber-seeded-credential"), []byte(marker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+		defer cp.Close()
+		out, err := runScript(t, []string{
+			"HOME=" + home,
+			"PATH=" + testPATH(),
+			"CLAUDE_ACCESS_TOKEN=stored-access",
+			"CLAUDE_REFRESH_TOKEN=stored-refresh",
+			"CLAUDE_ACCESS_TOKEN_EXPIRES_AT=" + strconv.FormatInt(storedExpires, 10),
+			"AGENT_NAME=unit-test",
+			"KYBER_REFRESH_TOKEN_URL=" + cp.URL + "/internal/agents/unit-test/refresh-token",
+			"SKIP_CLAUDE_LAUNCH=1",
+		})
+		if err != nil {
+			t.Fatalf("boot failed: %v\n%s", err, out)
+		}
+		log, err := os.ReadFile(filepath.Join(dir, ".kyber-credential-decisions.log"))
+		if err != nil {
+			t.Fatalf("no decision log was written: %v\n%s", err, out)
+		}
+		for _, secret := range []string{"local-access", "local-refresh", "stored-access", "stored-refresh"} {
+			if strings.Contains(string(log), secret) {
+				t.Fatalf("decision log contains credential material %q:\n%s", secret, log)
+			}
+		}
+		return string(log)
+	}
+	now := time.Now()
+	t.Run("stored copy older than local is flagged", func(t *testing.T) {
+		log := boot(t, now.Add(7*time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli())
+		for _, want := range []string{"harness=claude-code", "decision=stored-copy-applied", "stored_copy=OLDER-THAN-LOCAL", "warning=local-credential-replaced-by-older-stored-copy"} {
+			if !strings.Contains(log, want) {
+				t.Fatalf("decision log missing %q:\n%s", want, log)
+			}
+		}
+	})
+	t.Run("stored copy newer than local is not flagged", func(t *testing.T) {
+		log := boot(t, now.Add(time.Hour).UnixMilli(), now.Add(7*time.Hour).UnixMilli())
+		if !strings.Contains(log, "stored_copy=newer-than-local") || strings.Contains(log, "warning=") {
+			t.Fatalf("unexpected decision log:\n%s", log)
+		}
+	})
+}

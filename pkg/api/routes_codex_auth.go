@@ -107,6 +107,13 @@ func (s *Server) handleCodexDeviceAuth(w http.ResponseWriter, r *http.Request, n
 	}
 	patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	current.Spec.DesiredPhase = kyberv1.AgentPhaseRunning
+	// Codex starts the device login only at boot. An agent that was Running
+	// when this was asked for has a live pod that would never see the reset
+	// Secret, so the call answered 204 and nothing happened (MAT-244, as
+	// MAT-221 fixed for Claude Code). Restart it, the way POST /restart does.
+	if agent.Status.Phase == kyberv1.AgentPhaseRunning && current.Status.Phase == kyberv1.AgentPhaseRunning {
+		current.Spec.DesiredPhase = kyberv1.AgentPhaseRestarting
+	}
 	if err := s.K8sClient.Patch(r.Context(), current, patch); err != nil {
 		writeJSONError(w, http.StatusConflict, "agent_changed", "agent changed during authorization; retry")
 		return
