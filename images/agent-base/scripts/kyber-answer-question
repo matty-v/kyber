@@ -120,6 +120,9 @@ try:
     SCALE = min(1.0, max(0.01, float(os.environ.get("KYBER_ANSWER_WAIT_SCALE", "1"))))
 except ValueError:
     SCALE = 1.0
+ANSWER_COLUMNS = 120
+ANSWER_ROWS = 50
+RESIZE_SETTLE = 1.0 * SCALE  # the harness redraws after the resize
 LOCK_WAIT = 2.0 * SCALE       # for the input lock, then `busy`
 SETTLE = 0.3 * SCALE          # after a key group, before the first re-capture
 POLL = 0.15 * SCALE           # between captures while waiting for a redraw
@@ -803,6 +806,30 @@ def codex(pane, questions):
         wait = REDRAW
 
 
+def widen(pane):
+    """Give the harness a full-size screen for the run and return the undo.
+
+    tmux sizes the window to the latest attached client (`window-size
+    latest`), and the console's terminal peek on a phone is such a client:
+    seen on a real agent, the pane was 42x13 and stayed so after the peek
+    closed, and Claude Code drew the dialog scrolled ("+2 more options"),
+    which can never pass the screen checks. Answering from a phone with the
+    agent's page open is the main use, so the window is set to a fixed size
+    while the answer is delivered and handed back to tmux's automatic sizing
+    afterwards (unsetting the window option; verified on tmux 3.6)."""
+    before = tmux("show-options", "-w", "-t", pane.target, "window-size", check=False)
+    had_own = bool(before and before.strip())
+    if tmux("resize-window", "-t", pane.target, "-x", str(ANSWER_COLUMNS), "-y", str(ANSWER_ROWS), check=False) is None:
+        return lambda: None
+    time.sleep(RESIZE_SETTLE)
+
+    def restore():
+        if not had_own:
+            tmux("set-option", "-w", "-u", "-t", pane.target, "window-size", check=False)
+
+    return restore
+
+
 # ----------------------------------------------------------------------- main
 
 
@@ -820,6 +847,7 @@ def run(argv):
         if runtime == "claude-code" and not claude_question_file(question_id):
             raise Stop("question_changed")
         pane = Pane(runtime, question_id)
+        restore = widen(pane)
         try:
             (claude_code if runtime == "claude-code" else codex)(pane, questions)
         except BaseException:
@@ -827,6 +855,8 @@ def run(argv):
                 # Whatever stopped the run, part of the answer is in the dialog.
                 raise Stop("partly_sent") from None
             raise
+        finally:
+            restore()
         return "sent"
     finally:
         os.close(lock)

@@ -335,6 +335,18 @@ case "$1" in
         rm -f "$S/buffer"
         exit 0
         ;;
+    show-options)
+        [ -f "$S/window-size" ] && cat "$S/window-size"
+        exit 0
+        ;;
+    resize-window)
+        echo "resize $5x$7" >> "$S/size.log"
+        exit 0
+        ;;
+    set-option)
+        echo "auto" >> "$S/size.log"
+        exit 0
+        ;;
 esac
 exit 1
 `)
@@ -1204,4 +1216,43 @@ func holdLock(t *testing.T, path string) {
 		_ = holder.Wait()
 	})
 	waitForLockHeld(t, path)
+}
+
+// A phone-sized terminal peek leaves the window too small for the harness to
+// draw the whole dialog (seen on a real agent: 42x13, "+2 more options"), so
+// the answerer gives the window a fixed size for the run and hands it back.
+func TestAnswer_WindowIsWidenedForTheRunAndHandedBack(t *testing.T) {
+	t.Run("answered", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccFruit, ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, fruit(pick(1))))
+		h.want(out, "sent", "key 2")
+		if got := h.read("size.log"); got != "resize 120x50\nauto\n" {
+			t.Errorf("size.log = %q, want a resize then automatic sizing", got)
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccSurvey).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, fruit(pick(1))))
+		h.want(out, "not_on_screen")
+		if got := h.read("size.log"); got != "resize 120x50\nauto\n" {
+			t.Errorf("size.log = %q, want automatic sizing restored after a refusal", got)
+		}
+	})
+	t.Run("stopped part way", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccPet, ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, pet(pick(1)), drink(pick(0))))
+		h.want(out, "partly_sent", "key 2")
+		if got := h.read("size.log"); got != "resize 120x50\nauto\n" {
+			t.Errorf("size.log = %q, want automatic sizing restored", got)
+		}
+	})
+	t.Run("a window with its own size setting keeps it", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccFruit, ccIdle).hookFile(answerID)
+		h.write("window-size", "window-size manual\n")
+		out, _ := h.run("claude-code", answerRequest(t, answerID, fruit(pick(1))))
+		h.want(out, "sent", "key 2")
+		if got := h.read("size.log"); got != "resize 120x50\n" {
+			t.Errorf("size.log = %q, want no change to the window's own setting", got)
+		}
+	})
 }
