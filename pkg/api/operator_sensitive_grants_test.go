@@ -87,6 +87,12 @@ func TestSensitiveGrantsDenyBeforeBackendReads(t *testing.T) {
 			{"malformed subagent ids stay closed", "transcripts:read", "GET", "/api/v1/agents/alpha/subagents/AB12/steps"},
 			{"unknown subagent subpaths stay closed", "transcripts:read", "GET", "/api/v1/agents/alpha/subagents/ab12/meta"},
 			{"subagent reads are not writes", "transcripts:read", "POST", "/api/v1/agents/alpha/subagents"},
+			{"logs do not grant the pending question", "logs:read", "GET", "/api/v1/agents/alpha/pending-question"},
+			{"exec does not grant the pending question", "agents:exec", "GET", "/api/v1/agents/alpha/pending-question"},
+			{"the pending question cannot cross Agent", "transcripts:read", "GET", "/api/v1/agents/beta/pending-question"},
+			{"a pending-question stream cannot cross Agent", "transcripts:read", "GET", "/api/v1/agents/beta/pending-question?stream=1"},
+			{"pending-question subpaths stay closed", "transcripts:read", "GET", "/api/v1/agents/alpha/pending-question/answer"},
+			{"the pending question is not a write", "transcripts:read", "POST", "/api/v1/agents/alpha/pending-question"},
 		} {
 			t.Run(tc.name+map[bool]string{false: " bearer", true: " cookie"}[browser], func(t *testing.T) {
 				// Any Kubernetes lookup would panic; denials must happen first, even with

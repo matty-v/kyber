@@ -1754,7 +1754,13 @@ func stubNPMDir(t *testing.T, scriptBody string) string {
 // entries override the defaults; pass them in `KEY=value` form.
 func bootPrepRun(t *testing.T, extraEnv ...string) string {
 	t.Helper()
-	tmp := t.TempDir()
+	return bootPrepRunInHome(t, t.TempDir(), extraEnv...)
+}
+
+// bootPrepRunInHome is bootPrepRun in a home the caller keeps, so a test can
+// seed it, boot twice and inspect what boot left.
+func bootPrepRunInHome(t *testing.T, tmp string, extraEnv ...string) string {
+	t.Helper()
 	installer := filepath.Join(tmp, "test-installer")
 	if err := os.WriteFile(installer, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
 		t.Fatal(err)
@@ -3236,6 +3242,8 @@ func TestGeneratedClaudeRelaunchScript_SessionResume(t *testing.T) {
 		"USER_PRESERVE_SUFFIX=''",
 		`KYBER_A2A_MCP_URL="${TEST_A2A_MCP_URL:-}"`,
 		"KYBER_SYNC_SCRIPT='" + filepath.Join(work, "no-such-sync") + "'",
+		// Baked at boot by start-claude.sh before the heredoc is rendered.
+		"KYBER_QUESTION_DIR='" + filepath.Join(work, ".claude", "kyber-pending-question") + "'",
 		block,
 		"",
 	}, "\n")
@@ -3588,6 +3596,168 @@ func TestStartClaudeNativeActivityQualificationGate(t *testing.T) {
 				t.Fatalf("observer hooks=%d, enabled=%v", found, tc.enabled)
 			}
 		})
+	}
+}
+
+// The pending-question hooks (MAT-259): one write hook and three clearing
+// hooks, each registered once across boots, and the questions a dead harness
+// left behind removed before the next one starts. settings.json outlives the
+// image, so each command does nothing, silently, when the helper is gone.
+func TestStartClaudeRegistersPendingQuestionHooks(t *testing.T) {
+	home := t.TempDir()
+	helper := filepath.Join(home, "question-helper")
+	ran := filepath.Join(home, "question-helper-ran")
+	// Stands in for the helper: records its argument and its stdin.
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\nprintf '%s:%s\\n' \"$1\" \"$(cat)\" >> '"+ran+"'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	command := func(mode string) string {
+		return "sh -c '[ -x " + helper + " ] && exec " + helper + " " + mode + "; exit 0'"
+	}
+	stale := filepath.Join(home, ".claude", "kyber-pending-question", "11111111-2222-3333-4444-555555555555", "toolu_stale.json")
+	for i := 0; i < 2; i++ {
+		if err := os.MkdirAll(filepath.Dir(stale), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stale, []byte(`{"toolUseId":"toolu_stale"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out := bootPrepRunInHome(t, home, "KYBER_TEST_QUESTION_HELPER="+helper)
+		if !strings.Contains(out, "pending-question hooks configured") {
+			t.Fatalf("hooks not configured: %s", out)
+		}
+		if _, err := os.Lstat(filepath.Dir(stale)); !os.IsNotExist(err) {
+			t.Fatalf("boot %d left the stale question directory (err=%v)", i+1, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct {
+				Type    string
+				Command string
+				Timeout int
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ event, mode, matcher string }{
+		{"PreToolUse", "pre", "AskUserQuestion"},
+		{"PostToolUse", "post", "AskUserQuestion"},
+		{"UserPromptSubmit", "prompt", ""},
+		{"Stop", "stop", ""},
+	} {
+		found := 0
+		for _, entry := range settings.Hooks[want.event] {
+			for _, hook := range entry.Hooks {
+				if hook.Command != command(want.mode) {
+					continue
+				}
+				found++
+				if entry.Matcher != want.matcher || hook.Timeout != 2 || hook.Type != "command" {
+					t.Errorf("%s hook: matcher %q timeout %d type %q", want.event, entry.Matcher, hook.Timeout, hook.Type)
+				}
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s: %d registrations of %q after two boots, want 1:\n%s", want.event, found, want.mode, data)
+		}
+	}
+	if strings.Count(string(data), helper) != 8 {
+		t.Errorf("the hook is registered for an event it should not be:\n%s", data)
+	}
+
+	// Claude Code runs a hook command with a shell and the payload on stdin.
+	runHook := func(mode string) {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", command(mode))
+		cmd.Stdin = strings.NewReader("synthetic payload")
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("%s hook command: %v, output %q", mode, err, out)
+		}
+	}
+	modes := []string{"pre", "post", "prompt", "stop"}
+	for i, mode := range modes {
+		runHook(mode)
+		for j, other := range modes {
+			if i != j && strings.Contains(command(other), command(mode)) {
+				t.Errorf("the %s command is part of the %s command: registration is idempotent by substring", mode, other)
+			}
+		}
+	}
+	if got, _ := os.ReadFile(ran); string(got) != "pre:synthetic payload\npost:synthetic payload\nprompt:synthetic payload\nstop:synthetic payload\n" {
+		t.Fatalf("the registered commands did not run the helper with its mode and stdin: %q", got)
+	}
+	// An image rollback: the helper is not executable, then missing. Each
+	// command is a silent no-op that exits 0.
+	if err := os.Chmod(helper, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range modes {
+		runHook(mode)
+	}
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range modes {
+		runHook(mode)
+	}
+	if got, _ := os.ReadFile(ran); strings.Count(string(got), "\n") != 4 {
+		t.Fatalf("a helper that is not executable was run: %q", got)
+	}
+
+	t.Run("no helper in the image", func(t *testing.T) {
+		home := t.TempDir()
+		out := bootPrepRunInHome(t, home, "KYBER_TEST_QUESTION_HELPER="+filepath.Join(home, "missing"))
+		if strings.Contains(out, "pending-question hooks") {
+			t.Fatalf("hooks were attempted without a helper: %s", out)
+		}
+		if data, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); strings.Contains(string(data), "missing") {
+			t.Fatalf("a hook naming a missing helper was registered:\n%s", data)
+		}
+	})
+}
+
+// A killed harness cannot remove its own question file, so every path that
+// starts one removes the directory first. Boot is exercised above; the
+// relaunch script and the watchdog's fallback run only on a real pod, so
+// their order is asserted on the source, like the stale-poller sweep.
+func TestStartClaudeClearsStaleQuestionBeforeEveryLaunch(t *testing.T) {
+	src, err := os.ReadFile(scriptPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	const clear = `rm -rf "$KYBER_QUESTION_DIR"`
+	if !strings.Contains(s, `KYBER_QUESTION_DIR="${HOME:-/home/kyber}/.claude/kyber-pending-question"`) {
+		t.Fatal("the question directory is not the one beside the session registry")
+	}
+	heredoc := strings.Index(s, "cat > /persist/last-claude-launch.sh <<LAUNCH_SH")
+	end := strings.Index(s, "\nLAUNCH_SH\n")
+	if heredoc < 0 || end < heredoc {
+		t.Fatal("could not locate the relaunch script")
+	}
+	relaunch := s[heredoc:end]
+	kill := strings.Index(relaunch, "tmux kill-session -t agent")
+	start := strings.Index(relaunch, "tmux new-session -d -s agent")
+	// Unescaped in the unquoted heredoc: the path is baked at boot, when HOME
+	// is the agent's. The relaunch runs with PID 1's environment.
+	at := strings.Index(relaunch, clear)
+	if kill < 0 || start < 0 || at < kill || at > start {
+		t.Fatal("the relaunch script must clear the question directory after killing the session and before starting the next")
+	}
+	if at := strings.Index(s[:heredoc], clear); at < 0 {
+		t.Fatal("boot must clear the question directory before the first launch")
+	}
+	fallback := strings.Index(s, `tmux new-session -d -s agent -c "$LAUNCH_DIR" "$CLAUDE_EXEC $CLAUDE_LAUNCH_ARGS" || true`)
+	if fallback < 0 || !strings.HasSuffix(strings.TrimRight(s[:fallback], " "), clear+"\n") {
+		t.Fatal("the watchdog's fallback launch must clear the question directory first")
 	}
 }
 

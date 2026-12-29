@@ -333,13 +333,15 @@ type Server struct {
 	// selects the Kubernetes exec implementation; tests inject a fake.
 	jobDispatchExec func(ctx context.Context, podName string, args []string, stdin io.Reader) (string, string, error)
 
-	// SubagentExec runs the fixed subagent reader in an agent pod's
-	// transcript-tailer container (routes_subagents.go). Nil selects the
+	// SubagentExec runs a fixed reader in an agent pod's transcript-tailer
+	// container: the subagent reader (routes_subagents.go) and the
+	// pending-question reader (routes_pending_question.go). Nil selects the
 	// Kubernetes exec implementation; tests inject a fake.
 	SubagentExec SubagentExecFunc
 
-	// subagentReads coalesces concurrent subagent reads per agent and caches
-	// the list briefly. Its zero value is ready to use.
+	// subagentReads coalesces concurrent reads by those readers per agent
+	// and caches the subagent list and the pending question briefly. Its
+	// zero value is ready to use.
 	subagentReads subagentReadState
 
 	// ComputeProvider identifies which ComputeAdapter backs this control plane.

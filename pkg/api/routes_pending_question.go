@@ -1,0 +1,177 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/matty-v/kyber/pkg/pendingquestion"
+	"github.com/matty-v/kyber/pkg/runtimes"
+)
+
+// GET /api/v1/agents/{name}/pending-question[?stream=1]
+//
+// The question the agent's harness is asking its operator right now, read
+// from the harness's own files on the agent disk. It is the live subagent list's
+// pattern applied to one more document (routes_subagents.go): the control
+// plane execs the fixed reader in pkg/pendingquestion in the pod's read-only
+// transcript-tailer container, with an argv it chooses entirely. The caller
+// supplies nothing but the agent name.
+//
+// The question and its options are prompt-derived text, so the endpoint
+// requires transcripts:read on the exact Agent, exactly like the subagent
+// endpoints and /logs?source=transcript, and is no-store. The document goes
+// to the caller and nowhere else: this file logs only the agent name and
+// stable codes, and nothing here writes an Event, the Agent resource or an
+// audit field from it.
+//
+// stream=1 keeps one NDJSON response open for a viewing session and re-reads
+// on the list stream's interval, so a viewing session is one authorization
+// decision and one audit record (subagent_stream.go).
+
+const pendingQuestionTTL = subagentListTTL
+
+var (
+	problemQuestionReadFailed = &subagentProblem{status: http.StatusBadGateway, code: "pending_question_read_failed", message: "Kyber could not read this agent's pending question"}
+	problemQuestionTimeout    = &subagentProblem{status: http.StatusGatewayTimeout, code: "pending_question_read_timeout", message: "reading this agent's pending question timed out; retry shortly"}
+)
+
+var pendingQuestionReader = &podReader{
+	script: pendingquestion.Script,
+	supports: func(d runtimes.Descriptor) bool {
+		_, ok := pendingquestion.ReaderFor(d.ID)
+		return ok
+	},
+	what:               "the pending question",
+	absentCode:         "pending_question_reader_absent",
+	unavailableCode:    "pending_question_reader_unavailable",
+	streamLimitCode:    "pending_question_stream_limit",
+	streamLimitMessage: "too many open pending-question streams for this agent; close one or retry shortly",
+}
+
+type pendingQuestionResponse struct {
+	Supported bool `json:"supported"`
+	pendingquestion.Document
+	// ObservedAt is when the agent's disk was read. Responses are shared for
+	// a few seconds, so it can trail the request.
+	ObservedAt string `json:"observedAt"`
+}
+
+type pendingQuestionSnapshotLine struct {
+	Type string `json:"type"`
+	pendingQuestionResponse
+}
+
+func pendingQuestionSlot(agent string) string { return agent + "\x00question" }
+
+// pendingQuestionCacheKey cannot collide with the subagent list's key, the
+// bare agent name: no agent name contains a NUL.
+func pendingQuestionCacheKey(agent string) string { return pendingQuestionSlot(agent) }
+
+func newPendingQuestionResponse(doc pendingquestion.Document, observed time.Time) pendingQuestionResponse {
+	return pendingQuestionResponse{Supported: true, Document: doc, ObservedAt: observed.UTC().Format(time.RFC3339Nano)}
+}
+
+func (s *Server) handleAgentPendingQuestion(w http.ResponseWriter, r *http.Request, name string) {
+	if !s.requireSensitiveResource(w, r, name, ScopeTranscriptsRead) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	stream, ok := parseStreamParam(r)
+	if !ok {
+		writeJSONErrorWithField(w, http.StatusBadRequest, "invalid_stream", "stream must be 1, true, 0 or false", "stream")
+		return
+	}
+
+	target, problem := s.resolveReaderTarget(r.Context(), name, pendingQuestionReader)
+	if problem != nil {
+		problem.write(w)
+		return
+	}
+
+	if stream {
+		s.streamReaderSnapshots(w, r, target, pendingQuestionReader, pendingQuestionSlot(name), func(ctx context.Context, t *subagentTarget) (any, any, *subagentProblem) {
+			doc, observed, problem := s.readPendingQuestion(ctx, t)
+			if problem != nil {
+				return nil, nil, problem
+			}
+			return pendingQuestionSnapshotLine{Type: "snapshot", pendingQuestionResponse: newPendingQuestionResponse(doc, observed)}, doc, nil
+		})
+		return
+	}
+	doc, observed, problem := s.readPendingQuestion(r.Context(), target)
+	if problem != nil {
+		if r.Context().Err() == nil {
+			problem.write(w)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, newPendingQuestionResponse(doc, observed))
+}
+
+// readPendingQuestion returns the document and when it was read, from the
+// cache when that is younger than pendingQuestionTTL. Concurrent callers for
+// one agent share one exec.
+func (s *Server) readPendingQuestion(ctx context.Context, t *subagentTarget) (pendingquestion.Document, time.Time, *subagentProblem) {
+	key := pendingQuestionCacheKey(t.name)
+	if c, ok := s.subagentReads.cached(key, t.pod.UID, time.Now(), pendingQuestionTTL); ok {
+		return c.question, c.at, nil
+	}
+	reader, ok := pendingquestion.ReaderFor(t.runtime)
+	if !ok { // resolveReaderTarget already refused such a runtime
+		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
+	}
+	argv := pendingquestion.Argv(reader, agentContainerStartedMs(t.pod))
+	podUID := t.pod.UID
+	out, err := s.subagentReads.do(ctx, pendingQuestionSlot(t.name), string(podUID)+"\x00"+reader, func(execCtx context.Context) subagentExecResult {
+		res := runPodReader(execCtx, pendingQuestionReader, t.exec, "agent-"+t.name, argv)
+		if res.err == nil {
+			if doc, ok := decodePendingQuestion(res.stdout); ok {
+				s.subagentReads.store(key, subagentCached{podUID: podUID, at: res.at, question: doc})
+			}
+		}
+		return res
+	})
+	if err != nil {
+		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
+	}
+	if out.err != nil {
+		if errors.Is(out.err, context.DeadlineExceeded) {
+			return pendingquestion.Document{}, time.Time{}, problemQuestionTimeout
+		}
+		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
+	}
+	var failure pendingquestion.Failure
+	if json.Unmarshal(out.stdout, &failure) == nil && failure.Error != "" {
+		// The code is one of the reader's own constants or is not logged.
+		code := "unknown"
+		if failure.Error == pendingquestion.ErrInvalidArguments || failure.Error == pendingquestion.ErrInternal {
+			code = failure.Error
+		}
+		slog.Warn("pending-question reader refused", "agent", t.name, "code", code)
+		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
+	}
+	doc, ok := decodePendingQuestion(out.stdout)
+	if !ok {
+		// Neither the output nor the decode error is logged: both can quote
+		// the question.
+		slog.Error("pending-question reader returned an invalid document", "agent", t.name)
+		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
+	}
+	return doc, out.at, nil
+}
+
+// decodePendingQuestion accepts only a document the reader can have written.
+func decodePendingQuestion(stdout []byte) (pendingquestion.Document, bool) {
+	var doc pendingquestion.Document
+	if strictDecode(stdout, &doc) != nil || !doc.Valid() {
+		return pendingquestion.Document{}, false
+	}
+	return doc, true
+}

@@ -2793,6 +2793,120 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /api/v1/agents/{name}/pending-question:
+    parameters:
+      - $ref: '#/components/parameters/ResourceName'
+    get:
+      operationId: getAgentPendingQuestion
+      summary: Read the question the agent's harness is asking its operator right now
+      description: >
+        Read-only. Returns the question (or the several questions of one
+        call) the agent's harness is waiting on, with the options it offers,
+        or `pending: false` when it is not asking anything. Read by a
+        fixed, server-chosen reader in the pod's transcript-tailer
+        container; the caller supplies nothing but the agent name. For
+        Claude Code the reader takes "is it waiting for input" from the
+        harness's own per-process registry and the question from a file the
+        harness's hook keeps on the agent's disk while the dialog is open.
+        10 s timeout; shared for up to 3 s between callers of the same pod.
+        The reader never guesses: when the harness does not say it is
+        waiting for input, or it cannot be told which harness process the
+        operator's terminal shows, the answer is `pending: false`; when the
+        harness is waiting but the question could not be read (no file, one
+        left by a process that has since restarted, or a shape the reader
+        does not know) the answer is `pending: true` with kind `other` and
+        no question text. The question and its options are
+        prompt-derived text, so this requires installation administrator
+        access or exact Agent access plus transcripts:read (the same as
+        `logs?source=transcript`); authorization precedes any Kubernetes
+        read. Responses are no-store. A runtime whose question format has
+        not been qualified answers 200 with `supported: false`. Available
+        for Claude Code agents only. Codex answers `supported: false` until
+        its reader has been verified on a real agent.
+
+        With `stream=1` the response is one long-lived NDJSON stream for a
+        whole viewing session, authorized and audited once, exactly like
+        the subagent list stream: it re-reads every 5 s and writes a
+        `snapshot` line (the plain body plus `"type":"snapshot"`) on open
+        and then only when the content changes, ignoring `observedAt`; a
+        `heartbeat` at least every 15 s; an `error` line for a transient
+        failure (the stream stays open, and the next successful read is
+        sent as a `snapshot` whether or not it changed: a client must stop
+        showing the question at an `error` line); and a final `end` line
+        when the agent stops running, its pod is replaced, the tailer is
+        removed, the runtime is no longer read, the agent is deleted, or the stream
+        reaches 15 minutes (`max_duration`; reconnect). Lines are
+        `PendingQuestionStreamLine`. Every check before the stream starts
+        answers exactly as without `stream`. At most 8 streams per agent
+        are open at once (429 `pending_question_stream_limit`).
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/SubagentStream'
+      responses:
+        '200':
+          description: >
+            The pending question, or that nothing is pending, or that this
+            runtime's questions are not read. With stream=1 and a supported
+            runtime, an NDJSON stream of PendingQuestionStreamLine objects.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/PendingQuestion'
+                  - $ref: '#/components/schemas/SubagentsNotReported'
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One PendingQuestionStreamLine JSON object per line.
+        '400':
+          description: "`invalid_stream`: stream is not 1, true, 0 or false."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >
+            `agent_not_running` (no running pod) or
+            `pending_question_reader_absent` (the pod has no
+            transcript-tailer container).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: "`pending_question_stream_limit`: 8 streams are already open for this agent (Retry-After is set)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: "`pending_question_read_failed`: the in-pod read failed or its output was refused."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >
+            `pending_question_reader_unavailable` (the tailer is restarting;
+            Retry-After is set) or `service_unavailable` (the control plane
+            cannot exec).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: "`pending_question_read_timeout`: the in-pod read exceeded 10 s."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/v1/agents/{name}/logs:
     parameters:
       - $ref: '#/components/parameters/ResourceName'
@@ -3641,6 +3755,138 @@ components:
           type: string
           enum: [finished, max_duration, pod_replaced, runtime_unsupported, agent_not_found, agent_not_running, subagent_reader_absent, subagent_not_found, subagent_pruned, cursor_out_of_range, invalid_cursor, invalid_subagent_id]
         nextCursor: {type: integer, format: int64, minimum: 0}
+    PendingQuestion:
+      type: object
+      additionalProperties: false
+      required: [supported, pending, observedAt]
+      properties:
+        supported: {type: boolean, enum: [true]}
+        pending:
+          type: boolean
+          description: >
+            Whether the harness is waiting for the operator's answer. id
+            and kind are present exactly when it is true; askedAt and
+            questions as well when kind is `question`.
+        id:
+          type: string
+          pattern: '^[0-9A-Za-z_-]{1,128}$'
+          description: >
+            The harness's own id for the call (Claude Code's tool-use id).
+            For kind `other` it is `wait-` followed by the harness's session
+            id: it is derived from no question content.
+        kind:
+          type: string
+          enum: [question, other]
+          description: >
+            `question`: questions holds what is being asked. `other`: the
+            harness is waiting for its operator's input, but what it asks
+            could not be read; questions is absent or empty and askedAt may
+            be absent. The operator's terminal shows it.
+        askedAt: {type: string, format: date-time}
+        questions:
+          type: array
+          maxItems: 4
+          items: {$ref: '#/components/schemas/PendingQuestionItem'}
+        observedAt:
+          type: string
+          format: date-time
+          description: When the agent's disk was read.
+    PendingQuestionItem:
+      type: object
+      additionalProperties: false
+      required: [text, options, multiSelect]
+      properties:
+        text: {type: string, minLength: 1, maxLength: 2000}
+        header:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: A short label for the question, when the harness gives one.
+        options:
+          type: array
+          maxItems: 12
+          description: The choices offered; empty when the harness offers none.
+          items:
+            type: object
+            additionalProperties: false
+            required: [label]
+            properties:
+              label: {type: string, minLength: 1, maxLength: 200}
+              description: {type: string, minLength: 1, maxLength: 500}
+        multiSelect:
+          type: boolean
+          description: Whether the harness accepts more than one option.
+    PendingQuestionStreamLine:
+      description: One line of the pending-question stream (stream=1).
+      oneOf:
+        - $ref: '#/components/schemas/PendingQuestionStreamSnapshot'
+        - $ref: '#/components/schemas/SubagentStreamHeartbeat'
+        - $ref: '#/components/schemas/PendingQuestionStreamError'
+        - $ref: '#/components/schemas/PendingQuestionStreamEnd'
+    PendingQuestionStreamSnapshot:
+      type: object
+      additionalProperties: false
+      description: The PendingQuestion body plus its line type.
+      required: [type, supported, pending, observedAt]
+      properties:
+        type: {type: string, enum: [snapshot]}
+        supported: {type: boolean, enum: [true]}
+        pending:
+          type: boolean
+          description: >
+            Whether the harness is waiting for the operator's answer. id
+            and kind are present exactly when it is true; askedAt and
+            questions as well when kind is `question`.
+        id:
+          type: string
+          pattern: '^[0-9A-Za-z_-]{1,128}$'
+          description: >
+            The harness's own id for the call (Claude Code's tool-use id).
+            For kind `other` it is `wait-` followed by the harness's session
+            id: it is derived from no question content.
+        kind:
+          type: string
+          enum: [question, other]
+          description: >
+            `question`: questions holds what is being asked. `other`: the
+            harness is waiting for its operator's input, but what it asks
+            could not be read; questions is absent or empty and askedAt may
+            be absent. The operator's terminal shows it.
+        askedAt: {type: string, format: date-time}
+        questions:
+          type: array
+          maxItems: 4
+          items: {$ref: '#/components/schemas/PendingQuestionItem'}
+        observedAt:
+          type: string
+          format: date-time
+          description: When the agent's disk was read.
+    PendingQuestionStreamError:
+      type: object
+      additionalProperties: false
+      description: A transient failure; the stream stays open and retries.
+      required: [type, error]
+      properties:
+        type: {type: string, enum: [error]}
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [pending_question_read_failed, pending_question_read_timeout, pending_question_reader_unavailable, internal_error, service_unavailable]
+            message: {type: string}
+    PendingQuestionStreamEnd:
+      type: object
+      additionalProperties: false
+      description: The last line.
+      required: [type, reason]
+      properties:
+        type: {type: string, enum: [end]}
+        reason:
+          type: string
+          enum: [max_duration, pod_replaced, runtime_unsupported, agent_not_found, agent_not_running, pending_question_reader_absent]
     CodexDeviceAuthStatus:
       type: object
       required: [state]

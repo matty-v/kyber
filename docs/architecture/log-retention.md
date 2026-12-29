@@ -565,7 +565,7 @@ so proxies pass it through. Each line has a `type`:
 
 | Line | Shape | When |
 |---|---|---|
-| `snapshot` (list) | the plain list body plus `"type":"snapshot"` | on open, then only when the content changes (`observedAt` ignored) |
+| `snapshot` (list) | the plain list body plus `"type":"snapshot"` | on open, then only when the content changes (`observedAt` ignored), and on the first successful read after an `error` line |
 | `steps` (steps) | `{"type":"steps","records":[...],"nextCursor":N,"omitted":n}` | each batch of the catch-up from `after`, sent back to back; then only when there are new records |
 | `heartbeat` | `{"type":"heartbeat","observedAt":...}` | every 15 s |
 | `error` | `{"type":"error","error":{"code","message"}}` | a transient failure (read failed or timed out, tailer restarting); the stream stays open |
@@ -611,6 +611,186 @@ never returned).
 
 The transcript archive being unconfigured does not affect these endpoints;
 they read the pod, not the bucket.
+
+### Live pending-question read
+
+`GET /api/v1/agents/{name}/pending-question[?stream=1]` tells the console what
+an agent's harness is asking its operator right now. It is the subagent list
+again with a different document, and it runs on the same code: the same
+target resolution, exec, per-agent coalescing, 3 s cache keyed by pod UID,
+stream plumbing and stream cap (`podReader` in `pkg/api/routes_subagents.go`).
+
+```json
+{"supported": true, "pending": true, "id": "toolu_…", "kind": "question",
+ "askedAt": "2026-12-28T20:11:30.704Z",
+ "questions": [{"text": "…", "header": "…",
+                "options": [{"label": "…", "description": "…"}],
+                "multiSelect": false}],
+ "observedAt": "…"}
+```
+
+Nothing pending is `{"supported": true, "pending": false, "observedAt": …}`.
+`kind: "other"` means the harness is waiting for its operator's input but the
+question could not be read: `{"supported": true, "pending": true,
+"id": "wait-<session id>", "kind": "other", "observedAt": …}`, with no
+`questions` and no `askedAt`. The id is derived from the session id only.
+
+**How.** The program is `pkg/pendingquestion/question.py` appended to the
+subagent reader's library (`pkg/subagents/helper.py` up to its entry-point
+marker), so root resolution and the link refusals exist once. The argv is
+`python3 -I -B - question <reader> <agent container start, ms>`:
+the control plane derives both values from the Agent and its pod, and nothing
+the caller sends reaches the exec. A runtime with no reader answers
+`200 {"supported": false, "reason": "not_reported_by_runtime"}`.
+
+**Claude Code only today.** `readers` in `pkg/pendingquestion` holds
+`claude-code` alone, so Hermes and Codex both answer `supported: false`. The
+Codex reader below is written and tested against synthetic rollouts but not
+served: the lines Codex writes when the operator answers and when a turn ends
+have not been captured on a real agent. It is switched on by adding `codex` to
+`readers` after that verification.
+
+**What it reads, and when it says "pending".** The reader never guesses: every
+case in which it cannot be certain the harness is still waiting is
+`pending: false`, and it never shows a question it cannot tie to the wait.
+
+- *Claude Code: is it waiting.* The harness process keeps its own state in
+  Claude Code's per-process registry (`<claude home>/sessions/<pid>.json`):
+  `status: "waiting"` while a dialog is open, `idle` once it is answered or
+  dismissed. The `waitingFor` label varies by Claude Code version: on 2.1.353
+  and 2.1.358 it was observed as `"input needed"` while `AskUserQuestion` is
+  open; other versions (the fleet default, 2.1.330, among them) are
+  unverified, and in some builds a tool dialog is labelled `approve <tool>`
+  with `input needed` a fall-through. So the label alone does not decide (see
+  *the answer* below). Among the entries the subagent reader already trusts
+  for the harness start time (interactive, `cli`, tmux-hosted, with a usable
+  `startedAt`), only those of a process started in this container count
+  (`startedAt` not before the container's start; older files are leftovers of
+  processes that are gone). They must all name one session, and the newest
+  process of that session is the live one. If they name different sessions,
+  carry no usable session id, or the container's start time is unknown, the
+  reader cannot tell which process the terminal shows and answers not
+  pending. Any status but `waiting` is not pending. A wait that is not a
+  question (`permission prompt`, `goal proposal`, `worker request`,
+  `sandbox request`) is not reported; that is future work.
+- *Claude Code: which question.* The session JSONL is **not** read. Claude
+  Code often writes the `AskUserQuestion` record there only once the question
+  has been answered (2 of 5 on a real agent), so a reader of that file misses
+  open questions. Instead the image registers a hook
+  (`images/claude-code/pending-question-hook.py`, installed as
+  `/usr/local/bin/kyber-claude-question`; `start-claude.sh` registers it with
+  a 2 s timeout). On `PreToolUse` for `AskUserQuestion` it writes
+  `~/.claude/kyber-pending-question/<session id>/<tool use id>.json`
+  (`{toolUseId, sessionId, askedAtMs, questions}`, bounded as below, temp file
+  plus rename, mode 0600 in 0700 directories). It is one file per call, not
+  per session: measured on 2.1.353, two `AskUserQuestion` calls in one
+  response run both `PreToolUse` hooks at once (the second about 300 ms after
+  the first), the terminal shows the first call's question, and the second
+  only once the first is answered. `PostToolUse` for `AskUserQuestion`
+  (answered) removes that call's file only. `UserPromptSubmit` and `Stop`
+  remove the session's directory (every call's file and any temp file left
+  behind), because Claude Code runs no `PostToolUse` when the operator
+  dismisses the question with Esc. The whole directory is removed whenever
+  `start-claude.sh` starts a harness (boot, the restart-session script after
+  it kills the old session, and the watchdog's fallback launch). A stale
+  question is worse than a dropped one, so removing comes first: a payload
+  that is over the hook's size ceiling, is not JSON or names no usable
+  session removes every session's files, and a question the hook cannot keep
+  removes the session's directory. The directory sits beside the registry
+  because the reader already derives `<claude home>` from each of the
+  tailer's three projects roots; it is always `$HOME/.claude`. Kyber never
+  sets `CLAUDE_CONFIG_DIR`, and the hook, the clears in `start-claude.sh` and
+  the reader all ignore it. The hook prints nothing, returns no decision and
+  always exits 0: it cannot block, change or answer the call. Each of the
+  four registered commands is `sh -c '[ -x <helper> ] && exec <helper>
+  <mode>; exit 0'`, so on an image without the helper (a rollback; the
+  settings file outlives the image) the hook is a silent no-op.
+- *Claude Code: which file.* The reader looks only at names of the hook's own
+  shape in the session's directory (`<tool use id>.json`; not temp files,
+  directories or anything else), opens each like every other file (regular
+  file, no link followed, 512 KiB ceiling), and does not trust a directory
+  holding more than 16 of them. A file is trusted only if it names the same
+  session and its own tool-use id, was written after the live harness process
+  started, and is not older than the wait it is matched to:
+  `askedAtMs >= statusUpdatedAt - 10 s`. Measured on 2.1.353, the hook's
+  `askedAtMs` was 17–20 ms before the registry's `statusUpdatedAt` for a
+  single question and about 300 ms after it for the second of two parallel
+  calls, and `statusUpdatedAt` did not change when the first of the two was
+  answered. With no usable `statusUpdatedAt` that comparison is skipped. Of
+  the trusted files the one asked earliest is the question on screen (ties
+  by name), so once the first of two is answered the second is reported.
+- *Claude Code: the answer.* `status: "waiting"` (whatever `waitingFor` says)
+  with a trusted file is `kind: "question"` with the tool-use id.
+  `waitingFor: "input needed"` without one (no file, an unreadable or
+  out-of-bounds one, one older than the live process or than the wait) is
+  `kind: "other"`: `pending: true`, id `wait-<session id>`, no questions and
+  no `askedAt`. The console then shows "Open the terminal to see it." Any
+  other label without a trusted file is not pending, and so is a file while
+  the registry does not say waiting (a dismissed question before the next
+  prompt).
+- *Codex (not served yet).* The active session is the newest
+  `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
+  three root variables at `.codex/sessions` for a Codex agent. The last
+  `event_msg` whose payload is an `item_completed` with `item.delivery`
+  `"async"` and a non-empty `item.questions` is pending while no later
+  `event_msg` shows it closed: payload type `user_message` (the operator
+  answered, or submitted anything else), or a turn end (`task_complete`,
+  `turn_complete`, `turn_completed`, `turn_aborted`, `turn_failed`). Both
+  rules come from Codex's source, not from a real agent: the line written
+  when the operator answers and the spelling of the turn-end payloads have
+  not been captured, which is why every plausible turn-end name is listed (a
+  wrong extra name only says "not pending" sooner) and why Codex is not
+  served. They are isolated in `codex_operator_replied`.
+- *Both.* The question must have been asked after the current harness process
+  started (the agent container's start time, raised for Claude Code by its
+  process registry as for subagents). A question left behind by a process that
+  has since restarted can no longer be answered, and with no start time or no
+  question time that cannot be told, so its text is never reported.
+
+At most 4 questions of at most 12 options each; a call outside those counts,
+or with any element of an unexpected type, is not shown in part: its text is
+not reported (Claude Code: `kind: "other"` while the harness waits; Codex:
+`pending: false`). The hook and the reader both apply these bounds. C0 and C1 control characters other than newline and tab,
+the Unicode bidi overrides and isolates (U+202A–202E, U+2066–2069) and lone
+surrogates are removed from every string, which is then cut to 2000
+(question), 100 (header), 200 (label) and 500 (description) characters. The control plane re-validates the
+reader's document against the same bounds and refuses anything else with
+`502 pending_question_read_failed`.
+
+**Permission and privacy.** The question and its options are prompt-derived
+text: `transcripts:read` on the exact Agent (or installation administrator),
+enumerated in `sensitive_routes.go`, enforced before any Kubernetes read,
+audited once per request (once per stream), `no-store`. A subpath or a
+non-GET method is not delegated. The document goes to the caller and nowhere
+else: the control plane logs only the agent name and stable codes for this
+endpoint (not the reader's stdout, a decode error, or, unlike the subagent
+reader, its stderr), and writes nothing from it to the audit record, a
+Kubernetes Event or the Agent resource. The reader writes nothing in the pod.
+
+**Where the question text is held.** For Claude Code the question text is
+held on the agent's own disk in a 0600 file next to the conversation file
+that holds the same text. The file is removed when the question is answered,
+at the next prompt, at the end of the turn and at harness start. It is not
+removed at the moment the operator dismisses a question: after that it can
+remain on the agent's own disk until the next of those. It reaches
+the platform only through the audited `transcripts:read` route above. The
+hook that writes it sends nothing anywhere, and it is separate from the
+native activity helper, which stays content-free
+(`docs/design/2026-11-22-agent-activity.md`).
+
+**Stream.** `stream=1` behaves exactly like the subagent list stream: a
+`snapshot` line (the plain body plus `"type":"snapshot"`) on open, when the
+content changes and on the first successful read after an `error` line (the
+console stops showing the question at an `error` line, a drop or an end, and
+shows it again only on a snapshot), `heartbeat`, transient `error`, and a
+final `end` with reason
+`max_duration`, `pod_replaced`, `agent_not_running`, `agent_not_found`,
+`pending_question_reader_absent` or `runtime_unsupported`; at most 8 per
+agent (`429 pending_question_stream_limit`), counted separately from the
+subagent streams. The other failures are the subagent table's with the
+`pending_question_` prefix: `409 pending_question_reader_absent`,
+`503 pending_question_reader_unavailable`, `504 pending_question_read_timeout`
+and `502 pending_question_read_failed`.
 
 ## Failure modes
 

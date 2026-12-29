@@ -1041,6 +1041,40 @@ then
     fi
 fi
 
+# Pending question (MAT-259). Claude Code often writes an AskUserQuestion call
+# to the session file only after it is answered, so a hook keeps each open
+# question in one file per call (<session id>/<tool use id>.json) beside the
+# session registry, where the transcript-tailer's read-only mount sees it.
+# PostToolUse does not run when the operator dismisses the question, so the
+# next prompt and the end of the turn remove the session's files too. The
+# directory is always under $HOME/.claude: Kyber never sets CLAUDE_CONFIG_DIR,
+# and the hook and the reader do not honour it either.
+_question_helper=/usr/local/bin/kyber-claude-question
+if [ "${KYBER_BOOTPREP_DRY_RUN:-}" = "1" ]; then
+    _question_helper="${KYBER_TEST_QUESTION_HELPER:-$_question_helper}"
+fi
+KYBER_QUESTION_DIR="${HOME:-/home/kyber}/.claude/kyber-pending-question"
+# No harness is running yet: whatever is here was left by one that is gone.
+rm -rf "$KYBER_QUESTION_DIR"
+# settings.json outlives the image (a rollback to one without the helper), so
+# each command is a silent no-op, exit 0, when the helper is missing or not
+# executable. The four differ by the helper's argument and none is part of
+# another: register_kyber_hook is idempotent by command string (grep -F on
+# settings.json, so no double quote or backslash here).
+question_hook_command() {
+    printf "sh -c '[ -x %s ] && exec %s %s; exit 0'" "$_question_helper" "$_question_helper" "$1"
+}
+if [ -x "$_question_helper" ] && command -v jq >/dev/null 2>&1; then
+    if register_kyber_hook PreToolUse "$(question_hook_command pre)" AskUserQuestion 2 \
+       && register_kyber_hook PostToolUse "$(question_hook_command post)" AskUserQuestion 2 \
+       && register_kyber_hook UserPromptSubmit "$(question_hook_command prompt)" "" 2 \
+       && register_kyber_hook Stop "$(question_hook_command stop)" "" 2; then
+        echo "[kyber] pending-question hooks configured"
+    else
+        echo "[kyber] WARNING: pending-question hooks could not be installed" >&2
+    fi
+fi
+
 if command -v kyber-runtime-effort >/dev/null 2>&1; then
     nohup kyber-runtime-effort claude-code /usr/local/bin/kyber-claude-effort >/dev/null 2>&1 &
 fi
@@ -1503,6 +1537,10 @@ mkdir -p "\$(dirname "\$SESSION_LOCK")"
     # boot, but that code does not re-run on a session restart — hence here.
     rm -f ${HOME:-/home/kyber}/.claude/channels/telegram/bot.pid
 
+    # The harness that asked is gone: drop the question files it may have left
+    # (MAT-259). Baked at boot like the path above; boot clears it itself.
+    rm -rf "$KYBER_QUESTION_DIR"
+
     # Sync identity-repo code + skills BEFORE relaunch (kyber#596) — the session
     # is already dead here, so this is race-free. This is what makes a
     # restart-session (and the nightly falcon-session-reset that calls it) pick
@@ -1659,6 +1697,7 @@ while true; do
         fi
         /persist/last-claude-launch.sh $RELAUNCH_FLAG || echo "[kyber] relaunch script returned non-zero — retrying" >&2
     else
+        rm -rf "$KYBER_QUESTION_DIR"
         tmux new-session -d -s agent -c "$LAUNCH_DIR" "$CLAUDE_EXEC $CLAUDE_LAUNCH_ARGS" || true
     fi
     sleep 3

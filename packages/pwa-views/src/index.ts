@@ -34,6 +34,7 @@ export { ClusterIdentifier } from './components/ClusterIdentifier'
 export { AgentAvatar } from './components/AgentAvatar'
 export { UpgradeBanner } from './components/UpgradeBanner'
 export { useLiveVersion, type LiveVersionState } from './hooks/useLiveVersion'
+export { usePendingQuestion, type PendingQuestionState } from './hooks/usePendingQuestion'
 
 // Cluster context — Phase A introduces this; consumers must wrap <App /> in
 // some <ClusterProvider> implementation that provides baseURL + apiKey +

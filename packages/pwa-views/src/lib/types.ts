@@ -1997,3 +1997,76 @@ export interface SubagentStreamEnd {
 
 export type SubagentListStreamLine = SubagentStreamSnapshot | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
 export type SubagentStepsStreamLine = SubagentStreamStepsLine | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
+
+// ---- Pending question (MAT-259) ----
+// Hand-written mirror of PendingQuestion and PendingQuestionStreamLine in
+// test/contract/openapi.yaml. The question and its options are prompt-derived;
+// the endpoint requires transcripts:read. A snapshot is checked by
+// parsePendingQuestion (lib/pendingQuestion.ts) before anything is shown.
+
+export interface PendingQuestionOption {
+  label: string
+  description?: string
+}
+
+export interface PendingQuestionItem {
+  text: string
+  header?: string
+  options: PendingQuestionOption[]
+  multiSelect: boolean
+}
+
+/**
+ * What the harness is waiting on: the checked form of a pending snapshot.
+ * `question`: questions holds what is asked and askedAt is set. `other`: the
+ * harness is waiting for its operator's input but what it asks could not be
+ * read; questions is empty and the operator's terminal shows it.
+ */
+export interface PendingQuestion {
+  /** The harness's own id for the call; `wait-<session id>` for `other`. */
+  id: string
+  kind: 'question' | 'other'
+  askedAt?: string
+  questions: PendingQuestionItem[]
+}
+
+/**
+ * The plain response body; id and kind are present exactly when pending,
+ * askedAt and questions as well when kind is `question`.
+ */
+export interface PendingQuestionResponse {
+  supported: true
+  pending: boolean
+  id?: string
+  kind?: 'question' | 'other'
+  askedAt?: string
+  questions?: PendingQuestionItem[]
+  observedAt: string
+}
+
+export type PendingQuestionStreamEndReason =
+  | 'max_duration'
+  | 'pod_replaced'
+  | 'runtime_unsupported'
+  | 'agent_not_found'
+  | 'agent_not_running'
+  | 'pending_question_reader_absent'
+
+export type PendingQuestionStreamSnapshot = PendingQuestionResponse & { type: 'snapshot' }
+export interface PendingQuestionStreamErrorLine {
+  type: 'error'
+  error: {
+    code: 'pending_question_read_failed' | 'pending_question_read_timeout' | 'pending_question_reader_unavailable' | 'internal_error' | 'service_unavailable'
+    message: string
+  }
+}
+export interface PendingQuestionStreamEnd {
+  type: 'end'
+  reason: PendingQuestionStreamEndReason
+}
+
+export type PendingQuestionStreamLine =
+  | PendingQuestionStreamSnapshot
+  | SubagentStreamHeartbeat
+  | PendingQuestionStreamErrorLine
+  | PendingQuestionStreamEnd

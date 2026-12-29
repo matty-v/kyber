@@ -883,6 +883,18 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The question the harness is asking its operator right now: read-only,
+	// from the agent's disk, under transcripts:read. Exactly this action; a
+	// subpath is not a route. See routes_pending_question.go.
+	if action == "pending-question" {
+		s.handleAgentPendingQuestion(w, r, name)
+		return
+	}
+	if strings.HasPrefix(action, "pending-question/") {
+		writeJSONError(w, http.StatusNotFound, "not_found", "unknown action")
+		return
+	}
+
 	// Disk export (MAT-87): async jobs that archive the agent's volume.
 	if action == "exports" || strings.HasPrefix(action, "exports/") {
 		s.handleAgentExports(w, r, name, strings.TrimPrefix(strings.TrimPrefix(action, "exports"), "/"))

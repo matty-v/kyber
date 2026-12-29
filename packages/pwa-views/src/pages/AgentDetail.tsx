@@ -44,6 +44,7 @@ import { Button } from '../components/Button'
 import { Card } from '../components/Card'
 import { DiskExportCard } from '../components/DiskExportCard'
 import { AgentDiskControl } from '../components/AgentDiskControl'
+import { PendingQuestionCard } from '../components/PendingQuestionCard'
 import { RestoreStatusCard } from '../components/RestoreStatusCard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { agentActionConfirmMessage } from '../lib/agentMessages'
@@ -989,6 +990,7 @@ export function AgentDetail() {
             </Card>
           )}
           <MismatchBadges agent={agent} />
+          <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} />
           <AgentTerminalPeek agentName={name} hasPod={Boolean(agent.status.podName)} goal={agent.goal} />
           <TokenUsageCard data={tokenUsage.data} isLoading={tokenUsage.isLoading} />
           <Card>
