@@ -5,6 +5,7 @@ import { recordActivityReceipt } from './activity'
 
 import { readJsonLines, SubagentRequestError, type SubagentStreamOpen } from './subagents'
 import type {
+  PendingQuestionStreamLine,
   SubagentListStreamLine,
   SubagentStepsStreamLine,
   OperatorCredentialInventory,
@@ -290,7 +291,8 @@ export function createApiClient(cluster: Cluster) {
   }
 
   // openSubagentStream sends a subagent stream request and reads its body as
-  // newline-delimited JSON. Mirrors logStream's auth and abort handling.
+  // newline-delimited JSON. Mirrors logStream's auth and abort handling. The
+  // pending-question stream has the same protocol and uses it too.
   async function openSubagentStream<L extends { type: string }>(
     path: string,
     signal: AbortSignal,
@@ -1106,6 +1108,14 @@ export function createApiClient(cluster: Cluster) {
         signal,
         'steps',
       ),
+
+    // ---- Pending question (MAT-259) ----
+
+    // Opens the question the agent's harness is asking its operator as one
+    // long-lived stream, with the subagent list stream's protocol and answers.
+    // Snapshot lines are unchecked wire data: pass them to parsePendingQuestion.
+    openPendingQuestionStream: (name: string, signal: AbortSignal): Promise<SubagentStreamOpen<PendingQuestionStreamLine>> =>
+      openSubagentStream<PendingQuestionStreamLine>(`/api/v1/agents/${encodeURIComponent(name)}/pending-question?stream=1`, signal, 'snapshot'),
 
     // One-shot windowed read of the agent's structured session transcript
     // (source=transcript, kyber#446). Unlike logStream this uses a plain fetch

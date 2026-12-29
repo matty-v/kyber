@@ -1997,3 +1997,68 @@ export interface SubagentStreamEnd {
 
 export type SubagentListStreamLine = SubagentStreamSnapshot | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
 export type SubagentStepsStreamLine = SubagentStreamStepsLine | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
+
+// ---- Pending question (MAT-259) ----
+// Hand-written mirror of PendingQuestion and PendingQuestionStreamLine in
+// test/contract/openapi.yaml. The question and its options are prompt-derived;
+// the endpoint requires transcripts:read. A snapshot is checked by
+// parsePendingQuestion (lib/pendingQuestion.ts) before anything is shown.
+
+export interface PendingQuestionOption {
+  label: string
+  description?: string
+}
+
+export interface PendingQuestionItem {
+  text: string
+  header?: string
+  options: PendingQuestionOption[]
+  multiSelect: boolean
+}
+
+/** A question the harness is waiting on: the checked form of a pending snapshot. */
+export interface PendingQuestion {
+  /** The harness's own id for the call. */
+  id: string
+  kind: 'question'
+  askedAt: string
+  questions: PendingQuestionItem[]
+}
+
+/** The plain response body; id, kind, askedAt and questions are present exactly when pending. */
+export interface PendingQuestionResponse {
+  supported: true
+  pending: boolean
+  id?: string
+  kind?: 'question' | 'other'
+  askedAt?: string
+  questions?: PendingQuestionItem[]
+  observedAt: string
+}
+
+export type PendingQuestionStreamEndReason =
+  | 'max_duration'
+  | 'pod_replaced'
+  | 'runtime_unsupported'
+  | 'agent_not_found'
+  | 'agent_not_running'
+  | 'pending_question_reader_absent'
+
+export type PendingQuestionStreamSnapshot = PendingQuestionResponse & { type: 'snapshot' }
+export interface PendingQuestionStreamErrorLine {
+  type: 'error'
+  error: {
+    code: 'pending_question_read_failed' | 'pending_question_read_timeout' | 'pending_question_reader_unavailable' | 'internal_error' | 'service_unavailable'
+    message: string
+  }
+}
+export interface PendingQuestionStreamEnd {
+  type: 'end'
+  reason: PendingQuestionStreamEndReason
+}
+
+export type PendingQuestionStreamLine =
+  | PendingQuestionStreamSnapshot
+  | SubagentStreamHeartbeat
+  | PendingQuestionStreamErrorLine
+  | PendingQuestionStreamEnd

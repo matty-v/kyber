@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.93.0
+
+- Show the question an agent is asking on its Overview, above Terminal peek: one read-only card titled "<agent> is asking" with each question of the call and its options. Nothing is shown when no question is pending, when the runtime's questions are not read, when the viewer lacks transcript access, or on a control plane without the endpoint. Uses one streamed read that is open only while Overview is shown, the agent is Running and the tab is visible. New `openPendingQuestionStream()` on the API client, the `usePendingQuestion()` hook, and the `PendingQuestion`, `PendingQuestionItem`, `PendingQuestionOption`, `PendingQuestionResponse` and `PendingQuestionStreamLine` types for `GET /api/v1/agents/{name}/pending-question` (MAT-259).
+
 ## 0.92.0
 
 - Added the "Store subscription usage in Kyber" checkbox to Create Agent → Authentication, the Claude re-authorize card, the Codex device-login panel and the agent's General tab, for subscription sign-ins on harnesses that report limits. New `Agent.subscriptionUsage`, `CreateAgentRequest.subscriptionUsage`, `PatchAgentRequest.subscriptionUsage`, `useSetSubscriptionUsage`, and an optional `footer` prop on `CodexDeviceAuthPanel`. The `usage:read` permission label is now "Read token usage and subscription limits" (MAT-237).

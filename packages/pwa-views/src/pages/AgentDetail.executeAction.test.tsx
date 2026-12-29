@@ -88,6 +88,17 @@ vi.mock('../components/TerminalPeek', () => ({
     <div data-testid="agent-terminal-peek" data-agent-name={agentName} data-has-pod={String(hasPod)} />
   ),
 }))
+// The pending-question stream (MAT-259) needs a cluster; page tests record how
+// the page asks for it and answer "asking" only while it is enabled.
+const pendingQuestionCalls: [string, boolean][] = []
+vi.mock('../hooks/usePendingQuestion', () => ({
+  usePendingQuestion: (name: string, enabled: boolean) => {
+    pendingQuestionCalls.push([name, enabled])
+    return enabled
+      ? { status: 'pending', question: { id: 'toolu_1', kind: 'question', askedAt: '2026-12-28T10:00:00Z', questions: [{ text: 'Which database?', options: [{ label: 'Postgres' }], multiSelect: false }] } }
+      : { status: 'none' }
+  },
+}))
 
 import * as useAPIModule from '../hooks/useAPI'
 import { AgentDetail } from './AgentDetail'
@@ -567,5 +578,49 @@ describe('subscription usage setting', () => {
     show({ ...claudeSubscription, phase: 'NeedsAuth', authType: 'api-key', runtimeContract: contract('claude-code', 'api-key', 'api-key', ['subscription-limits']) }, 'overview')
     expect(screen.getByLabelText('API key')).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: new RegExp(label) })).not.toBeInTheDocument()
+  })
+})
+
+describe('AgentDetail pending question (MAT-259)', () => {
+  const mount = (phase: Agent['phase'], url: string) => {
+    pendingQuestionCalls.length = 0
+    vi.mocked(useAPIModule.useAgent).mockReturnValue({
+      data: { ...needsAuthAgent, phase },
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof useAPIModule.useAgent>)
+    return render(
+      <MemoryRouter initialEntries={[url]}>
+        <Routes>
+          <Route path="/agents/:name" element={<AgentDetail />} />
+          <Route path="/agents/:name/:section" element={<AgentDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  }
+
+  it('shows the question on Overview of a running agent, directly above the terminal peek', () => {
+    mount('Running', '/agents/lando')
+    expect(pendingQuestionCalls.length).toBeGreaterThan(0)
+    expect(pendingQuestionCalls.every(([name, enabled]) => name === 'lando' && enabled)).toBe(true)
+    const heading = screen.getByRole('heading', { name: 'lando is asking' })
+    expect(screen.getByText('Which database?')).toBeInTheDocument()
+    const card = heading.closest('.kyber-card')
+    expect(card?.nextElementSibling).toBe(screen.getByTestId('agent-terminal-peek'))
+  })
+
+  it.each<Agent['phase']>(['NeedsAuth', 'Stopped', 'Starting', 'Failed'])('does not open the stream on Overview while the agent is %s', (phase) => {
+    mount(phase, '/agents/lando')
+    expect(screen.getByTestId('agent-terminal-peek')).toBeInTheDocument()
+    expect(pendingQuestionCalls.length).toBeGreaterThan(0)
+    expect(pendingQuestionCalls.every(([name, enabled]) => name === 'lando' && !enabled)).toBe(true)
+    expect(screen.queryByRole('heading', { name: 'lando is asking' })).not.toBeInTheDocument()
+  })
+
+  it('does not mount it on another section of a running agent', () => {
+    const section = 'general'
+    mount('Running', `/agents/lando/${section}`)
+    expect(pendingQuestionCalls).toEqual([])
+    expect(screen.queryByRole('heading', { name: 'lando is asking' })).not.toBeInTheDocument()
   })
 })
