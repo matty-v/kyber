@@ -2016,16 +2016,24 @@ export interface PendingQuestionItem {
   multiSelect: boolean
 }
 
-/** A question the harness is waiting on: the checked form of a pending snapshot. */
+/**
+ * What the harness is waiting on: the checked form of a pending snapshot.
+ * `question`: questions holds what is asked and askedAt is set. `other`: the
+ * harness is waiting for its operator's input but what it asks could not be
+ * read; questions is empty and the operator's terminal shows it.
+ */
 export interface PendingQuestion {
-  /** The harness's own id for the call. */
+  /** The harness's own id for the call; `wait-<session id>` for `other`. */
   id: string
-  kind: 'question'
-  askedAt: string
+  kind: 'question' | 'other'
+  askedAt?: string
   questions: PendingQuestionItem[]
 }
 
-/** The plain response body; id, kind, askedAt and questions are present exactly when pending. */
+/**
+ * The plain response body; id and kind are present exactly when pending,
+ * askedAt and questions as well when kind is `question`.
+ */
 export interface PendingQuestionResponse {
   supported: true
   pending: boolean

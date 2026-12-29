@@ -15,7 +15,7 @@ import (
 // GET /api/v1/agents/{name}/pending-question[?stream=1]
 //
 // The question the agent's harness is asking its operator right now, read
-// from the harness's own session file. It is the live subagent list's
+// from the harness's own files on the agent disk. It is the live subagent list's
 // pattern applied to one more document (routes_subagents.go): the control
 // plane execs the fixed reader in pkg/pendingquestion in the pod's read-only
 // transcript-tailer container, with an argv it chooses entirely. The caller

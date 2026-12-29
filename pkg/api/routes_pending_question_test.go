@@ -129,6 +129,23 @@ func TestPendingQuestionHappyPath(t *testing.T) {
 			}
 		}
 	})
+
+	// The harness is waiting for input but the question could not be read:
+	// the reader reports that and nothing else.
+	t.Run("waiting without a readable question", func(t *testing.T) {
+		exec := &fakeSubagentExec{stdout: `{"pending":true,"id":"wait-11111111-2222-3333-4444-555555555555","kind":"other","questions":[]}`}
+		_, h := subagentServer(t, exec, subagentAgent("alpha", "claude-code"), subagentPod("alpha", "uid-1"))
+		rr := subagentGet(h, subagentTestKey, "/api/v1/agents/alpha/pending-question")
+		body := decodePendingQuestionBody(t, rr.Body.Bytes())
+		if rr.Code != http.StatusOK || !body.Pending || body.Kind != pendingquestion.KindOther || body.ID != "wait-11111111-2222-3333-4444-555555555555" {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+		for _, absent := range []string{`"askedAt"`, `"questions"`} {
+			if strings.Contains(rr.Body.String(), absent) {
+				t.Errorf("a wait with no question carries %s: %s", absent, rr.Body.String())
+			}
+		}
+	})
 }
 
 func TestPendingQuestionPermissionParityWithTranscripts(t *testing.T) {
@@ -243,9 +260,11 @@ func TestPendingQuestionErrorMapping(t *testing.T) {
 		{"empty output", "", "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"unknown field", `{"pending":false,"secret":"` + private + `"}`, "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"trailing data", noQuestionDoc + `{"pending":false}`, "", nil, http.StatusBadGateway, "pending_question_read_failed"},
-		{"the reserved kind", strings.Replace(sampleQuestionDoc, `"kind":"question"`, `"kind":"other"`, 1), "", nil, http.StatusBadGateway, "pending_question_read_failed"},
+		{"kind other carrying questions", strings.Replace(sampleQuestionDoc, `"kind":"question"`, `"kind":"other"`, 1), "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"a question while nothing is pending", strings.Replace(sampleQuestionDoc, `"pending":true`, `"pending":false`, 1), "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"an id the reader would not write", strings.Replace(sampleQuestionDoc, `toolu_01SyntheticAsk`, `../../etc/passwd`, 1), "", nil, http.StatusBadGateway, "pending_question_read_failed"},
+		{"kind other with an id the reader would not write", `{"pending":true,"id":"wait/../x","kind":"other","questions":[]}`, "", nil, http.StatusBadGateway, "pending_question_read_failed"},
+		{"an unknown kind", `{"pending":true,"id":"wait-x","kind":"permission","questions":[]}`, "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"no questions", `{"pending":true,"id":"toolu_x","kind":"question","askedAt":"2026-12-19T09:12:00.000Z","questions":[]}`, "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"an over-long question", `{"pending":true,"id":"toolu_x","kind":"question","askedAt":"2026-12-19T09:12:00.000Z","questions":[{"text":"` + strings.Repeat("x", pendingquestion.MaxTextRunes+1) + `","options":[],"multiSelect":false}]}`, "", nil, http.StatusBadGateway, "pending_question_read_failed"},
 		{"exec failed with stderr", "", "python3: " + private, errors.New("command terminated with exit code 1"), http.StatusBadGateway, "pending_question_read_failed"},

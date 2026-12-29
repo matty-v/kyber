@@ -1,13 +1,18 @@
 // Package pendingquestion owns the in-pod reader behind
 // GET /api/v1/agents/{name}/pending-question: the question an agent's harness
-// is asking its operator right now, read from the harness's own session file.
+// is asking its operator right now. For Claude Code it is read from the
+// harness's per-process registry (is it waiting for input?) and the question
+// file its PreToolUse hook keeps beside the registry while the dialog is open
+// (images/claude-code/pending-question-hook.py), never from the session
+// JSONL, which Claude Code often writes only after the answer.
 //
 // It follows the live subagent reader (pkg/subagents, MAT-231) and is built
 // on it: Script is that reader's library (root resolution, link-refusing
 // opens, bounded line readers, session discovery) followed by question.py.
 // The control plane sends Script on the stdin of `python3 -I -B -` in the
 // agent pod's transcript-tailer container, which mounts the agent disk
-// read-only. Nothing is installed in the image and nothing is written.
+// read-only. The reader is not installed in the image and writes nothing;
+// the Claude Code image's hook is what writes the question file.
 //
 // The control plane chooses the whole argv. No value in it comes from the
 // caller: the reader name is derived from the Agent's runtime and the number
@@ -49,8 +54,13 @@ const (
 	MaxDescriptionRunes = 500
 )
 
-// KindQuestion is the only kind emitted today.
-const KindQuestion = "question"
+// KindQuestion is a question whose text and options are known. KindOther is
+// a harness that is waiting for its operator's input while what it asks is
+// not known (no valid question file): it carries an id and nothing else.
+const (
+	KindQuestion = "question"
+	KindOther    = "other"
+)
 
 // Stable error codes the reader prints as {"error": code}.
 const (
@@ -116,11 +126,12 @@ type Question struct {
 type Document struct {
 	Pending bool `json:"pending"`
 	// ID is the harness's own id for the call: Claude Code's tool-use id
-	// (Codex's item id, once Codex is served).
+	// (Codex's item id, once Codex is served). For KindOther it is
+	// "wait-<session id>": derived from no content.
 	ID string `json:"id,omitempty"`
-	// Kind is "question". "other" (the harness is waiting on something that
-	// is not a question) is reserved and not emitted.
-	Kind      string     `json:"kind,omitempty"`
+	// Kind is KindQuestion or KindOther.
+	Kind string `json:"kind,omitempty"`
+	// AskedAt is always set for KindQuestion and may be absent for KindOther.
 	AskedAt   string     `json:"askedAt,omitempty"`
 	Questions []Question `json:"questions,omitempty"`
 }
@@ -141,7 +152,18 @@ func (d Document) Valid() bool {
 	if !d.Pending {
 		return d.ID == "" && d.Kind == "" && d.AskedAt == "" && len(d.Questions) == 0
 	}
-	if !ValidID(d.ID) || d.Kind != KindQuestion || len(d.Questions) < 1 || len(d.Questions) > MaxQuestions {
+	if !ValidID(d.ID) {
+		return false
+	}
+	if d.Kind == KindOther {
+		if d.AskedAt != "" {
+			if _, err := time.Parse(time.RFC3339Nano, d.AskedAt); err != nil {
+				return false
+			}
+		}
+		return len(d.Questions) == 0
+	}
+	if d.Kind != KindQuestion || len(d.Questions) < 1 || len(d.Questions) > MaxQuestions {
 		return false
 	}
 	if _, err := time.Parse(time.RFC3339Nano, d.AskedAt); err != nil {

@@ -1163,7 +1163,17 @@ it rather than polling. `GET …/pending-question` (the question the harness is
 asking its operator) is the same pattern on the same machinery, also
 `transcripts:read`: the fixed `pkg/pendingquestion` reader, an argv with no
 caller-derived value, `pending:false` whenever it is not certain, and no
-question text in logs, audit fields, Events or the Agent resource. Claude Code
+question text in logs, audit fields, Events or the Agent resource. For Claude
+Code the reader does not use the session JSONL (the question is often written
+there only after the answer): the harness's registry says whether it is
+waiting for input, and a dedicated hook
+(`images/claude-code/pending-question-hook.py`, silent, never a decision)
+keeps the open question in `~/.claude/kyber-pending-question/<session>.json`,
+cleared on answer, next prompt, turn end and every harness start. The question
+text is held on the agent's own disk only while the dialog is open, next to
+the conversation file that holds the same text, and reaches the platform only
+through the audited `transcripts:read` route. Waiting without a readable
+question is `kind:"other"` with no text. Claude Code
 only: the Codex reader exists but is not in `readers` until it is verified on
 a real agent, so Codex answers `supported:false`. Guards
 precede backend reads,

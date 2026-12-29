@@ -27,13 +27,17 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 	hermes := sampleAgentObj("chewie")
 	hermes.Spec.Runtime = "hermes"
 	idle := sampleAgentObj("finn")
-	objs := []client.Object{asking, subagentContractPod("vader"), codex, subagentContractPod("rey"), quiet, subagentContractPod("leia"),
+	waiting := sampleAgentObj("lando")
+	objs := []client.Object{waiting, subagentContractPod("lando"), asking, subagentContractPod("vader"), codex, subagentContractPod("rey"), quiet, subagentContractPod("leia"),
 		hermes, subagentContractPod("chewie"), idle}
 
 	reader := func(_ context.Context, pod, _ string, argv []string, _ io.Reader) ([]byte, []byte, error) {
 		switch {
 		case pod == "agent-leia":
 			return []byte(`{"pending":false}`), nil, nil
+		case pod == "agent-lando":
+			// Waiting for input, question not readable: no text at all.
+			return []byte(`{"pending":true,"id":"wait-11111111-2222-3333-4444-555555555555","kind":"other","questions":[]}`), nil, nil
 		case pod == "agent-rey":
 			// Codex is not served yet: its pod must never be read.
 			return nil, nil, errors.New("the reader was run for a Codex agent")
@@ -56,6 +60,7 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 		want int
 	}{
 		{"pending on Claude Code", "/api/v1/agents/vader/pending-question", http.StatusOK},
+		{"waiting, question not readable", "/api/v1/agents/lando/pending-question", http.StatusOK},
 		{"Codex is not reported yet", "/api/v1/agents/rey/pending-question", http.StatusOK},
 		{"nothing pending", "/api/v1/agents/leia/pending-question", http.StatusOK},
 		{"not reported by runtime", "/api/v1/agents/chewie/pending-question", http.StatusOK},
@@ -75,6 +80,12 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 	t.Run("stream", func(t *testing.T) {
 		lines := validateSubagentStream(t, h, "/api/v1/agents/vader/pending-question?stream=1", "PendingQuestionStreamLine", 1)
 		if len(lines) != 1 || lines[0]["type"] != "snapshot" || lines[0]["pending"] != true {
+			t.Fatalf("stream lines = %v", lines)
+		}
+	})
+	t.Run("stream while waiting without a readable question", func(t *testing.T) {
+		lines := validateSubagentStream(t, h, "/api/v1/agents/lando/pending-question?stream=1", "PendingQuestionStreamLine", 1)
+		if len(lines) != 1 || lines[0]["type"] != "snapshot" || lines[0]["pending"] != true || lines[0]["kind"] != "other" || lines[0]["questions"] != nil || lines[0]["askedAt"] != nil {
 			t.Fatalf("stream lines = %v", lines)
 		}
 	})

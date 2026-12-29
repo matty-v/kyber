@@ -17,13 +17,15 @@
 #   {"pending": true, "id": ..., "kind": "question", "askedAt": ...,
 #    "questions": [{"text", "header"?, "options": [{"label", "description"?}],
 #                   "multiSelect"}]}
+#   {"pending": true, "id": "wait-<session id>", "kind": "other",
+#    "questions": []}      the harness is waiting; what it asks is not known
 #   {"error": "<stable code>"}
 #
 # It never writes anything. It never guesses: every case in which it cannot
 # be certain that the harness is still waiting for the operator's answer is
 # {"pending": false}.
 
-QUESTION_SCAN_BYTES = 16 * 1024 * 1024  # bytes read backwards from the end of the session
+QUESTION_SCAN_BYTES = 16 * 1024 * 1024  # bytes read backwards from the end of a Codex rollout
 MAX_QUESTIONS = 4
 MAX_OPTIONS = 12
 QUESTION_TEXT_LIMIT = 2000
@@ -35,7 +37,12 @@ QUESTION_ID_RE = re.compile(r"\A[0-9A-Za-z_-]{1,128}\Z")
 CODEX_YEAR_RE = re.compile(r"\A[0-9]{4}\Z")
 CODEX_PART_RE = re.compile(r"\A[0-9]{2}\Z")
 CODEX_ROLLOUT_RE = re.compile(r"\Arollout-[0-9A-Za-z_.:-]{1,200}\.jsonl\Z")
-CLAUDE_QUESTION_TOOL = "AskUserQuestion"
+# Claude Code: the hook-written question files, beside the session registry.
+QUESTION_DIR = "kyber-pending-question"
+QUESTION_FILE_BYTES = 512 * 1024
+SESSION_ID_RE = re.compile(r"\A[0-9A-Za-z][0-9A-Za-z_-]{0,63}\Z")
+CLAUDE_WAITING_FOR_INPUT = "input needed"
+WAIT_ID_PREFIX = "wait-"
 # Removed from every string before it is bounded: C0 and C1 control characters
 # other than newline and tab, the Unicode bidi overrides and isolates, and
 # lone surrogates.
@@ -143,165 +150,102 @@ def pending_document(native_id, asked_ms, harness_ms, questions):
 # -------------------------------------------------------------- Claude Code
 
 
-def tool_result_ids(content):
-    """The tool-use ids a user record answers, or None when the record is not
-    purely a set of well-formed tool results."""
-    if not isinstance(content, list):
-        return None
-    ids = []
-    for block in content:
-        if isinstance(block, dict) and block.get("type") == "tool_result":
-            tool_id = block.get("tool_use_id")
-            if not isinstance(tool_id, str) or not tool_id:
-                return None
-            ids.append(tool_id)
-    return ids or None
+def waiting_entry(harness_arg_ms):
+    """(root, session id, startedAt ms, registry document) of the harness
+    process the operator's terminal is showing, or None when that cannot be
+    told.
 
-
-def question_session(harness_arg_ms):
-    """(session file path, harness start ms) for the question reader, or None
-    when it cannot be told which session the operator's terminal is showing.
-
-    The newest file is not always the agent's own session: anything else that
-    writes a top-level session file (a nested or headless harness the agent
-    started) would hide the live question, or have its own question reported
-    as the agent's. So the session id recorded by the harness process in the
-    per-process registry is used when there is one: among the entries
-    registry_started_ms trusts, those of a process started in this container
-    (startedAt not before the container's start; older files are left behind
-    by processes that are gone). Entries naming different sessions cannot be
-    told apart (a relaunch's leftover, or a nested interactive harness in the
-    same tmux pane), so that is None. With no such entry, or none carrying a
-    session id, the newest session file is used as the subagent reader does.
+    Among the registry entries registry_entries trusts, only those of a
+    process started in this container count (startedAt not before the
+    container's start; older files are left behind by processes that are
+    gone). With no container start time none can be trusted. Every one of
+    them must name the same session: entries naming different sessions cannot
+    be told apart (a relaunch's leftover, or a nested interactive harness in
+    the same tmux pane). Of several entries for one session (a resumed
+    relaunch) the newest process is the live one.
     """
-    started = 0
-    ids = set()
+    if harness_arg_ms <= 0:
+        return None
+    found = []
     for root in roots():
         for entry_ms, doc in registry_entries(root):
             if entry_ms < harness_arg_ms:
                 continue
-            started = max(started, entry_ms)
             session_id = doc.get("sessionId")
-            ids.add(session_id if isinstance(session_id, str) and QUESTION_ID_RE.match(session_id) else None)
-    if ids == {None} or not ids:
-        session = active_session()
-        if session is None:
-            return None
-        return session["path"], max(harness_arg_ms, registry_started_ms(session["root"]))
-    if len(ids) != 1:
+            if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
+                return None
+            found.append((entry_ms, root, session_id, doc))
+    if not found or len({entry[2] for entry in found}) != 1:
         return None
-    name = ids.pop() + ".jsonl"
-    best = None
-    for root in roots():
-        if not os.path.isdir(root):
-            continue
-        for project in scandir(root):
-            try:
-                if not project.is_dir(follow_symlinks=False):
-                    continue
-            except OSError:
-                continue
-            path = os.path.join(project.path, name)
-            st = lstat_file(path)
-            if st is not None and (best is None or (st.st_mtime_ns, path) > best):
-                best = (st.st_mtime_ns, path)
-    return None if best is None else (best[1], started)
+    newest = max(entry[0] for entry in found)
+    live = [entry for entry in found if entry[0] == newest]
+    if len(live) != 1:
+        return None
+    entry_ms, root, session_id, doc = live[0]
+    return root, session_id, entry_ms, doc
+
+
+def captured_question(root, session_id, started_ms):
+    """The pending document held in the session's question file, or None.
+
+    The file is written by the harness's own PreToolUse hook (images/
+    claude-code/pending-question-hook.py) beside the registry, and removed
+    when the question is answered, at the next prompt, when the turn ends and
+    when the harness is started. It is opened like every other file here: a
+    regular file, no link followed, a size ceiling. One written before the
+    running harness process started was left by a process that is gone.
+    """
+    directory = os.path.join(os.path.dirname(root.rstrip("/")), QUESTION_DIR)
+    if not lstat_dir(directory):
+        return None
+    doc = read_json_file(os.path.join(directory, session_id + ".json"), QUESTION_FILE_BYTES)
+    if doc is None or doc.get("sessionId") != session_id:
+        return None
+    tool_id = doc.get("toolUseId")
+    asked = doc.get("askedAtMs")
+    if not isinstance(tool_id, str) or not QUESTION_ID_RE.match(tool_id):
+        return None
+    if isinstance(asked, bool) or not isinstance(asked, int) or not 10 ** 11 < asked < 10 ** 14 or asked < started_ms:
+        return None
+    questions = question_list(doc.get("questions"), "question", claude_option, True)
+    if questions is None:
+        return None
+    return {"pending": True, "id": tool_id, "kind": "question", "askedAt": fmt_ms(asked), "questions": questions}
 
 
 def claude_pending(harness_arg_ms):
-    """Claude Code (2.1.358): AskUserQuestion is a tool call. The harness
-    writes each content block of an assistant response as its own record, so
-    an AskUserQuestion tool_use record appears when the question is asked, and
-    a user record holding the matching tool_result when the operator answers,
-    types their own answer, or dismisses it (is_error). A response can make
-    several AskUserQuestion calls; the terminal shows them in order, the
-    first unanswered one first.
+    """Claude Code (2.1.353, 2.1.358). Two sources, both written by the
+    harness process itself, and never the session JSONL: Claude Code often
+    writes the AskUserQuestion record there only once the question has been
+    answered.
 
-    So what is pending is the EARLIEST AskUserQuestion tool_use without a
-    tool_result among those of the newest assistant response that asked (the
-    records sharing its message id), provided nothing after that response
-    shows the conversation continuing:
+      - Its per-process registry says whether it is waiting: status
+        "waiting" with waitingFor "input needed" while the question dialog is
+        open, "idle" once it is answered or dismissed.
+      - The question file holds what is being asked (captured_question).
 
-      - a later user record that is not a tool result (a prompt, a meta line,
-        a notification, a compaction summary);
-      - a later assistant record from a different API response (another
-        message id). Records with the same message id are the other content
-        blocks of the response that asked, and their tool results do not
-        answer the question.
+    Pending needs the registry to say so. With a valid question file that is
+    the question; without one the harness is still waiting on the operator,
+    which is reported as kind "other" with no text and an id made only from
+    the session id.
 
-    Subagent (sidechain) records are ignored. A record that cannot be read
-    (over the line ceiling, or not JSON) after the start of the response that
-    asked makes the answer uncertain, which is not pending.
+    Future work: the other waitingFor values ("permission prompt", "goal
+    proposal", "worker request", "sandbox request") are not reported.
+
+    The registry's statusUpdatedAt is deliberately not compared with the
+    file's askedAtMs: the hook runs before the dialog opens, so a live
+    question is always the older of the two, by a margin that is not known.
     """
-    found = question_session(harness_arg_ms)
-    if found is None:
+    entry = waiting_entry(harness_arg_ms)
+    if entry is None:
         return NOT_PENDING
-    path, harness = found
-    f = open_regular(path)
-    if f is None:
+    root, session_id, started_ms, doc = entry
+    if doc.get("status") != "waiting" or doc.get("waitingFor") != CLAUDE_WAITING_FOR_INPUT:
         return NOT_PENDING
-    answered = set()
-    later_messages = set()
-    ask_message = None
-    asks = []  # (tool_use block, its record), earliest first
-    with f:
-        size = os.fstat(f.fileno()).st_size
-        for raw in lines_backwards(f, size, QUESTION_SCAN_BYTES, SCAN_LINE_BYTES, True):
-            if raw is None:
-                return NOT_PENDING
-            if b'"user"' not in raw and b'"assistant"' not in raw:
-                continue
-            record = loads(raw)
-            if record is None:
-                return NOT_PENDING
-            kind = record.get("type")
-            if kind not in ("user", "assistant") or record.get("isSidechain") is True:
-                continue
-            content = message_content(record)
-            if kind == "user":
-                ids = tool_result_ids(content)
-                if ids is None:
-                    if ask_message is None:
-                        return NOT_PENDING
-                    break  # the prompt the response that asked replies to
-                answered.update(ids)
-                continue
-            message_id = record["message"].get("id") if isinstance(content, list) else None
-            if not isinstance(message_id, str) or not message_id:
-                return NOT_PENDING
-            blocks = [
-                block for block in content
-                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == CLAUDE_QUESTION_TOOL
-            ]
-            if ask_message is None:
-                if not blocks:
-                    later_messages.add(message_id)
-                    if len(later_messages) > 1:
-                        return NOT_PENDING
-                    continue
-                if later_messages - {message_id}:
-                    return NOT_PENDING
-                ask_message = message_id
-            elif message_id != ask_message:
-                break  # an earlier response: every block of the one that asked was seen
-            asks = [(block, record) for block in blocks] + asks
-        else:
-            # The scan ran out. Unless it reached the start of the file, an
-            # earlier question of the same response may lie beyond it.
-            if size > QUESTION_SCAN_BYTES:
-                return NOT_PENDING
-    for ask, record in asks:
-        tool_id = ask.get("id")
-        if not isinstance(tool_id, str):
-            return NOT_PENDING
-        if tool_id in answered:
-            continue
-        tool_input = ask.get("input")
-        questions = None
-        if isinstance(tool_input, dict):
-            questions = question_list(tool_input.get("questions"), "question", claude_option, True)
-        return pending_document(tool_id, parse_ts(record.get("timestamp")), harness, questions)
-    return NOT_PENDING
+    question = captured_question(root, session_id, started_ms)
+    if question is not None:
+        return question
+    return {"pending": True, "id": WAIT_ID_PREFIX + session_id, "kind": "other", "questions": []}
 
 
 # -------------------------------------------------------------------- Codex

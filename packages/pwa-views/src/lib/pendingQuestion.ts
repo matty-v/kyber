@@ -55,10 +55,20 @@ function parseItem(v: unknown): PendingQuestionItem | null {
  * nothing is pending. A document that is malformed, out of the server's
  * bounds, or of a kind this console does not know is never shown in part: it
  * is treated as nothing pending. Only the known fields are kept.
+ *
+ * Kind `other` is a harness waiting for its operator's input whose question
+ * could not be read: it carries an id, no questions and perhaps a time.
  */
 export function parsePendingQuestion(value: unknown): PendingQuestion | null {
   if (!isRecord(value) || value.supported !== true || value.pending !== true) return null
-  if (typeof value.id !== 'string' || !PENDING_QUESTION_ID_RE.test(value.id) || value.kind !== 'question') return null
+  if (typeof value.id !== 'string' || !PENDING_QUESTION_ID_RE.test(value.id)) return null
+  if (value.kind === 'other') {
+    if (value.questions !== undefined && !(Array.isArray(value.questions) && value.questions.length === 0)) return null
+    if (value.askedAt === undefined) return { id: value.id, kind: 'other', questions: [] }
+    if (typeof value.askedAt !== 'string' || Number.isNaN(Date.parse(value.askedAt))) return null
+    return { id: value.id, kind: 'other', askedAt: value.askedAt, questions: [] }
+  }
+  if (value.kind !== 'question') return null
   if (typeof value.askedAt !== 'string' || Number.isNaN(Date.parse(value.askedAt))) return null
   const raw = value.questions
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > PENDING_QUESTION_MAX_QUESTIONS) return null

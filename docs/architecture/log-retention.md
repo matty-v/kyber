@@ -630,8 +630,10 @@ stream plumbing and stream cap (`podReader` in `pkg/api/routes_subagents.go`).
 ```
 
 Nothing pending is `{"supported": true, "pending": false, "observedAt": …}`.
-`kind: "other"` (the harness is waiting on something that is not a question,
-with `questions: []`) is reserved and not sent today.
+`kind: "other"` means the harness is waiting for its operator's input but the
+question could not be read: `{"supported": true, "pending": true,
+"id": "wait-<session id>", "kind": "other", "observedAt": …}`, with no
+`questions` and no `askedAt`. The id is derived from the session id only.
 
 **How.** The program is `pkg/pendingquestion/question.py` appended to the
 subagent reader's library (`pkg/subagents/helper.py` up to its entry-point
@@ -650,36 +652,52 @@ have not been captured on a real agent. It is switched on by adding `codex` to
 
 **What it reads, and when it says "pending".** The reader never guesses: every
 case in which it cannot be certain the harness is still waiting is
-`pending: false`.
+`pending: false`, and it never shows a question it cannot tie to the wait.
 
-- *Claude Code: which session.* The harness process records its session id
-  in Claude Code's per-process registry (`<claude home>/sessions/<pid>.json`).
-  Among the entries the subagent reader already trusts for the harness start
-  time (interactive, `cli`, tmux-hosted, with a usable `startedAt`), those of
-  a process started in this container (`startedAt` not before the container's
-  start; older files are leftovers of processes that are gone) name the
-  session: `<sessionId>.jsonl` in a project directory. If they name different
-  sessions the reader cannot tell which one the terminal shows, and answers
-  not pending; so does a named session with no file. Only when no such entry
-  carries a session id is the newest top-level `<session>.jsonl` used, as the
-  subagent reader does. This keeps another top-level session file (a nested or
-  headless harness the agent started) from hiding the live question or having
-  its own question reported as the agent's. The subagent reader's choice of
-  file is unchanged.
-- *Claude Code: which question.* `AskUserQuestion` is a tool call. The harness
-  writes each content block of an assistant response as its own record, so
-  the `tool_use` record appears when the question is asked, and a `user`
-  record with the matching `tool_result` when the operator picks an option,
-  types an answer or dismisses it (`is_error`). One response can make several
-  `AskUserQuestion` calls; the terminal shows them in order (verified on
-  2.1.358). Reading backwards at most 16 MiB, the reader takes the newest
-  assistant response that asked (the records sharing its `message.id`) and
-  reports its earliest `AskUserQuestion` `tool_use` that has no `tool_result`,
-  provided no later `user` record is anything but tool results and no later
-  `assistant` record belongs to a different API response (records with the
-  same id are the other blocks of the response that asked). Subagent
-  (sidechain) records are ignored. A record the reader cannot read (over
-  8 MiB, or not JSON) after the start of that response makes it not pending.
+- *Claude Code: is it waiting.* The harness process keeps its own state in
+  Claude Code's per-process registry (`<claude home>/sessions/<pid>.json`):
+  `status: "waiting"` with `waitingFor: "input needed"` while a question
+  dialog is open, `idle` once it is answered or dismissed (verified on
+  2.1.353 and 2.1.358). Among the entries the subagent reader already trusts
+  for the harness start time (interactive, `cli`, tmux-hosted, with a usable
+  `startedAt`), only those of a process started in this container count
+  (`startedAt` not before the container's start; older files are leftovers of
+  processes that are gone). They must all name one session, and the newest
+  process of that session is the live one. If they name different sessions,
+  carry no usable session id, or the container's start time is unknown, the
+  reader cannot tell which process the terminal shows and answers not
+  pending. Anything but `waiting` / `input needed` is not pending. The other
+  `waitingFor` values (`permission prompt`, `goal proposal`,
+  `worker request`, `sandbox request`) are not reported; that is future work.
+- *Claude Code: which question.* The session JSONL is **not** read. Claude
+  Code often writes the `AskUserQuestion` record there only once the question
+  has been answered (2 of 5 on a real agent), so a reader of that file misses
+  open questions. Instead the image registers a hook
+  (`images/claude-code/pending-question-hook.py`, installed as
+  `/usr/local/bin/kyber-claude-question`; `start-claude.sh` registers it with
+  a 2 s timeout). On `PreToolUse` for `AskUserQuestion` it writes
+  `<claude home>/kyber-pending-question/<session id>.json`
+  (`{toolUseId, sessionId, askedAtMs, questions}`, bounded as below, temp file
+  plus rename, mode 0600 in a 0700 directory). The file is removed on
+  `PostToolUse` for `AskUserQuestion` (answered); on `UserPromptSubmit` and
+  `Stop`, because Claude Code runs no `PostToolUse` when the operator
+  dismisses the question with Esc; and the whole directory is removed
+  whenever `start-claude.sh` starts a harness (boot, the restart-session
+  script after it kills the old session, and the watchdog's fallback launch).
+  The directory sits beside the registry because the reader already derives
+  `<claude home>` from each of the tailer's three projects roots. The hook
+  prints nothing, returns no decision and always exits 0: it cannot block,
+  change or answer the call. The reader opens the session's file like every
+  other file (regular file, no link followed, 512 KiB ceiling) and trusts it
+  only if it names the same session, carries a valid tool-use id and was
+  written after the live harness process started.
+- *Claude Code: the answer.* Waiting with a trusted file is
+  `kind: "question"` with the tool-use id. Waiting without one (no file, an
+  unreadable or out-of-bounds one, or one older than the live process) is
+  `kind: "other"`: `pending: true`, id `wait-<session id>`, no questions and
+  no `askedAt`. The console then shows "Open the terminal to see it." A file
+  while the registry does not say waiting (a dismissed question before the
+  next prompt) is not pending.
 - *Codex (not served yet).* The active session is the newest
   `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
   three root variables at `.codex/sessions` for a Codex agent. The last
@@ -697,11 +715,12 @@ case in which it cannot be certain the harness is still waiting is
   started (the agent container's start time, raised for Claude Code by its
   process registry as for subagents). A question left behind by a process that
   has since restarted can no longer be answered, and with no start time or no
-  question time that cannot be told, so neither is reported.
+  question time that cannot be told, so its text is never reported.
 
 At most 4 questions of at most 12 options each; a call outside those counts,
-or with any element of an unexpected type, is not shown in part: it is
-`pending: false`. C0 and C1 control characters other than newline and tab,
+or with any element of an unexpected type, is not shown in part: its text is
+not reported (Claude Code: `kind: "other"` while the harness waits; Codex:
+`pending: false`). The hook and the reader both apply these bounds. C0 and C1 control characters other than newline and tab,
 the Unicode bidi overrides and isolates (U+202A–202E, U+2066–2069) and lone
 surrogates are removed from every string, which is then cut to 2000
 (question), 100 (header), 200 (label) and 500 (description) characters. The control plane re-validates the
@@ -716,7 +735,16 @@ non-GET method is not delegated. The document goes to the caller and nowhere
 else: the control plane logs only the agent name and stable codes for this
 endpoint (not the reader's stdout, a decode error, or, unlike the subagent
 reader, its stderr), and writes nothing from it to the audit record, a
-Kubernetes Event or the Agent resource. Nothing is written in the pod.
+Kubernetes Event or the Agent resource. The reader writes nothing in the pod.
+
+**Where the question text is held.** For Claude Code the question text is
+held on the agent's own disk only while the dialog is open (until the answer,
+the next prompt, the end of the turn or the next harness start), in a 0600
+file next to the conversation file that holds the same text, and it reaches
+the platform only through the audited `transcripts:read` route above. The
+hook that writes it sends nothing anywhere, and it is separate from the
+native activity helper, which stays content-free
+(`docs/design/2026-11-22-agent-activity.md`).
 
 **Stream.** `stream=1` behaves exactly like the subagent list stream: a
 `snapshot` line (the plain body plus `"type":"snapshot"`) on open, when the

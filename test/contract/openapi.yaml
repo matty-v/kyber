@@ -2802,15 +2802,20 @@ paths:
       description: >
         Read-only. Returns the question (or the several questions of one
         call) the agent's harness is waiting on, with the options it offers,
-        or `pending: false` when it is not asking anything. Read from the
-        harness's own session file by a fixed, server-chosen reader in the
-        pod's transcript-tailer container; the caller supplies nothing but
-        the agent name. 10 s timeout; shared for up to 3 s between callers
-        of the same pod. The reader never guesses: when it cannot be certain
-        the question is still unanswered (it was answered or dismissed, the
-        conversation went on, it was asked by a harness process that has
-        since restarted, or its shape is not one the reader knows) the
-        answer is `pending: false`. The question and its options are
+        or `pending: false` when it is not asking anything. Read by a
+        fixed, server-chosen reader in the pod's transcript-tailer
+        container; the caller supplies nothing but the agent name. For
+        Claude Code the reader takes "is it waiting for input" from the
+        harness's own per-process registry and the question from a file the
+        harness's hook keeps on the agent's disk while the dialog is open.
+        10 s timeout; shared for up to 3 s between callers of the same pod.
+        The reader never guesses: when the harness does not say it is
+        waiting for input, or it cannot be told which harness process the
+        operator's terminal shows, the answer is `pending: false`; when the
+        harness is waiting but the question could not be read (no file, one
+        left by a process that has since restarted, or a shape the reader
+        does not know) the answer is `pending: true` with kind `other` and
+        no question text. The question and its options are
         prompt-derived text, so this requires installation administrator
         access or exact Agent access plus transcripts:read (the same as
         `logs?source=transcript`); authorization precedes any Kubernetes
@@ -3759,19 +3764,24 @@ components:
         pending:
           type: boolean
           description: >
-            Whether the harness is waiting for the operator's answer. id,
-            kind, askedAt and questions are present exactly when it is true.
+            Whether the harness is waiting for the operator's answer. id
+            and kind are present exactly when it is true; askedAt and
+            questions as well when kind is `question`.
         id:
           type: string
           pattern: '^[0-9A-Za-z_-]{1,128}$'
-          description: The harness's own id for the call (Claude Code's tool-use id).
+          description: >
+            The harness's own id for the call (Claude Code's tool-use id).
+            For kind `other` it is `wait-` followed by the harness's session
+            id: it is derived from no question content.
         kind:
           type: string
           enum: [question, other]
           description: >
-            `question`: questions holds what is being asked. `other` is
-            reserved for a harness that is waiting on something that is not
-            a question, with an empty questions list; it is not sent today.
+            `question`: questions holds what is being asked. `other`: the
+            harness is waiting for its operator's input, but what it asks
+            could not be read; questions is absent or empty and askedAt may
+            be absent. The operator's terminal shows it.
         askedAt: {type: string, format: date-time}
         questions:
           type: array
@@ -3824,19 +3834,24 @@ components:
         pending:
           type: boolean
           description: >
-            Whether the harness is waiting for the operator's answer. id,
-            kind, askedAt and questions are present exactly when it is true.
+            Whether the harness is waiting for the operator's answer. id
+            and kind are present exactly when it is true; askedAt and
+            questions as well when kind is `question`.
         id:
           type: string
           pattern: '^[0-9A-Za-z_-]{1,128}$'
-          description: The harness's own id for the call (Claude Code's tool-use id).
+          description: >
+            The harness's own id for the call (Claude Code's tool-use id).
+            For kind `other` it is `wait-` followed by the harness's session
+            id: it is derived from no question content.
         kind:
           type: string
           enum: [question, other]
           description: >
-            `question`: questions holds what is being asked. `other` is
-            reserved for a harness that is waiting on something that is not
-            a question, with an empty questions list; it is not sent today.
+            `question`: questions holds what is being asked. `other`: the
+            harness is waiting for its operator's input, but what it asks
+            could not be read; questions is absent or empty and askedAt may
+            be absent. The operator's terminal shows it.
         askedAt: {type: string, format: date-time}
         questions:
           type: array

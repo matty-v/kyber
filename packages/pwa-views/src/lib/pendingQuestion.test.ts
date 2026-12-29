@@ -76,7 +76,10 @@ describe('parsePendingQuestion', () => {
 
   it.each([
     ['unknown kind', doc({ kind: 'approval' })],
-    ['reserved kind other', doc({ kind: 'other', questions: [] })],
+    ['kind other carrying a question', doc({ kind: 'other' })],
+    ['kind other with questions that are not a list', doc({ kind: 'other', questions: 'Q' })],
+    ['kind other with an id of other characters', doc({ kind: 'other', id: 'wait/../x', questions: [] })],
+    ['kind other with a time that is not one', doc({ kind: 'other', questions: [], askedAt: 'soon' })],
     ['missing kind', doc({ kind: undefined })],
     ['missing id', doc({ id: undefined })],
     ['id with other characters', doc({ id: 'a b' })],
@@ -98,6 +101,20 @@ describe('parsePendingQuestion', () => {
     ['multiSelect missing', withQuestion({ multiSelect: undefined })],
   ])('treats a malformed document (%s) as nothing pending', (_name, value) => {
     expect(parsePendingQuestion(value)).toBeNull()
+  })
+
+  it('accepts a wait whose question could not be read: kind other, no questions', () => {
+    const id = 'wait-11111111-2222-3333-4444-555555555555'
+    const body = { supported: true, pending: true, id, kind: 'other', observedAt: '2026-12-28T10:00:03Z' }
+    expect(parsePendingQuestion({ type: 'snapshot', ...body })).toEqual({ id, kind: 'other', questions: [] })
+    expect(parsePendingQuestion({ ...body, questions: [], extra: 1 })).toEqual({ id, kind: 'other', questions: [] })
+    expect(parsePendingQuestion({ ...body, askedAt: '2026-12-28T10:00:00Z' })).toEqual({
+      id,
+      kind: 'other',
+      askedAt: '2026-12-28T10:00:00Z',
+      questions: [],
+    })
+    expect(parsePendingQuestion({ ...body, pending: false })).toBeNull()
   })
 
   it.each([

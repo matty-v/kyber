@@ -58,6 +58,21 @@ describe('PendingQuestionCard', () => {
     expect(screen.getAllByRole('list')).toHaveLength(2)
   })
 
+  it('says where to look when the question could not be read, and shows no choices', () => {
+    state = { status: 'pending', question: { id: 'wait-11111111-2222-3333-4444-555555555555', kind: 'other', questions: [] } }
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.getByRole('heading', { level: 2, name: 'alice is asking' })).toBeInTheDocument()
+    expect(screen.getByText('Open the terminal to see it.')).toBeInTheDocument()
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+    expect(container.querySelectorAll('button, input, textarea, select, a, [role="button"], [tabindex]')).toHaveLength(0)
+  })
+
+  it('does not show the terminal line when the question is known', () => {
+    state = pending([{ text: 'Q', options: [], multiSelect: false }])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.queryByText('Open the terminal to see it.')).not.toBeInTheDocument()
+  })
+
   it('offers nothing to press or type', () => {
     state = pending([{ text: 'Q', options: [{ label: 'A' }], multiSelect: true }])
     const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
