@@ -65,7 +65,9 @@ func TestPendingQuestionReaderSeesEachRuntimesSessions(t *testing.T) {
 			"TRANSCRIPT_BIND_ROOT":    transcriptCodexBindRoot,
 		},
 	} {
-		if _, ok := pendingquestion.ReaderFor(runtimeID); !ok {
+		// Codex has a parser but is not served until it is verified on a
+		// real agent; its roots are still pinned here for when it is.
+		if _, ok := pendingquestion.ReaderFor(runtimeID); !ok && runtimeID != "codex" {
 			t.Fatalf("no pending-question reader for %s", runtimeID)
 		}
 		spec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "agent"}}}
