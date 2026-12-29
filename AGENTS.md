@@ -1159,7 +1159,12 @@ new log sources/subpaths do not inherit grants. The live subagent endpoints
 read-only `transcript-tailer` container (see
 `docs/architecture/log-retention.md`). Their `stream=1` NDJSON mode exists so
 one viewing session is one authorized, audited request; keep the console on
-it rather than polling. Guards precede backend reads,
+it rather than polling. `GET …/pending-question` (the question the harness is
+asking its operator) is the same pattern on the same machinery, also
+`transcripts:read`: the fixed `pkg/pendingquestion` reader, an argv with no
+caller-derived value, `pending:false` whenever it is not certain, and no
+question text in logs, audit fields, Events or the Agent resource. Guards
+precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.
 

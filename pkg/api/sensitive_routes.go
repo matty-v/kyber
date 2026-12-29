@@ -32,6 +32,10 @@ func agentSensitiveScope(r *http.Request, action string) (Scope, bool) {
 		case "subagents":
 			// MAT-231: live subagent rows carry prompt-derived text.
 			return ScopeTranscriptsRead, true
+		case "pending-question":
+			// The question the harness is asking and its options are
+			// prompt-derived text, like a transcript line.
+			return ScopeTranscriptsRead, true
 		}
 		// Exactly subagents/{id}/steps with a well-formed id; any other
 		// subpath stays unclassified and therefore administrator-only.

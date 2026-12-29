@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 
 	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
+	"github.com/matty-v/kyber/pkg/pendingquestion"
 	"github.com/matty-v/kyber/pkg/runtimes"
 	"github.com/matty-v/kyber/pkg/subagents"
 )
@@ -113,11 +114,44 @@ var (
 	problemTimeout    = &subagentProblem{status: http.StatusGatewayTimeout, code: "subagent_read_timeout", message: "reading this agent's subagents timed out; retry shortly"}
 )
 
-// subagentTarget is a pod the reader can run in right now.
+// podReader describes one fixed reader that runs in the transcript-tailer
+// container: its program, which runtimes it understands, and the names its
+// failures carry. The subagent endpoints and the pending-question endpoint
+// (routes_pending_question.go) share target resolution, the exec, read
+// coalescing and the stream plumbing through it.
+type podReader struct {
+	script string
+	// supports reports whether the reader understands a runtime's files.
+	supports func(runtimes.Descriptor) bool
+	// what completes "... so <what> cannot be read" and the server log lines.
+	what string
+	// Stable API codes.
+	absentCode, unavailableCode, streamLimitCode string
+	streamLimitMessage                           string
+	// logStderr puts the first line of a failed exec's stderr in the server
+	// log. Off for a reader whose content must never reach the log by any
+	// route; its failures log the byte count only.
+	logStderr bool
+}
+
+var subagentReader = &podReader{
+	script:             subagents.HelperScript,
+	supports:           func(d runtimes.Descriptor) bool { return d.Supports(runtimes.SubagentVisibility) },
+	what:               "subagents",
+	absentCode:         "subagent_reader_absent",
+	unavailableCode:    "subagent_reader_unavailable",
+	streamLimitCode:    "subagent_stream_limit",
+	streamLimitMessage: "too many open subagent streams for this agent; close one or retry shortly",
+	logStderr:          true,
+}
+
+// subagentTarget is a pod a reader can run in right now.
 type subagentTarget struct {
 	name string
 	pod  *corev1.Pod
 	exec SubagentExecFunc
+	// runtime is the agent's runtime id, as its descriptor spells it.
+	runtime string
 }
 
 // subagentReadState coalesces reads, caches the list and counts streams. Its
@@ -144,10 +178,14 @@ type subagentExecResult struct {
 	at     time.Time // when the read started
 }
 
+// subagentCached is one cached read. The subagent list is cached under the
+// agent's name and the pending question under pendingQuestionCacheKey; an
+// entry holds whichever document its key names.
 type subagentCached struct {
-	podUID types.UID
-	at     time.Time
-	list   subagents.List
+	podUID   types.UID
+	at       time.Time
+	list     subagents.List
+	question pendingquestion.Document
 }
 
 func (st *subagentReadState) cached(agent string, podUID types.UID, now time.Time, maxAge time.Duration) (subagentCached, bool) {
@@ -365,18 +403,25 @@ func (s *Server) handleAgentSubagents(w http.ResponseWriter, r *http.Request, na
 // transcript tailer, and that the control plane can exec. Streams repeat it
 // on every interval.
 func (s *Server) resolveSubagentTarget(ctx context.Context, name string) (*subagentTarget, *subagentProblem) {
+	return s.resolveReaderTarget(ctx, name, subagentReader)
+}
+
+// resolveReaderTarget is resolveSubagentTarget for any fixed reader.
+func (s *Server) resolveReaderTarget(ctx context.Context, name string, reader *podReader) (*subagentTarget, *subagentProblem) {
 	agent := &kyberv1.Agent{}
 	if err := s.K8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: s.Namespace}, agent); err != nil {
 		if k8serrors.IsNotFound(err) {
 			return nil, &subagentProblem{status: http.StatusNotFound, code: "not_found", message: "agent '" + name + "' not found"}
 		}
-		slog.Error("failed to get agent for subagents", "name", name, "error", err)
+		slog.Error("failed to get agent for "+reader.what, "name", name, "error", err)
 		return nil, &subagentProblem{status: http.StatusInternalServerError, code: "internal_error", message: "failed to get agent"}
 	}
 
-	// A runtime that has not qualified its subagent format answers with a
-	// normal 200 so the console can say so, rather than show an error.
-	if d, ok := runtimes.Describe(agent.Spec.Runtime); !ok || !d.Supports(runtimes.SubagentVisibility) {
+	// A runtime whose on-disk format has not been qualified for this reader
+	// answers with a normal 200 so the console can say so, rather than show
+	// an error.
+	descriptor, ok := runtimes.Describe(agent.Spec.Runtime)
+	if !ok || !reader.supports(descriptor) {
 		return nil, &subagentProblem{unsupported: true, code: "runtime_unsupported"}
 	}
 
@@ -385,7 +430,7 @@ func (s *Server) resolveSubagentTarget(ctx context.Context, name string) (*subag
 		if k8serrors.IsNotFound(err) {
 			return nil, &subagentProblem{status: http.StatusConflict, code: "agent_not_running", message: "agent '" + name + "' has no running pod"}
 		}
-		slog.Error("failed to get agent pod for subagents", "name", name, "error", err)
+		slog.Error("failed to get agent pod for "+reader.what, "name", name, "error", err)
 		return nil, &subagentProblem{status: http.StatusInternalServerError, code: "internal_error", message: "failed to get agent pod"}
 	}
 	if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
@@ -393,10 +438,10 @@ func (s *Server) resolveSubagentTarget(ctx context.Context, name string) (*subag
 	}
 	switch present, running := subagentReaderContainer(pod); {
 	case !present:
-		return nil, &subagentProblem{status: http.StatusConflict, code: "subagent_reader_absent",
-			message: "agent '" + name + "' runs without the transcript-tailer container, so subagents cannot be read"}
+		return nil, &subagentProblem{status: http.StatusConflict, code: reader.absentCode,
+			message: "agent '" + name + "' runs without the transcript-tailer container, so " + reader.what + " cannot be read"}
 	case !running:
-		return nil, &subagentProblem{status: http.StatusServiceUnavailable, code: "subagent_reader_unavailable", retryAfter: "5",
+		return nil, &subagentProblem{status: http.StatusServiceUnavailable, code: reader.unavailableCode, retryAfter: "5",
 			message: "the agent's transcript-tailer container is not running; retry shortly"}
 	}
 
@@ -404,11 +449,11 @@ func (s *Server) resolveSubagentTarget(ctx context.Context, name string) (*subag
 	if exec == nil {
 		if s.RestConfig == nil || s.Clientset == nil {
 			return nil, &subagentProblem{status: http.StatusServiceUnavailable, code: "service_unavailable",
-				message: "subagent reads not available: restConfig/clientset not configured"}
+				message: "reads of " + reader.what + " not available: restConfig/clientset not configured"}
 		}
 		exec = s.execSubagentReader
 	}
-	return &subagentTarget{name: name, pod: pod, exec: exec}, nil
+	return &subagentTarget{name: name, pod: pod, exec: exec, runtime: descriptor.ID}, nil
 }
 
 // readSubagentList returns the list, from the cache when it is younger than
@@ -482,8 +527,15 @@ func validSubagentList(doc subagents.List) bool {
 }
 
 func runSubagentReader(ctx context.Context, exec SubagentExecFunc, podName string, argv []string) subagentExecResult {
+	return runPodReader(ctx, subagentReader, exec, podName, argv)
+}
+
+// runPodReader execs one fixed reader. Only the exec error and, for a reader
+// that allows it, the first line of stderr are logged; the reader's stdout,
+// which is the content the caller asked for, never is.
+func runPodReader(ctx context.Context, reader *podReader, exec SubagentExecFunc, podName string, argv []string) subagentExecResult {
 	at := time.Now()
-	stdout, stderr, err := exec(ctx, podName, subagents.ContainerName, argv, strings.NewReader(subagents.HelperScript))
+	stdout, stderr, err := exec(ctx, podName, subagents.ContainerName, argv, strings.NewReader(reader.script))
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -496,7 +548,11 @@ func runSubagentReader(ctx context.Context, exec SubagentExecFunc, podName strin
 		}
 		// stderr stays in the server log, bounded to one line, as in the
 		// device-status precedent; it is never returned to the caller.
-		slog.Warn("subagent reader exec failed", "pod", podName, "error", err, "stderr", firstLine(string(stderr)))
+		if reader.logStderr {
+			slog.Warn("reader exec failed", "reads", reader.what, "pod", podName, "error", err, "stderr", firstLine(string(stderr)))
+		} else {
+			slog.Warn("reader exec failed", "reads", reader.what, "pod", podName, "error", err, "stderr_bytes", len(stderr))
+		}
 	}
 	return subagentExecResult{stdout: stdout, err: err, at: at}
 }

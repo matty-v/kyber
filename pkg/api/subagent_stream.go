@@ -77,7 +77,7 @@ func subagentStreamEnd(p *subagentProblem) string {
 	switch p.code {
 	case "not_found":
 		return "agent_not_found"
-	case "agent_not_running", "subagent_reader_absent",
+	case "agent_not_running", "subagent_reader_absent", "pending_question_reader_absent",
 		"subagent_not_found", "subagent_pruned", "cursor_out_of_range", "invalid_cursor", "invalid_subagent_id":
 		return p.code
 	}
@@ -94,6 +94,11 @@ type subagentStream struct {
 // openSubagentStream counts a stream for slot and writes the stream headers,
 // or writes the refusal and returns nil. The release func must be deferred.
 func (s *Server) openSubagentStream(w http.ResponseWriter, slot string) (*subagentStream, func()) {
+	return s.openReaderStream(w, subagentReader, slot)
+}
+
+// openReaderStream is openSubagentStream for any fixed reader.
+func (s *Server) openReaderStream(w http.ResponseWriter, reader *podReader, slot string) (*subagentStream, func()) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSONError(w, http.StatusInternalServerError, "streaming_unavailable", "streaming is unavailable")
@@ -101,8 +106,7 @@ func (s *Server) openSubagentStream(w http.ResponseWriter, slot string) (*subage
 	}
 	if !s.subagentReads.acquireStream(slot, subagentStreamLimit) {
 		w.Header().Set("Retry-After", "5")
-		writeJSONError(w, http.StatusTooManyRequests, "subagent_stream_limit",
-			"too many open subagent streams for this agent; close one or retry shortly")
+		writeJSONError(w, http.StatusTooManyRequests, reader.streamLimitCode, reader.streamLimitMessage)
 		return nil, nil
 	}
 	h := w.Header()
@@ -149,7 +153,11 @@ func (st *subagentStream) end(reason string, cursor *int64) {
 // recheck re-resolves the agent between reads. It returns the target to read
 // from, or the end reason, or neither when the problem is transient.
 func (s *Server) recheckSubagentTarget(ctx context.Context, name string, podUID types.UID) (*subagentTarget, string, *subagentProblem) {
-	t, problem := s.resolveSubagentTarget(ctx, name)
+	return s.recheckReaderTarget(ctx, name, subagentReader, podUID)
+}
+
+func (s *Server) recheckReaderTarget(ctx context.Context, name string, reader *podReader, podUID types.UID) (*subagentTarget, string, *subagentProblem) {
+	t, problem := s.resolveReaderTarget(ctx, name, reader)
 	if problem != nil {
 		if reason := subagentStreamEnd(problem); reason != "" {
 			return nil, reason, nil
@@ -164,7 +172,24 @@ func (s *Server) recheckSubagentTarget(ctx context.Context, name string, podUID 
 
 // streamSubagentList serves GET .../subagents?stream=1.
 func (s *Server) streamSubagentList(w http.ResponseWriter, r *http.Request, target *subagentTarget) {
-	stream, release := s.openSubagentStream(w, target.name+"\x00list")
+	s.streamReaderSnapshots(w, r, target, subagentReader, target.name+"\x00list", func(ctx context.Context, t *subagentTarget) (any, any, *subagentProblem) {
+		doc, observed, problem := s.readSubagentList(ctx, t, subagentListTTL)
+		if problem != nil {
+			return nil, nil, problem
+		}
+		return subagentSnapshotLine{Type: "snapshot", subagentListResponse: subagentListResponse{
+			Supported: true, List: doc, ObservedAt: observed.UTC().Format(time.RFC3339Nano),
+		}}, doc, nil
+	})
+}
+
+// streamReaderSnapshots is the snapshot stream shared by the subagent list
+// and the pending question: it sends read's line on open and then only when
+// content (the document without its read time) changes, heartbeats in
+// between, and ends when the agent can no longer be read.
+func (s *Server) streamReaderSnapshots(w http.ResponseWriter, r *http.Request, target *subagentTarget, reader *podReader, slot string,
+	read func(context.Context, *subagentTarget) (line, content any, problem *subagentProblem)) {
+	stream, release := s.openReaderStream(w, reader, slot)
 	if stream == nil {
 		return
 	}
@@ -183,7 +208,7 @@ func (s *Server) streamSubagentList(w http.ResponseWriter, r *http.Request, targ
 	t := target
 	for {
 		if t != nil {
-			doc, observed, problem := s.readSubagentList(ctx, t, subagentListTTL)
+			line, content, problem := read(ctx, t)
 			if ctx.Err() != nil {
 				return
 			}
@@ -191,12 +216,10 @@ func (s *Server) streamSubagentList(w http.ResponseWriter, r *http.Request, targ
 				if stream.problem(problem) != nil {
 					return
 				}
-			} else if key, err := json.Marshal(doc); err == nil && !bytes.Equal(key, last) {
+			} else if key, err := json.Marshal(content); err == nil && !bytes.Equal(key, last) {
 				// observedAt changes on every read; only the content decides.
 				last = key
-				if stream.send(subagentSnapshotLine{Type: "snapshot", subagentListResponse: subagentListResponse{
-					Supported: true, List: doc, ObservedAt: observed.UTC().Format(time.RFC3339Nano),
-				}}) != nil {
+				if stream.send(line) != nil {
 					return
 				}
 			}
@@ -213,7 +236,7 @@ func (s *Server) streamSubagentList(w http.ResponseWriter, r *http.Request, targ
 				return
 			}
 		case <-poll.C:
-			next, reason, problem := s.recheckSubagentTarget(ctx, target.name, podUID)
+			next, reason, problem := s.recheckReaderTarget(ctx, target.name, reader, podUID)
 			switch {
 			case ctx.Err() != nil:
 				return

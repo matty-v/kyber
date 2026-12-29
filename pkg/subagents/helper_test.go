@@ -793,3 +793,25 @@ func TestArgvBuildersRejectUnsafeInput(t *testing.T) {
 		t.Errorf("ListArgv(-5) = %v", argv[len(argv)-1])
 	}
 }
+
+// The pending-question reader (pkg/pendingquestion) is this reader's library
+// plus its own entry point, so the library must end before this reader's.
+func TestLibraryScriptIsTheHelperWithoutItsEntryPoint(t *testing.T) {
+	lib := LibraryScript()
+	if !strings.HasPrefix(HelperScript, strings.TrimSuffix(lib, "\n")) {
+		t.Fatal("the library is not a prefix of the helper")
+	}
+	for _, absent := range []string{"__main__", "def main("} {
+		if strings.Contains(lib, absent) {
+			t.Errorf("the library contains %q", absent)
+		}
+	}
+	for _, present := range []string{"def roots(", "def open_regular(", "def lines_backwards(", "def active_session(", "def steps("} {
+		if !strings.Contains(lib, present) {
+			t.Errorf("the library lacks %q", present)
+		}
+	}
+	if strings.Count(HelperScript, libraryMarker) != 1 {
+		t.Fatal("helper.py must contain the entry-point marker exactly once")
+	}
+}

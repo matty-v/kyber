@@ -206,11 +206,13 @@ def complete_lines(f, start, keep):
         offset += total
 
 
-def lines_backwards(f, size, limit, keep):
+def lines_backwards(f, size, limit, keep, mark=False):
     """Yield complete lines from the end of the file towards its start.
 
     Stops after limit bytes. A partial last line (no newline yet) and lines
-    longer than keep bytes are skipped.
+    longer than keep bytes are skipped; with mark, a line longer than keep
+    bytes is yielded as None instead, for a caller that must know a record
+    it could not read was there.
     """
     if size <= 0:
         return
@@ -241,6 +243,8 @@ def lines_backwards(f, size, limit, keep):
         if len(carry) > keep:
             skipping = True
             carry = b""
+            if mark:
+                yield None
     if pos == 0 and carry and not skipping:
         yield carry
 
@@ -678,6 +682,12 @@ def steps(agent_id, after):
             returned += len(raw)
             cursor = offset + length
     write_steps(records, cursor, more, omitted, meta.get("finished") is True)
+
+
+# ---- entry point ----
+# Everything above this marker is also the library of the pending-question
+# reader (pkg/pendingquestion), which appends its own entry point to it; see
+# LibraryScript in subagents.go. Keep the marker line exactly as it is.
 
 
 def main(argv):

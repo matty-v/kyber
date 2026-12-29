@@ -25,12 +25,31 @@ import (
 	"encoding/json"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 // HelperScript is the in-pod reader. See the header of helper.py.
 //
 //go:embed helper.py
 var HelperScript string
+
+// libraryMarker is the line in helper.py that separates the reader's shared
+// functions (root resolution, link-refusing opens, bounded line readers,
+// session discovery) from the subagent entry point.
+const libraryMarker = "\n# ---- entry point ----\n"
+
+// LibraryScript is HelperScript without its entry point: the functions another
+// fixed reader for the same container builds on, so the root resolution and
+// link hardening exist once. The pending-question reader (pkg/pendingquestion)
+// appends its own entry point to it. It panics if helper.py lost the marker,
+// which a test pins.
+func LibraryScript() string {
+	head, _, found := strings.Cut(HelperScript, libraryMarker)
+	if !found || strings.Contains(head, "__main__") {
+		panic("subagents: helper.py has no entry-point marker")
+	}
+	return head + "\n"
+}
 
 // ContainerName is the container the helper runs in. It must match the
 // transcript tailer's container name (pkg/controllers/agent), which a test

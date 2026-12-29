@@ -612,6 +612,92 @@ never returned).
 The transcript archive being unconfigured does not affect these endpoints;
 they read the pod, not the bucket.
 
+### Live pending-question read
+
+`GET /api/v1/agents/{name}/pending-question[?stream=1]` tells the console what
+an agent's harness is asking its operator right now. It is the subagent list
+again with a different document, and it runs on the same code: the same
+target resolution, exec, per-agent coalescing, 3 s cache keyed by pod UID,
+stream plumbing and stream cap (`podReader` in `pkg/api/routes_subagents.go`).
+
+```json
+{"supported": true, "pending": true, "id": "toolu_…", "kind": "question",
+ "askedAt": "2026-12-28T20:11:30.704Z",
+ "questions": [{"text": "…", "header": "…",
+                "options": [{"label": "…", "description": "…"}],
+                "multiSelect": false}],
+ "observedAt": "…"}
+```
+
+Nothing pending is `{"supported": true, "pending": false, "observedAt": …}`.
+`kind: "other"` (the harness is waiting on something that is not a question,
+with `questions: []`) is reserved and not sent today.
+
+**How.** The program is `pkg/pendingquestion/question.py` appended to the
+subagent reader's library (`pkg/subagents/helper.py` up to its entry-point
+marker), so root resolution and the link refusals exist once. The argv is
+`python3 -I -B - question <claude-code|codex> <agent container start, ms>`:
+the control plane derives both values from the Agent and its pod, and nothing
+the caller sends reaches the exec. A runtime with no reader (Hermes today)
+answers `200 {"supported": false, "reason": "not_reported_by_runtime"}`.
+
+**What it reads, and when it says "pending".** The reader never guesses: every
+case in which it cannot be certain the harness is still waiting is
+`pending: false`.
+
+- *Claude Code.* The active session is the newest top-level `<session>.jsonl`.
+  `AskUserQuestion` is a tool call: the harness writes the assistant's
+  `tool_use` record when it shows the question, and a `user` record with the
+  matching `tool_result` when the operator picks an option, types an answer or
+  dismisses it (`is_error`). Reading backwards at most 16 MiB, the last
+  `AskUserQuestion` `tool_use` is pending when no later `tool_result` carries
+  its id, no later `user` record is anything but tool results, and no later
+  `assistant` record belongs to a different API response (another
+  `message.id`; records with the same id are the other blocks of the response
+  that asked). Subagent (sidechain) records are ignored. A later record the
+  reader cannot read (over 8 MiB, or not JSON) makes it not pending.
+- *Codex.* The active session is the newest
+  `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
+  three root variables at `.codex/sessions` for a Codex agent. The last
+  `event_msg` whose payload is an `item_completed` with `item.delivery`
+  `"async"` and a non-empty `item.questions` is pending while no later
+  `event_msg` has payload type `user_message`. That last rule is an
+  assumption: the line Codex writes when the operator answers has not been
+  captured from a real agent. It is isolated in `codex_operator_replied`.
+- *Both.* The question must have been asked after the current harness process
+  started (the agent container's start time, raised for Claude Code by its
+  process registry as for subagents). A question left behind by a process that
+  has since restarted can no longer be answered, and with no start time or no
+  question time that cannot be told, so neither is reported.
+
+At most 4 questions of at most 12 options each; a call outside those counts,
+or with any element of an unexpected type, is not shown in part: it is
+`pending: false`. Strings are cut to 2000 (question), 100 (header), 200
+(label) and 500 (description) characters. The control plane re-validates the
+reader's document against the same bounds and refuses anything else with
+`502 pending_question_read_failed`.
+
+**Permission and privacy.** The question and its options are prompt-derived
+text: `transcripts:read` on the exact Agent (or installation administrator),
+enumerated in `sensitive_routes.go`, enforced before any Kubernetes read,
+audited once per request (once per stream), `no-store`. A subpath or a
+non-GET method is not delegated. The document goes to the caller and nowhere
+else: the control plane logs only the agent name and stable codes for this
+endpoint (not the reader's stdout, a decode error, or, unlike the subagent
+reader, its stderr), and writes nothing from it to the audit record, a
+Kubernetes Event or the Agent resource. Nothing is written in the pod.
+
+**Stream.** `stream=1` behaves exactly like the subagent list stream: a
+`snapshot` line (the plain body plus `"type":"snapshot"`) on open and when the
+content changes, `heartbeat`, transient `error`, and a final `end` with reason
+`max_duration`, `pod_replaced`, `agent_not_running`, `agent_not_found`,
+`pending_question_reader_absent` or `runtime_unsupported`; at most 8 per
+agent (`429 pending_question_stream_limit`), counted separately from the
+subagent streams. The other failures are the subagent table's with the
+`pending_question_` prefix: `409 pending_question_reader_absent`,
+`503 pending_question_reader_unavailable`, `504 pending_question_read_timeout`
+and `502 pending_question_read_failed`.
+
 ## Failure modes
 
 - **GCS unavailable (read):** the archive read returns `502 archive_read_error`;
