@@ -112,7 +112,14 @@ type Option struct {
 }
 
 // Question is one question of a call. A call can ask several at once.
+//
+// Index is the question's position in the harness's own call, from 0, and is
+// what an answer names. Claude Code answers a call's questions together, so
+// its document always lists 0..n-1. Codex takes one answer at a time: its
+// document lists only the questions still unanswered, each under its own
+// index (the second of two is {index: 1} alone once the first is answered).
 type Question struct {
+	Index       int      `json:"index"`
 	Text        string   `json:"text"`
 	Header      string   `json:"header,omitempty"`
 	Options     []Option `json:"options"`
@@ -169,7 +176,13 @@ func (d Document) Valid() bool {
 	if _, err := time.Parse(time.RFC3339Nano, d.AskedAt); err != nil {
 		return false
 	}
+	next := 0
 	for _, q := range d.Questions {
+		// Native positions, in order, never repeated.
+		if q.Index < next || q.Index >= MaxQuestions {
+			return false
+		}
+		next = q.Index + 1
 		if !bounded(q.Text, MaxTextRunes) || (q.Header != "" && !bounded(q.Header, MaxHeaderRunes)) || q.Options == nil || len(q.Options) > MaxOptions {
 			return false
 		}

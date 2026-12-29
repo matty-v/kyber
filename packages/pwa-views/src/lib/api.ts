@@ -5,6 +5,8 @@ import { recordActivityReceipt } from './activity'
 
 import { readJsonLines, SubagentRequestError, type SubagentStreamOpen } from './subagents'
 import type {
+  PendingQuestionAnswerRequest,
+  PendingQuestionAnswerResponse,
   PendingQuestionStreamLine,
   SubagentListStreamLine,
   SubagentStepsStreamLine,
@@ -498,6 +500,21 @@ export function createApiClient(cluster: Cluster) {
       request<CompactSessionResponse>(
         'POST',
         `/api/v1/agents/${encodeURIComponent(name)}/compact-session`,
+      ),
+
+    // answerPendingQuestion answers the question the agent's harness is
+    // asking (POST /pending-question/answer). A 200 means keys were sent:
+    // all of them, and then whether the question closed, or only some
+    // (`partly_sent`). Everything else throws
+    // KyberAPIError with the route's code (question_changed, not_on_screen,
+    // busy, runtime_image_too_old, ...). Needs agents:exec. The request can
+    // take up to about a minute: the server types, then watches the question
+    // close.
+    answerPendingQuestion: (name: string, body: PendingQuestionAnswerRequest): Promise<PendingQuestionAnswerResponse> =>
+      request<PendingQuestionAnswerResponse>(
+        'POST',
+        `/api/v1/agents/${encodeURIComponent(name)}/pending-question/answer`,
+        body,
       ),
 
     // forceNeedsAuthAgent drops a wedged agent to NeedsAuth (deleting any live

@@ -335,16 +335,27 @@ type codexTurnPage struct {
 }
 
 // awaitingAsyncAnswer reports whether an in-progress turn's last async
-// question has no operator message after it (observed on Codex 0.179.0: the
-// question is an agentMessage item with delivery "async" and a non-empty
-// questions array; the answer is a later userMessage item).
+// question still has a question without an operator message after it
+// (observed on Codex 0.179.0: the question is an agentMessage item with
+// delivery "async" and a non-empty questions array; each answer is a later
+// userMessage item). Codex takes the answers to a several-question call one
+// at a time, one userMessage each, so the turn keeps waiting until as many
+// userMessage items follow the question as it has questions: after the
+// first of two answers it is still waiting for the second.
+//
+// What the count cannot see: a message the operator types instead of
+// answering closes the whole question in Codex's TUI, yet is one userMessage
+// like an answer. For a several-question call this function then keeps
+// reporting a wait until the turn ends or another question is asked. Telling
+// the two apart would need the message text, which this path must not read.
 //
 // Activity contract (docs/design/2026-11-22-agent-activity.md): the activity
 // path carries no prompt-derived text. Only each item's type, delivery and
-// whether questions is a non-empty array are decoded; message and question
-// text is never decoded into a string, stored, logged or returned, and this
-// boolean is all that leaves. Anything unrecognised is false, which counts
-// the thread as foreground work, never as idle.
+// the NUMBER of elements in questions are decoded; the elements stay raw
+// bytes that are counted and dropped. Message and question text is never
+// decoded into a string, stored, logged or returned, and this boolean is all
+// that leaves. Anything unrecognised is false, which counts the thread as
+// foreground work, never as idle.
 func (t codexTurn) awaitingAsyncAnswer() bool {
 	if string(t.Status) != `"inProgress"` {
 		return false
@@ -357,18 +368,20 @@ func (t codexTurn) awaitingAsyncAnswer() bool {
 	if json.Unmarshal(t.Items, &items) != nil {
 		return false
 	}
-	open := false
+	owed := 0 // answers the last async question is still waiting for
 	for _, item := range items {
 		switch item.Type {
 		case "agentMessage":
 			if item.Delivery != nil && *item.Delivery == "async" && len(item.Questions) > 0 {
-				open = true
+				owed = len(item.Questions)
 			}
 		case "userMessage":
-			open = false
+			if owed > 0 {
+				owed--
+			}
 		}
 	}
-	return open
+	return owed > 0
 }
 
 func nullableCursor(s string) any {

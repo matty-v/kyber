@@ -95,9 +95,11 @@ vi.mock('../hooks/usePendingQuestion', () => ({
   usePendingQuestion: (name: string, enabled: boolean) => {
     pendingQuestionCalls.push([name, enabled])
     return enabled
-      ? { status: 'pending', question: { id: 'toolu_1', kind: 'question', askedAt: '2026-12-28T10:00:00Z', questions: [{ text: 'Which database?', options: [{ label: 'Postgres' }], multiSelect: false }] } }
+      ? { status: 'pending', question: { id: 'toolu_1', kind: 'question', askedAt: '2026-12-28T10:00:00Z', questions: [{ index: 0, text: 'Which database?', options: [{ label: 'Postgres' }], multiSelect: false }] } }
       : { status: 'none' }
   },
+  // The card can answer the question; nothing here sends one.
+  useAnswerPendingQuestion: () => async () => ({ kind: 'failed', message: 'not sent in this test' }),
 }))
 
 import * as useAPIModule from '../hooks/useAPI'

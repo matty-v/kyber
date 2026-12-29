@@ -46,6 +46,13 @@ func agentSensitiveScope(r *http.Request, action string) (Scope, bool) {
 			}
 		}
 	}
+	// Answering the pending question types into the agent's terminal, so it
+	// is the terminal's permission on the exact Agent, and transcripts:read
+	// (which shows the question) does not include it. One method and one
+	// action: GET and every other pending-question subpath stay unclassified.
+	if r.Method == http.MethodPost && action == "pending-question/answer" {
+		return ScopeAgentExec, true
+	}
 	if !strings.HasPrefix(action, "secrets/") {
 		return "", false
 	}

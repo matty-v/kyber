@@ -45,6 +45,7 @@ func setupCompactHarness(t *testing.T) *compactHarness {
 	// against one behavioral model of tmux.
 	writeStub(t, filepath.Join(stubBin, "tmux"), `#!/bin/bash
 echo "tmux $*" >> "`+tmuxLog+`"
+[ "$1" = "-u" ] && shift
 case "$1" in
     has-session)
         [ "${TMUX_STUB_MODE:-ok}" = "absent" ] && exit 1
@@ -275,5 +276,177 @@ func TestCompact_NoSessionLockFileIsFine(t *testing.T) {
 	out, code := h.run(nil)
 	if code != 0 {
 		t.Errorf("exit: got %d, want 0 (out: %s)", code, out)
+	}
+}
+
+// --- the shared paste helper: input lock and stdin entry point ------------------
+
+func pasteHelperPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(dispatchRepoRoot(t), "images/agent-base/scripts/kyber-tmux-paste.sh")
+}
+
+// TestPaste_TakesAndReleasesTheInputLock: kyber_tmux_paste serialises with
+// the answerer through tmux-input.lock, and does not keep it afterwards.
+func TestPaste_TakesAndReleasesTheInputLock(t *testing.T) {
+	h := setupCompactHarness(t)
+	lockPath := filepath.Join(h.lockDir, "tmux-input.lock")
+	if out, code := h.run(nil); code != 0 {
+		t.Fatalf("exit: got %d, want 0 (out: %s)", code, out)
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("the input lock file was not created: %v", err)
+	}
+	if err := exec.Command("flock", "-n", lockPath, "true").Run(); err != nil {
+		t.Errorf("the input lock is still held after the paste: %v", err)
+	}
+}
+
+// TestPaste_HoldsTheLockAcrossPasteAndEnter: the stub's Enter checks, from
+// inside the helper's critical section, that nobody else can take the lock.
+func TestPaste_HoldsTheLockAcrossPasteAndEnter(t *testing.T) {
+	h := setupCompactHarness(t)
+	lockPath := filepath.Join(h.lockDir, "tmux-input.lock")
+	stubBin := strings.SplitN(h.pathEnv, ":", 2)[0]
+	seen := filepath.Join(h.root, "lock-state")
+	writeStub(t, filepath.Join(stubBin, "tmux"), `#!/bin/bash
+case "$1" in
+    load-buffer) cat >/dev/null ;;
+esac
+case "$1" in
+    load-buffer|paste-buffer|send-keys)
+        # flock opens the file anew, so this succeeds only if the helper's
+        # lock is NOT held.
+        if flock -n "`+lockPath+`" true; then echo "$1 free"; else echo "$1 held"; fi >> "`+seen+`"
+        ;;
+esac
+exit 0
+`)
+	if out, code := h.run(nil); code != 0 {
+		t.Fatalf("exit: got %d, want 0 (out: %s)", code, out)
+	}
+	b, _ := os.ReadFile(seen)
+	if got, want := string(b), "load-buffer held\npaste-buffer held\nsend-keys held\n"; got != want {
+		t.Errorf("lock state during delivery:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestPaste_InputLockHeldIsExit5: while an answer's key sequence holds the
+// lock the paste waits, and gives up with its own reason rather than typing
+// into the middle of it.
+func TestPaste_InputLockHeldIsExit5(t *testing.T) {
+	h := setupCompactHarness(t)
+	holdLock(t, filepath.Join(h.lockDir, "tmux-input.lock"))
+	out, code := h.run(nil, "KYBER_TMUX_INPUT_LOCK_WAIT=0.2")
+	if code != 5 || !strings.Contains(out, "tmux_input_busy") {
+		t.Errorf("exit %d, out %q; want 5 and tmux_input_busy", code, out)
+	}
+	if strings.Contains(h.tmuxCalls(), "load-buffer") || strings.Contains(h.tmuxCalls(), "send-keys") {
+		t.Errorf("typed while the input lock was held: %s", h.tmuxCalls())
+	}
+}
+
+// TestPaste_WaitsForTheInputLock: a holder that lets go within the wait does
+// not cost the delivery.
+func TestPaste_WaitsForTheInputLock(t *testing.T) {
+	h := setupCompactHarness(t)
+	lockPath := filepath.Join(h.lockDir, "tmux-input.lock")
+	if err := os.WriteFile(lockPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	holder := exec.Command("flock", lockPath, "/bin/sleep", "1")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Wait() }()
+	waitForLockHeld(t, lockPath)
+	out, code := h.run(nil, "KYBER_TMUX_INPUT_LOCK_WAIT=8")
+	if code != 0 || !strings.Contains(h.tmuxCalls(), "send-keys -t agent Enter") {
+		t.Errorf("exit %d, out %q, calls %q; want a delivery after the wait", code, out, h.tmuxCalls())
+	}
+}
+
+// TestPaste_UnusableLockDirectoryStillDelivers: with no lock directory the
+// helper behaves as it did before the lock existed.
+func TestPaste_UnusableLockDirectoryStillDelivers(t *testing.T) {
+	h := setupCompactHarness(t)
+	out, code := h.run(nil, "KYBER_JOBS_LOCK_DIR="+filepath.Join(h.root, "missing", "lock"))
+	if code != 0 {
+		t.Fatalf("exit: got %d, want 0 (out: %s)", code, out)
+	}
+	if !strings.Contains(h.tmuxCalls(), "paste-buffer -p") || !strings.Contains(h.tmuxCalls(), "send-keys -t agent Enter") {
+		t.Errorf("expected an unlocked delivery, got: %s", h.tmuxCalls())
+	}
+}
+
+// runPasteStdin runs the helper's stdin entry point.
+func runPasteStdin(t *testing.T, h *compactHarness, stdin string, args []string, extraEnv ...string) (string, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", append([]string{pasteHelperPath(t)}, args...)...)
+	cmd.Env = append(append(os.Environ(), "PATH="+h.pathEnv, "KYBER_JOBS_LOCK_DIR="+h.lockDir), extraEnv...)
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	return string(out), code
+}
+
+// TestPasteStdin_PastesWithoutEnterOrLock: the answerer's entry point is the
+// same bracketed paste, with no Enter (the answerer sends its own keys) and
+// no lock (the answerer already holds it; taking it again would deadlock).
+func TestPasteStdin_PastesWithoutEnterOrLock(t *testing.T) {
+	h := setupCompactHarness(t)
+	const secret = "SYNTHETIC-PASTE-TEXT"
+	holdLock(t, filepath.Join(h.lockDir, "tmux-input.lock")) // must not matter
+	out, code := runPasteStdin(t, h, secret, []string{"--stdin", "%7", "kyber-answer-1-abc"})
+	if code != 0 || out != "" {
+		t.Fatalf("exit %d, output %q; want 0 and no output", code, out)
+	}
+	want := "tmux -u load-buffer -b kyber-answer-1-abc -\ntmux -u paste-buffer -p -d -b kyber-answer-1-abc -t %7\n"
+	if got := h.tmuxCalls(); got != want {
+		t.Errorf("tmux calls:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(h.tmuxCalls(), secret) {
+		t.Error("the pasted text appeared in a tmux argv")
+	}
+}
+
+// TestPasteStdin_FailuresDeleteTheBuffer: a failed paste must not leave the
+// answer text behind in a tmux buffer.
+func TestPasteStdin_FailuresDeleteTheBuffer(t *testing.T) {
+	for _, mode := range []string{"load-fail", "paste-fail"} {
+		t.Run(mode, func(t *testing.T) {
+			h := setupCompactHarness(t)
+			out, code := runPasteStdin(t, h, "text", []string{"--stdin", "%7", "buf"}, "TMUX_STUB_MODE="+mode)
+			if code != 1 || out != "" {
+				t.Errorf("exit %d, output %q; want 1 and no output", code, out)
+			}
+			if !strings.Contains(h.tmuxCalls(), "delete-buffer -b buf") {
+				t.Errorf("expected the buffer to be deleted, got: %s", h.tmuxCalls())
+			}
+			if strings.Contains(h.tmuxCalls(), "send-keys") {
+				t.Errorf("no key may follow a failed paste: %s", h.tmuxCalls())
+			}
+		})
+	}
+}
+
+// TestPasteStdin_UsageIsExit2: anything but the exact entry point is refused
+// before tmux is touched.
+func TestPasteStdin_UsageIsExit2(t *testing.T) {
+	for _, args := range [][]string{nil, {"--stdin"}, {"--stdin", "%7"}, {"--stdin", "", "buf"}, {"--stdin", "%7", ""}, {"--paste", "%7", "buf"}, {"--stdin", "%7", "buf", "extra"}} {
+		h := setupCompactHarness(t)
+		if _, code := runPasteStdin(t, h, "text", args); code != 2 {
+			t.Errorf("args %q: exit %d, want 2", args, code)
+		}
+		if h.tmuxCalls() != "" {
+			t.Errorf("args %q: tmux was run: %s", args, h.tmuxCalls())
+		}
 	}
 }

@@ -73,7 +73,10 @@ installation administrator, regardless of `KYBER_AUTHZ_ENFORCE`. Machine
 management, generic logging/export, configuration and administrator-key rotation
 are administrator-only. User-secret metadata, values and mutations, operational
 logs and transcripts have separate always-enforced exact-resource grants. Terminal access delegates only `agents:exec` or
-`machines:exec` with the corresponding exact resource list; handler guards run
+`machines:exec` with the corresponding exact resource list; answering an
+agent's pending question (`POST …/pending-question/answer`) types into the
+agent's terminal and is delegated by `agents:exec` on the exact Agent, not by
+`transcripts:read`; handler guards run
 before lookup and WebSocket upgrade, independent of the rollout flag. Agent lifecycle delegation requires both a
 lifecycle grant and an exact allowed Agent resource; confirmed Agent deletion
 requires `lifecycle:admin`. Generic Agent PATCH only delegates a sole

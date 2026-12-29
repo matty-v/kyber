@@ -883,11 +883,16 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The question the harness is asking its operator right now: read-only,
-	// from the agent's disk, under transcripts:read. Exactly this action; a
-	// subpath is not a route. See routes_pending_question.go.
+	// The question the harness is asking its operator right now, read from
+	// the agent's disk under transcripts:read. See routes_pending_question.go.
 	if action == "pending-question" {
 		s.handleAgentPendingQuestion(w, r, name)
+		return
+	}
+	// Answering it is the one subpath, and a POST only: every other method
+	// and subpath stays not-a-route. See routes_pending_question_answer.go.
+	if action == "pending-question/answer" && r.Method == http.MethodPost {
+		s.handleAgentPendingQuestionAnswer(w, r, name)
 		return
 	}
 	if strings.HasPrefix(action, "pending-question/") {

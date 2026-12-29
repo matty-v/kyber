@@ -40,11 +40,15 @@ function endpoint() {
 }
 
 let ep = endpoint()
+const answerRoute = vi.fn()
 vi.mock('../lib/api', () => ({
-  createApiClient: () => ({ openPendingQuestionStream: (...a: unknown[]) => ep.open(...a) }),
+  createApiClient: () => ({
+    openPendingQuestionStream: (...a: unknown[]) => ep.open(...a),
+    answerPendingQuestion: (...a: unknown[]) => answerRoute(...a),
+  }),
 }))
 
-import { usePendingQuestion } from './usePendingQuestion'
+import { useAnswerPendingQuestion, usePendingQuestion } from './usePendingQuestion'
 
 const cluster: Cluster = { id: 'c', name: 'c', baseURL: 'http://x/', apiKey: '', version: '1', capabilities: [] }
 const wrapper = ({ children }: { children: ReactNode }) => <ClusterProvider value={cluster}>{children}</ClusterProvider>
@@ -355,5 +359,38 @@ describe('usePendingQuestion', () => {
     // And back: bob's question is not alice's.
     rerender({ name: 'alice' })
     expect(result.current).toEqual({ status: 'none' })
+  })
+})
+
+describe('useAnswerPendingQuestion', () => {
+  const body = { id: 'toolu_1', answers: [{ index: 0, option: 1 }] }
+
+  it('sends the answer for its agent once and reports the result', async () => {
+    answerRoute.mockReset().mockResolvedValue({ result: 'closed' })
+    const { result } = renderHook(() => useAnswerPendingQuestion('alice'), { wrapper })
+    await expect(result.current(body)).resolves.toEqual({ kind: 'sent', message: 'Sent' })
+    expect(answerRoute.mock.calls).toEqual([['alice', body]])
+  })
+
+  it.each([
+    [{ result: 'still_open' }, 'failed'],
+    [{ result: 'unconfirmed' }, 'unconfirmed'],
+  ])('reports %o as %s', async (response, kind) => {
+    answerRoute.mockReset().mockResolvedValue(response)
+    const { result } = renderHook(() => useAnswerPendingQuestion('alice'), { wrapper })
+    expect((await result.current(body)).kind).toBe(kind)
+  })
+
+  it.each([
+    [{ status: 409, code: 'question_changed' }, 'changed'],
+    [{ status: 409, code: 'not_on_screen' }, 'failed'],
+    [{ status: 403, code: 'forbidden' }, 'denied'],
+    [{ status: 501, code: 'runtime_image_too_old' }, 'too_old'],
+    [new TypeError('Failed to fetch'), 'unconfirmed'],
+  ])('never rejects, and does not retry: %o is %s', async (error, kind) => {
+    answerRoute.mockReset().mockRejectedValue(error)
+    const { result } = renderHook(() => useAnswerPendingQuestion('alice'), { wrapper })
+    expect((await result.current(body)).kind).toBe(kind)
+    expect(answerRoute).toHaveBeenCalledTimes(1)
   })
 })

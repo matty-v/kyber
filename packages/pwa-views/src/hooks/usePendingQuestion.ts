@@ -3,12 +3,12 @@
 // the rules in lib/subagents.ts. A stream, not polling: each request is one
 // audited read, so a viewing session costs one audit record.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createApiClient } from '../lib/api'
 import { useCluster } from '../lib/cluster-context'
-import { parsePendingQuestion } from '../lib/pendingQuestion'
+import { parsePendingQuestion, pendingAnswerFailed, pendingAnswerSucceeded, type PendingAnswerOutcome } from '../lib/pendingQuestion'
 import { startSubagentLoop, SUBAGENT_STATE_RETRY_MS, type LoopDecision, type SubagentRequestError } from '../lib/subagents'
-import type { PendingQuestion, PendingQuestionStreamLine } from '../lib/types'
+import type { PendingQuestion, PendingQuestionAnswerRequest, PendingQuestionStreamLine } from '../lib/types'
 import { usePageVisible } from './usePageVisible'
 
 /**
@@ -125,4 +125,25 @@ export function usePendingQuestion(agentName: string, enabled: boolean): Pending
   // Held state is for the agent it was read for; until the effects above have
   // run for a new agent (or a stopped one), there is nothing to report.
   return enabled && held.agent === agentName ? held.state : NONE
+}
+
+/**
+ * Sends an answer to the agent's pending question (MAT-260) and resolves to
+ * what became of it. It never rejects: every failure is an outcome the card
+ * can say. Nothing is retried and nothing is cached: an answer is typed into
+ * the agent's terminal once.
+ */
+export function useAnswerPendingQuestion(agentName: string): (body: PendingQuestionAnswerRequest) => Promise<PendingAnswerOutcome> {
+  const cluster = useCluster()
+  const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
+  return useCallback(
+    async (body: PendingQuestionAnswerRequest) => {
+      try {
+        return pendingAnswerSucceeded(await api.answerPendingQuestion(agentName, body))
+      } catch (err) {
+        return pendingAnswerFailed(err)
+      }
+    },
+    [api, agentName],
+  )
 }

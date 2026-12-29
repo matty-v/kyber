@@ -32,8 +32,8 @@ import (
 const questionCanary = "CANARY-7f3a"
 
 const sampleQuestionDoc = `{"pending":true,"id":"toolu_01SyntheticAsk","kind":"question","askedAt":"2026-12-19T09:12:00.000Z","questions":[` +
-	`{"text":"Which synthetic colour? ` + questionCanary + `","header":"Colour ` + questionCanary + `","options":[{"label":"Teal ` + questionCanary + `","description":"Pick teal ` + questionCanary + `"},{"label":"Plum"}],"multiSelect":false},` +
-	`{"text":"Which synthetic toppings?","options":[],"multiSelect":true}]}`
+	`{"index":0,"text":"Which synthetic colour? ` + questionCanary + `","header":"Colour ` + questionCanary + `","options":[{"label":"Teal ` + questionCanary + `","description":"Pick teal ` + questionCanary + `"},{"label":"Plum"}],"multiSelect":false},` +
+	`{"index":1,"text":"Which synthetic toppings?","options":[],"multiSelect":true}]}`
 
 const noQuestionDoc = `{"pending":false}`
 
@@ -164,12 +164,15 @@ func TestPendingQuestionPermissionParityWithTranscripts(t *testing.T) {
 		{"transcripts:read on the Agent", "reader-key", "GET", "/api/v1/agents/alpha/pending-question", http.StatusOK},
 		{"transcripts:read on another Agent", "reader-key", "GET", "/api/v1/agents/beta/pending-question", http.StatusForbidden},
 		{"logs and exec do not grant it", "logs-key", "GET", "/api/v1/agents/alpha/pending-question", http.StatusForbidden},
-		{"a subpath is not delegated", "reader-key", "GET", "/api/v1/agents/alpha/pending-question/answer", http.StatusForbidden},
+		{"the answer route is not a read", "reader-key", "GET", "/api/v1/agents/alpha/pending-question/answer", http.StatusForbidden},
+		{"seeing the question does not grant answering it", "reader-key", "POST", "/api/v1/agents/alpha/pending-question/answer", http.StatusForbidden},
+		{"another subpath is not delegated", "logs-key", "POST", "/api/v1/agents/alpha/pending-question/other", http.StatusForbidden},
 		{"a write is not delegated", "reader-key", "POST", "/api/v1/agents/alpha/pending-question", http.StatusForbidden},
 		{"administrator", subagentTestKey, "GET", "/api/v1/agents/alpha/pending-question", http.StatusOK},
 		{"administrator on another Agent", subagentTestKey, "GET", "/api/v1/agents/beta/pending-question", http.StatusOK},
 		{"administrator cannot write through it", subagentTestKey, "POST", "/api/v1/agents/alpha/pending-question", http.StatusMethodNotAllowed},
-		{"a subpath is not a route", subagentTestKey, "GET", "/api/v1/agents/alpha/pending-question/answer", http.StatusNotFound},
+		{"the answer route is a POST only", subagentTestKey, "GET", "/api/v1/agents/alpha/pending-question/answer", http.StatusNotFound},
+		{"another subpath is not a route", subagentTestKey, "POST", "/api/v1/agents/alpha/pending-question/other", http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exec := &fakeSubagentExec{stdout: sampleQuestionDoc}

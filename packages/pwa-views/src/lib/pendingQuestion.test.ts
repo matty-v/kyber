@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiClient } from './api'
 import type { Cluster } from './cluster-context'
-import { parsePendingQuestion } from './pendingQuestion'
+import { parsePendingQuestion, pendingAnswerFailed, pendingAnswerSucceeded, pendingAnswerTextBytes } from './pendingQuestion'
 import { SubagentRequestError } from './subagents'
 
 const cluster: Cluster = { id: 'c', name: 'c', baseURL: 'http://x/', apiKey: 'k', version: '1', capabilities: [] }
@@ -33,6 +33,7 @@ describe('parsePendingQuestion', () => {
       askedAt: '2026-12-28T10:00:00.123456789Z',
       questions: [
         {
+          index: 0,
           text: 'Which database?',
           header: 'Storage',
           options: [{ label: 'Postgres', description: 'Already deployed' }, { label: 'SQLite' }],
@@ -40,6 +41,58 @@ describe('parsePendingQuestion', () => {
         },
       ],
     })
+  })
+
+  it('keeps each question\'s index, which need not start at 0 or be in step', () => {
+    const got = parsePendingQuestion(
+      doc({
+        questions: [
+          { index: 1, text: 'Two', options: [], multiSelect: false },
+          { index: 3, text: 'Four', options: [], multiSelect: true },
+        ],
+      }),
+    )
+    expect(got?.questions.map((q) => q.index)).toEqual([1, 3])
+  })
+
+  it('numbers the questions of a control plane that sends no index by their place', () => {
+    const got = parsePendingQuestion(
+      doc({
+        questions: [
+          { text: 'One', options: [], multiSelect: false },
+          { text: 'Two', options: [], multiSelect: false },
+        ],
+      }),
+    )
+    expect(got?.questions.map((q) => q.index)).toEqual([0, 1])
+  })
+
+  it.each([
+    ['a negative index', withQuestion({ index: -1 })],
+    ['a fractional index', withQuestion({ index: 0.5 })],
+    ['an index that is not a number', withQuestion({ index: '0' })],
+    ['a null index', withQuestion({ index: null })],
+    ['an index past safe integers', withQuestion({ index: 2 ** 53 })],
+    [
+      'two questions with one index',
+      doc({
+        questions: [
+          { index: 1, text: 'One', options: [], multiSelect: false },
+          { index: 1, text: 'Two', options: [], multiSelect: false },
+        ],
+      }),
+    ],
+    [
+      'a given index equal to another question\'s place',
+      doc({
+        questions: [
+          { index: 1, text: 'One', options: [], multiSelect: false },
+          { text: 'Two', options: [], multiSelect: false },
+        ],
+      }),
+    ],
+  ])('treats %s as nothing pending', (_name, value) => {
+    expect(parsePendingQuestion(value)).toBeNull()
   })
 
   it('keeps several questions in order and accepts a question with no options or header', () => {
@@ -52,8 +105,8 @@ describe('parsePendingQuestion', () => {
       }),
     )
     expect(got?.questions).toEqual([
-      { text: 'One', options: [], multiSelect: false },
-      { text: 'Two', options: [{ label: 'a' }], multiSelect: true },
+      { index: 0, text: 'One', options: [], multiSelect: false },
+      { index: 1, text: 'Two', options: [{ label: 'a' }], multiSelect: true },
     ])
   })
 
@@ -209,5 +262,86 @@ describe('openPendingQuestionStream', () => {
       .catch((e: unknown) => e)
     expect(err).toBeInstanceOf(SubagentRequestError)
     expect(err).toMatchObject({ status: 404 })
+  })
+})
+
+describe('what the console says after an answer', () => {
+  it.each([
+    ['closed', 'sent', 'Sent'],
+    ['still_open', 'failed', 'That did not go through. Open the terminal.'],
+    ['unconfirmed', 'unconfirmed', 'Could not confirm. Check the terminal.'],
+    ['partly_sent', 'partial', 'Only part of the answer went through. Open the terminal.'],
+    // A result this console does not know is not claimed as sent.
+    ['delivered', 'unconfirmed', 'Could not confirm. Check the terminal.'],
+  ])('a 200 with result %s is %s', (result, kind, message) => {
+    expect(pendingAnswerSucceeded({ result } as never)).toEqual({ kind, message })
+  })
+
+  it('a 200 with no body is unconfirmed', () => {
+    expect(pendingAnswerSucceeded(undefined).kind).toBe('unconfirmed')
+  })
+
+  it.each([
+    [409, 'question_changed', 'changed', 'The question changed.'],
+    [409, 'not_on_screen', 'failed', 'That did not go through. Open the terminal.'],
+    [409, 'busy', 'busy', 'The agent is busy. Try again in a moment.'],
+    [409, 'session_restart_in_progress', 'busy', 'The agent is busy. Try again in a moment.'],
+    [409, 'agent_session_absent', 'failed', 'That did not go through. Open the terminal.'],
+    [409, 'agent_not_running', 'failed', 'That did not go through. Open the terminal.'],
+    [500, 'failed', 'failed', 'That did not go through. Open the terminal.'],
+    [422, 'unsupported', 'unsupported', 'This kind of question can only be answered in the terminal.'],
+    [422, '', 'unsupported', 'This kind of question can only be answered in the terminal.'],
+    // busy is a 409: the same code under another status is not it.
+    [500, 'busy', 'failed', 'That did not go through. Open the terminal.'],
+    [400, 'bad_request', 'failed', 'That did not go through. Open the terminal.'],
+    [404, 'not_found', 'failed', 'That did not go through. Open the terminal.'],
+    [502, 'pending_question_read_failed', 'failed', 'That did not go through. Open the terminal.'],
+    [403, 'forbidden', 'denied', 'This key cannot answer.'],
+    [501, 'runtime_image_too_old', 'too_old', 'This agent needs a newer version to answer from here.'],
+    [501, 'not_implemented', 'too_old', 'This agent needs a newer version to answer from here.'],
+    // A 403 or 501 is what it is whatever code it carries.
+    [403, 'question_changed', 'denied', 'This key cannot answer.'],
+  ])('HTTP %i %s is %s', (status, code, kind, message) => {
+    expect(pendingAnswerFailed({ status, code, message: 'server text that is not shown' })).toEqual({ kind, message })
+  })
+
+  it.each([
+    ['a network failure', new TypeError('Failed to fetch')],
+    ['an abort', new DOMException('aborted', 'AbortError')],
+    ['nothing', undefined],
+    ['a string', 'boom'],
+  ])('%s is unconfirmed: the server finishes typing without the caller', (_name, error) => {
+    expect(pendingAnswerFailed(error)).toEqual({ kind: 'unconfirmed', message: 'Could not confirm. Check the terminal.' })
+  })
+
+  it('counts an answer in UTF-8 bytes', () => {
+    expect(pendingAnswerTextBytes('abc')).toBe(3)
+    expect(pendingAnswerTextBytes('é')).toBe(2)
+    expect(pendingAnswerTextBytes('😀')).toBe(4)
+  })
+})
+
+describe('answerPendingQuestion', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('posts the id and answers to the agent\'s answer route and returns the result', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ result: 'closed' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const body = { id: 'toolu_1', answers: [{ index: 0, option: 1 }, { index: 1, options: [0, 2], text: 'extra olives' }, { index: 2, text: 'two\nlines' }] }
+    await expect(createApiClient(cluster).answerPendingQuestion('al ice', body)).resolves.toEqual({ result: 'closed' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('http://x/api/v1/agents/al%20ice/pending-question/answer')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual(body)
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer k')
+  })
+
+  it('throws the route\'s status and code', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { code: 'question_changed', message: 'gone' } }), { status: 409 })))
+    await expect(createApiClient(cluster).answerPendingQuestion('alice', { id: 'toolu_1', answers: [{ index: 0, option: 0 }] })).rejects.toMatchObject({
+      status: 409,
+      code: 'question_changed',
+    })
   })
 })

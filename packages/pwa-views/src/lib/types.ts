@@ -1998,11 +1998,13 @@ export interface SubagentStreamEnd {
 export type SubagentListStreamLine = SubagentStreamSnapshot | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
 export type SubagentStepsStreamLine = SubagentStreamStepsLine | SubagentStreamHeartbeat | SubagentStreamErrorLine | SubagentStreamEnd
 
-// ---- Pending question (MAT-259) ----
-// Hand-written mirror of PendingQuestion and PendingQuestionStreamLine in
+// ---- Pending question (MAT-259, MAT-260) ----
+// Hand-written mirror of PendingQuestion, PendingQuestionStreamLine,
+// PendingQuestionAnswerRequest and PendingQuestionAnswerResult in
 // test/contract/openapi.yaml. The question and its options are prompt-derived;
-// the endpoint requires transcripts:read. A snapshot is checked by
-// parsePendingQuestion (lib/pendingQuestion.ts) before anything is shown.
+// reading requires transcripts:read and answering requires agents:exec. A
+// snapshot is checked by parsePendingQuestion (lib/pendingQuestion.ts) before
+// anything is shown.
 
 export interface PendingQuestionOption {
   label: string
@@ -2010,6 +2012,12 @@ export interface PendingQuestionOption {
 }
 
 export interface PendingQuestionItem {
+  /**
+   * The question's position in the harness's call; an answer names its
+   * question by it. Codex lists only the questions still unanswered, so the
+   * indexes listed need not start at 0.
+   */
+  index: number
   text: string
   header?: string
   options: PendingQuestionOption[]
@@ -2042,6 +2050,37 @@ export interface PendingQuestionResponse {
   askedAt?: string
   questions?: PendingQuestionItem[]
   observedAt: string
+}
+
+/**
+ * The answer to one listed question, named by its index: one option of a
+ * single-select question, the operator's own text, or any options of a
+ * multiSelect question with optional text (empty options need text).
+ */
+export type PendingQuestionAnswer =
+  | { index: number; option: number }
+  | { index: number; text: string }
+  | { index: number; options: number[]; text?: string }
+
+/** Body of POST /api/v1/agents/{name}/pending-question/answer. */
+export interface PendingQuestionAnswerRequest {
+  /** The id of the question being answered, as PendingQuestion gave it. */
+  id: string
+  /** Exactly one answer per listed question. */
+  answers: PendingQuestionAnswer[]
+}
+
+/**
+ * closed, still_open, unconfirmed: what re-reading the question for up to
+ * 10 s showed after every key was sent. closed: a read showed it is no longer
+ * open. still_open: the last read showed it still open. unconfirmed: no read
+ * could tell. partly_sent: the keys stopped part-way, so part of the answer
+ * may have been taken; nothing was re-read.
+ */
+export type PendingQuestionAnswerResult = 'closed' | 'still_open' | 'unconfirmed' | 'partly_sent'
+
+export interface PendingQuestionAnswerResponse {
+  result: PendingQuestionAnswerResult
 }
 
 export type PendingQuestionStreamEndReason =
