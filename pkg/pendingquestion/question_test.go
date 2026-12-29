@@ -155,9 +155,14 @@ const hookScript = "../../images/claude-code/pending-question-hook.py"
 // the projects root, where the registry and the question files live.
 func (tr *tree) claudeHome() string { return filepath.Dir(tr.root) }
 
-func (tr *tree) questionPath() string {
-	return filepath.Join(tr.claudeHome(), "kyber-pending-question", claudeSession+".json")
+// questionDir is the session's directory of question files, one per
+// AskUserQuestion call.
+func (tr *tree) questionDir() string {
+	return filepath.Join(tr.claudeHome(), "kyber-pending-question", claudeSession)
 }
+
+// questionPath is the file of the call most tests use, "toolu_ask".
+func (tr *tree) questionPath() string { return filepath.Join(tr.questionDir(), "toolu_ask.json") }
 
 // registryEntry writes a Claude Code per-process registry file of the shape a
 // Kyber agent's harness leaves: interactive, cli, tmux-hosted.
@@ -175,14 +180,18 @@ func (tr *tree) registryEntry(pid int, started time.Time, fields obj) {
 	mustWrite(tr.t, filepath.Join(tr.claudeHome(), "sessions", fmt.Sprintf("%d.json", pid)), jsonLine(tr.t, doc), time.Now())
 }
 
-// waiting is the registry state while the question dialog is open.
+// waiting is the registry state while the question dialog is open (Claude
+// Code 2.1.353 and 2.1.358).
 func waiting() obj { return obj{"status": "waiting", "waitingFor": "input needed"} }
 
 // questionFile writes what the hook writes for one AskUserQuestion call.
 func (tr *tree) questionFile(toolID string, asked time.Time, questions ...any) {
 	tr.t.Helper()
-	tr.rawQuestionFile(jsonLine(tr.t, obj{"toolUseId": toolID, "sessionId": claudeSession, "askedAtMs": asked.UnixMilli(), "questions": questions}))
+	mustWrite(tr.t, filepath.Join(tr.questionDir(), toolID+".json"),
+		jsonLine(tr.t, obj{"toolUseId": toolID, "sessionId": claudeSession, "askedAtMs": asked.UnixMilli(), "questions": questions}), time.Time{})
 }
+
+// rawQuestionFile writes data as the file of the call "toolu_ask".
 
 func (tr *tree) rawQuestionFile(data string) {
 	tr.t.Helper()
@@ -263,9 +272,10 @@ func TestClaudePendingQuestion(t *testing.T) {
 	})
 }
 
-// The registry decides whether anything is pending. A question file alone
-// never does: Claude Code does not run PostToolUse when the operator
-// dismisses a question (Esc), so the file can outlive the dialog.
+// The registry decides whether anything is pending: only a harness whose
+// status is "waiting" is. A question file alone never does: Claude Code does
+// not run PostToolUse when the operator dismisses a question (Esc), so the
+// file can outlive the dialog.
 func TestClaudeRegistryDecides(t *testing.T) {
 	requirePython(t)
 	for _, tc := range []struct {
@@ -274,11 +284,6 @@ func TestClaudeRegistryDecides(t *testing.T) {
 	}{
 		{"idle: answered, or dismissed with Esc", obj{"status": "idle"}},
 		{"busy", obj{"status": "busy"}},
-		{"waiting with no reason", obj{"status": "waiting"}},
-		{"waiting for a permission prompt", obj{"status": "waiting", "waitingFor": "permission prompt"}},
-		{"waiting for a goal proposal", obj{"status": "waiting", "waitingFor": "goal proposal"}},
-		{"waiting for a worker request", obj{"status": "waiting", "waitingFor": "worker request"}},
-		{"waiting for a sandbox request", obj{"status": "waiting", "waitingFor": "sandbox request"}},
 		{"idle with a leftover reason", obj{"status": "idle", "waitingFor": "input needed"}},
 		{"a status that is not a string", obj{"status": true, "waitingFor": "input needed"}},
 		{"no session id", obj{"status": "waiting", "waitingFor": "input needed", "sessionId": nil}},
@@ -312,6 +317,208 @@ func TestClaudeRegistryDecides(t *testing.T) {
 		tr.questionFile("toolu_ask", askedAt, colourQuestion())
 		wantNotPending(t, read(t, tr, "claude-code", base))
 	})
+}
+
+// The label of the wait varies by Claude Code version ("input needed" on
+// 2.1.353 and 2.1.358; "approve <tool>" for a tool dialog in some builds), so
+// a trusted question file is the question whatever the label says. Without
+// one only "input needed" is reported.
+func TestClaudeWaitingLabel(t *testing.T) {
+	requirePython(t)
+	for _, tc := range []struct {
+		name   string
+		fields obj
+		other  bool // with no question file: a wait with no text
+	}{
+		{"input needed", waiting(), true},
+		{"no label", obj{"status": "waiting"}, false},
+		{"approve the tool", obj{"status": "waiting", "waitingFor": "approve AskUserQuestion"}, false},
+		{"a permission prompt", obj{"status": "waiting", "waitingFor": "permission prompt"}, false},
+		{"a goal proposal", obj{"status": "waiting", "waitingFor": "goal proposal"}, false},
+		{"a worker request", obj{"status": "waiting", "waitingFor": "worker request"}, false},
+		{"a sandbox request", obj{"status": "waiting", "waitingFor": "sandbox request"}, false},
+		{"a label that is not a string", obj{"status": "waiting", "waitingFor": 7}, false},
+	} {
+		t.Run(tc.name+", with a question file", func(t *testing.T) {
+			tr := newTree(t, ".claude/projects")
+			tr.registryEntry(4242, base, tc.fields)
+			tr.questionFile("toolu_ask", askedAt, colourQuestion())
+			wantQuestion(t, read(t, tr, "claude-code", base), "toolu_ask")
+		})
+		t.Run(tc.name+", with no question file", func(t *testing.T) {
+			tr := newTree(t, ".claude/projects")
+			tr.registryEntry(4242, base, tc.fields)
+			doc := read(t, tr, "claude-code", base)
+			if tc.other {
+				wantOther(t, doc)
+			} else {
+				wantNotPending(t, doc)
+			}
+		})
+		t.Run(tc.name+", with a question file that is not trusted", func(t *testing.T) {
+			tr := newTree(t, ".claude/projects")
+			tr.registryEntry(4242, base, tc.fields)
+			tr.rawQuestionFile("synthetic garbage {")
+			doc := read(t, tr, "claude-code", base)
+			if tc.other {
+				wantOther(t, doc)
+			} else {
+				wantNotPending(t, doc)
+			}
+		})
+	}
+}
+
+// One response can carry several AskUserQuestion calls: every hook runs at
+// once and the terminal shows the calls in order (measured on Claude Code
+// 2.1.353). The question on screen is the trusted file asked earliest.
+func TestClaudeSeveralQuestionFiles(t *testing.T) {
+	requirePython(t)
+	second := obj{"question": "Second synthetic?"}
+	text := func(doc Document) string {
+		if len(doc.Questions) == 0 {
+			return ""
+		}
+		return doc.Questions[0].Text
+	}
+
+	t.Run("two files: the earliest, then the second once the first is answered", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		// Named so that neither directory order nor name order is the answer.
+		tr.questionFile("toolu_b_first", askedAt, colourQuestion())
+		tr.questionFile("toolu_a_second", askedAt.Add(300*time.Millisecond), second)
+		doc := read(t, tr, "claude-code", base)
+		wantQuestion(t, doc, "toolu_b_first")
+		if text(doc) != "Which synthetic colour?" || doc.AskedAt != ts(2*time.Minute) {
+			t.Fatalf("document = %+v", doc)
+		}
+		// PostToolUse removes the answered call's file; the registry does not change.
+		if err := os.Remove(filepath.Join(tr.questionDir(), "toolu_b_first.json")); err != nil {
+			t.Fatal(err)
+		}
+		doc = read(t, tr, "claude-code", base)
+		wantQuestion(t, doc, "toolu_a_second")
+		if text(doc) != "Second synthetic?" {
+			t.Fatalf("document = %+v", doc)
+		}
+		if err := os.Remove(filepath.Join(tr.questionDir(), "toolu_a_second.json")); err != nil {
+			t.Fatal(err)
+		}
+		wantOther(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("asked in the same millisecond: by name", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		tr.questionFile("toolu_b", askedAt, second)
+		tr.questionFile("toolu_a", askedAt, colourQuestion())
+		wantQuestion(t, read(t, tr, "claude-code", base), "toolu_a")
+	})
+	t.Run("an earlier file that is not trusted is passed over", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		tr.questionFile("toolu_early", askedAt.Add(-time.Second), obj{"question": 7})
+		tr.questionFile("toolu_ask", askedAt, colourQuestion())
+		wantQuestion(t, read(t, tr, "claude-code", base), "toolu_ask")
+	})
+	t.Run("only the hook's own files are looked at", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		earlier := jsonLine(t, obj{"toolUseId": "toolu_early", "sessionId": claudeSession, "askedAtMs": askedAt.Add(-time.Second).UnixMilli(), "questions": []any{second}})
+		dir := tr.questionDir()
+		// A temporary file of the hook's, names of another shape, a file
+		// whose name is not its tool-use id, a directory and a symlink.
+		mustWrite(t, filepath.Join(dir, ".question-abc123"), earlier, time.Time{})
+		mustWrite(t, filepath.Join(dir, "toolu_early.json.tmp"), earlier, time.Time{})
+		mustWrite(t, filepath.Join(dir, "toolu_early"), earlier, time.Time{})
+		mustWrite(t, filepath.Join(dir, "toolu.early.json"), earlier, time.Time{})
+		mustWrite(t, filepath.Join(dir, "toolu_renamed.json"), earlier, time.Time{})
+		mustWrite(t, filepath.Join(dir, "toolu_dir.json", "toolu_early.json"), earlier, time.Time{})
+		outside := filepath.Join(t.TempDir(), "toolu_early.json")
+		mustWrite(t, outside, earlier, time.Time{})
+		if err := os.Symlink(outside, filepath.Join(dir, "toolu_early.json")); err != nil {
+			t.Fatal(err)
+		}
+		wantOther(t, read(t, tr, "claude-code", base))
+		tr.questionFile("toolu_ask", askedAt, colourQuestion())
+		wantQuestion(t, read(t, tr, "claude-code", base), "toolu_ask")
+	})
+	t.Run("the number of files is bounded", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		for i := 0; i < 16; i++ {
+			tr.questionFile(fmt.Sprintf("toolu_%02d", 20-i), askedAt.Add(time.Duration(i)*time.Millisecond), colourQuestion())
+		}
+		wantQuestion(t, read(t, tr, "claude-code", base), "toolu_20")
+		// One more than a session can have open: none is trusted.
+		tr.questionFile("toolu_99", askedAt.Add(time.Second), colourQuestion())
+		wantOther(t, read(t, tr, "claude-code", base))
+	})
+}
+
+// A question file is matched to the wait the registry reports: one asked
+// more than 10 s before the registry's statusUpdatedAt belongs to an earlier
+// wait. Measured on Claude Code 2.1.353: askedAtMs is 17-20 ms before
+// statusUpdatedAt for a single question and about 300 ms after it for the
+// second of two parallel calls.
+func TestClaudeQuestionOlderThanTheWait(t *testing.T) {
+	requirePython(t)
+	status := base.Add(5 * time.Minute)
+	waitingSince := func(statusUpdatedAt any) obj {
+		return obj{"status": "waiting", "waitingFor": "input needed", "statusUpdatedAt": statusUpdatedAt}
+	}
+	for _, tc := range []struct {
+		name  string
+		asked time.Duration // relative to statusUpdatedAt
+		want  bool
+	}{
+		{"20 ms before the status change", -20 * time.Millisecond, true},
+		{"300 ms after it", 300 * time.Millisecond, true},
+		{"exactly 10 s before it", -10 * time.Second, true},
+		{"just over 10 s before it", -10*time.Second - time.Millisecond, false},
+		{"minutes before it", -3 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newTree(t, ".claude/projects")
+			tr.registryEntry(4242, base, waitingSince(status.UnixMilli()))
+			tr.questionFile("toolu_ask", status.Add(tc.asked), colourQuestion())
+			doc := read(t, tr, "claude-code", base)
+			if tc.want {
+				wantQuestion(t, doc, "toolu_ask")
+			} else {
+				wantOther(t, doc)
+			}
+		})
+	}
+	t.Run("an old file under another label is not pending", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": status.UnixMilli()})
+		tr.questionFile("toolu_ask", askedAt, colourQuestion())
+		wantNotPending(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("an old file is passed over for one of this wait", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waitingSince(status.UnixMilli()))
+		tr.questionFile("toolu_old", askedAt, colourQuestion())
+		tr.questionFile("toolu_new", status.Add(-20*time.Millisecond), colourQuestion())
+		wantQuestion(t, read(t, tr, "claude-code", base), "toolu_new")
+	})
+	for name, value := range map[string]any{
+		"missing":      nil,
+		"a string":     ts(5 * time.Minute),
+		"a boolean":    true,
+		"fractional":   float64(status.UnixMilli()) + 0.5,
+		"in seconds":   status.Unix(),
+		"zero":         0,
+		"far too late": int64(1) << 60,
+	} {
+		t.Run("the guard is skipped when statusUpdatedAt is "+name, func(t *testing.T) {
+			tr := newTree(t, ".claude/projects")
+			tr.registryEntry(4242, base, waitingSince(value))
+			tr.questionFile("toolu_ask", askedAt, colourQuestion())
+			wantQuestion(t, read(t, tr, "claude-code", base), "toolu_ask")
+		})
+	}
 }
 
 // The session JSONL is not a source any more: Claude Code often writes the
@@ -373,7 +580,13 @@ func TestClaudeWaitingWithoutAUsableQuestionFile(t *testing.T) {
 	t.Run("no file for the session", func(t *testing.T) {
 		tr := newTree(t, ".claude/projects")
 		tr.registryEntry(4242, base, waiting())
-		mustWrite(t, filepath.Join(filepath.Dir(tr.questionPath()), "99999999-2222-3333-4444-555555555555.json"), file(obj{"sessionId": "99999999-2222-3333-4444-555555555555"}), time.Time{})
+		mustWrite(t, filepath.Join(filepath.Dir(tr.questionDir()), "99999999-2222-3333-4444-555555555555", "toolu_ask.json"), file(obj{"sessionId": "99999999-2222-3333-4444-555555555555"}), time.Time{})
+		wantOther(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("a file of the layout with one file per session", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		mustWrite(t, tr.questionDir()+".json", file(nil), time.Time{})
 		wantOther(t, read(t, tr, "claude-code", base))
 	})
 
@@ -385,6 +598,7 @@ func TestClaudeWaitingWithoutAUsableQuestionFile(t *testing.T) {
 		{"another session's file under this name", file(obj{"sessionId": "99999999-2222-3333-4444-555555555555"})},
 		{"no session id", file(obj{"sessionId": nil})},
 		{"no tool use id", file(obj{"toolUseId": nil})},
+		{"another call's tool use id under this name", file(obj{"toolUseId": "toolu_other"})},
 		{"an empty tool use id", file(obj{"toolUseId": ""})},
 		{"a tool use id with unexpected characters", file(obj{"toolUseId": "toolu/../ask"})},
 		{"a tool use id that is not a string", file(obj{"toolUseId": []any{"toolu_ask"}})},
@@ -433,8 +647,19 @@ func TestClaudeWaitingWithoutAUsableQuestionFile(t *testing.T) {
 		tr := newTree(t, ".claude/projects")
 		tr.registryEntry(4242, base, waiting())
 		outside := t.TempDir()
-		mustWrite(t, filepath.Join(outside, claudeSession+".json"), file(nil), time.Time{})
-		if err := os.Symlink(outside, filepath.Dir(tr.questionPath())); err != nil {
+		mustWrite(t, filepath.Join(outside, claudeSession, "toolu_ask.json"), file(nil), time.Time{})
+		if err := os.Symlink(outside, filepath.Dir(tr.questionDir())); err != nil {
+			t.Fatal(err)
+		}
+		wantOther(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("a symlinked session directory is refused", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, waiting())
+		outside := t.TempDir()
+		mustWrite(t, filepath.Join(outside, "toolu_ask.json"), file(nil), time.Time{})
+		mustMkdir(t, filepath.Dir(tr.questionDir()))
+		if err := os.Symlink(outside, tr.questionDir()); err != nil {
 			t.Fatal(err)
 		}
 		wantOther(t, read(t, tr, "claude-code", base))
@@ -592,7 +817,7 @@ func TestClaudeHookAndReaderTogether(t *testing.T) {
 		t.Helper()
 		payload["session_id"] = claudeSession
 		cmd := exec.Command(Interpreter, "-I", "-B", hookScript, mode)
-		cmd.Env = []string{"HOME=" + filepath.Dir(tr.claudeHome()), "CLAUDE_CONFIG_DIR=" + tr.claudeHome(), "PATH=" + os.Getenv("PATH")}
+		cmd.Env = []string{"HOME=" + filepath.Dir(tr.claudeHome()), "PATH=" + os.Getenv("PATH")}
 		cmd.Stdin = strings.NewReader(jsonLine(t, payload))
 		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
 			t.Fatalf("hook %s: %v, output %q", mode, err, out)
@@ -613,7 +838,7 @@ func TestClaudeHookAndReaderTogether(t *testing.T) {
 
 	// Dismissed with Esc: no PostToolUse, the registry goes idle.
 	tr.registryEntry(4242, started, nil)
-	if _, err := os.Lstat(tr.questionPath()); err != nil {
+	if _, err := os.Lstat(filepath.Join(tr.questionDir(), "toolu_first.json")); err != nil {
 		t.Fatalf("fixture: the dismissed question's file should still be there: %v", err)
 	}
 	wantNotPending(t, read(t, tr, "claude-code", started))
@@ -635,6 +860,17 @@ func TestClaudeHookAndReaderTogether(t *testing.T) {
 	hook("pre", ask("toolu_third"))
 	hook("stop", obj{"hook_event_name": "Stop"})
 	tr.registryEntry(4242, started, waiting())
+	wantOther(t, read(t, tr, "claude-code", started))
+
+	// Two calls in one response: both hooks run before the first dialog is
+	// answered. The first is on screen, then the second.
+	hook("pre", ask("toolu_z_fourth"))
+	time.Sleep(5 * time.Millisecond)
+	hook("pre", ask("toolu_a_fifth"))
+	wantQuestion(t, read(t, tr, "claude-code", started), "toolu_z_fourth")
+	hook("post", obj{"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_z_fourth"})
+	wantQuestion(t, read(t, tr, "claude-code", started), "toolu_a_fifth")
+	hook("post", obj{"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_a_fifth"})
 	wantOther(t, read(t, tr, "claude-code", started))
 }
 

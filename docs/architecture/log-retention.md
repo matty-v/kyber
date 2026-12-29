@@ -656,9 +656,13 @@ case in which it cannot be certain the harness is still waiting is
 
 - *Claude Code: is it waiting.* The harness process keeps its own state in
   Claude Code's per-process registry (`<claude home>/sessions/<pid>.json`):
-  `status: "waiting"` with `waitingFor: "input needed"` while a question
-  dialog is open, `idle` once it is answered or dismissed (verified on
-  2.1.353 and 2.1.358). Among the entries the subagent reader already trusts
+  `status: "waiting"` while a dialog is open, `idle` once it is answered or
+  dismissed. The `waitingFor` label varies by Claude Code version: on 2.1.353
+  and 2.1.358 it was observed as `"input needed"` while `AskUserQuestion` is
+  open; other versions (the fleet default, 2.1.330, among them) are
+  unverified, and in some builds a tool dialog is labelled `approve <tool>`
+  with `input needed` a fall-through. So the label alone does not decide (see
+  *the answer* below). Among the entries the subagent reader already trusts
   for the harness start time (interactive, `cli`, tmux-hosted, with a usable
   `startedAt`), only those of a process started in this container count
   (`startedAt` not before the container's start; older files are leftovers of
@@ -666,9 +670,9 @@ case in which it cannot be certain the harness is still waiting is
   process of that session is the live one. If they name different sessions,
   carry no usable session id, or the container's start time is unknown, the
   reader cannot tell which process the terminal shows and answers not
-  pending. Anything but `waiting` / `input needed` is not pending. The other
-  `waitingFor` values (`permission prompt`, `goal proposal`,
-  `worker request`, `sandbox request`) are not reported; that is future work.
+  pending. Any status but `waiting` is not pending. A wait that is not a
+  question (`permission prompt`, `goal proposal`, `worker request`,
+  `sandbox request`) is not reported; that is future work.
 - *Claude Code: which question.* The session JSONL is **not** read. Claude
   Code often writes the `AskUserQuestion` record there only once the question
   has been answered (2 of 5 on a real agent), so a reader of that file misses
@@ -676,28 +680,54 @@ case in which it cannot be certain the harness is still waiting is
   (`images/claude-code/pending-question-hook.py`, installed as
   `/usr/local/bin/kyber-claude-question`; `start-claude.sh` registers it with
   a 2 s timeout). On `PreToolUse` for `AskUserQuestion` it writes
-  `<claude home>/kyber-pending-question/<session id>.json`
+  `~/.claude/kyber-pending-question/<session id>/<tool use id>.json`
   (`{toolUseId, sessionId, askedAtMs, questions}`, bounded as below, temp file
-  plus rename, mode 0600 in a 0700 directory). The file is removed on
-  `PostToolUse` for `AskUserQuestion` (answered); on `UserPromptSubmit` and
-  `Stop`, because Claude Code runs no `PostToolUse` when the operator
-  dismisses the question with Esc; and the whole directory is removed
-  whenever `start-claude.sh` starts a harness (boot, the restart-session
-  script after it kills the old session, and the watchdog's fallback launch).
-  The directory sits beside the registry because the reader already derives
-  `<claude home>` from each of the tailer's three projects roots. The hook
-  prints nothing, returns no decision and always exits 0: it cannot block,
-  change or answer the call. The reader opens the session's file like every
-  other file (regular file, no link followed, 512 KiB ceiling) and trusts it
-  only if it names the same session, carries a valid tool-use id and was
-  written after the live harness process started.
-- *Claude Code: the answer.* Waiting with a trusted file is
-  `kind: "question"` with the tool-use id. Waiting without one (no file, an
-  unreadable or out-of-bounds one, or one older than the live process) is
+  plus rename, mode 0600 in 0700 directories). It is one file per call, not
+  per session: measured on 2.1.353, two `AskUserQuestion` calls in one
+  response run both `PreToolUse` hooks at once (the second about 300 ms after
+  the first), the terminal shows the first call's question, and the second
+  only once the first is answered. `PostToolUse` for `AskUserQuestion`
+  (answered) removes that call's file only. `UserPromptSubmit` and `Stop`
+  remove the session's directory (every call's file and any temp file left
+  behind), because Claude Code runs no `PostToolUse` when the operator
+  dismisses the question with Esc. The whole directory is removed whenever
+  `start-claude.sh` starts a harness (boot, the restart-session script after
+  it kills the old session, and the watchdog's fallback launch). A stale
+  question is worse than a dropped one, so removing comes first: a payload
+  that is over the hook's size ceiling, is not JSON or names no usable
+  session removes every session's files, and a question the hook cannot keep
+  removes the session's directory. The directory sits beside the registry
+  because the reader already derives `<claude home>` from each of the
+  tailer's three projects roots; it is always `$HOME/.claude`. Kyber never
+  sets `CLAUDE_CONFIG_DIR`, and the hook, the clears in `start-claude.sh` and
+  the reader all ignore it. The hook prints nothing, returns no decision and
+  always exits 0: it cannot block, change or answer the call. Each of the
+  four registered commands is `sh -c '[ -x <helper> ] && exec <helper>
+  <mode>; exit 0'`, so on an image without the helper (a rollback; the
+  settings file outlives the image) the hook is a silent no-op.
+- *Claude Code: which file.* The reader looks only at names of the hook's own
+  shape in the session's directory (`<tool use id>.json`; not temp files,
+  directories or anything else), opens each like every other file (regular
+  file, no link followed, 512 KiB ceiling), and does not trust a directory
+  holding more than 16 of them. A file is trusted only if it names the same
+  session and its own tool-use id, was written after the live harness process
+  started, and is not older than the wait it is matched to:
+  `askedAtMs >= statusUpdatedAt - 10 s`. Measured on 2.1.353, the hook's
+  `askedAtMs` was 17–20 ms before the registry's `statusUpdatedAt` for a
+  single question and about 300 ms after it for the second of two parallel
+  calls, and `statusUpdatedAt` did not change when the first of the two was
+  answered. With no usable `statusUpdatedAt` that comparison is skipped. Of
+  the trusted files the one asked earliest is the question on screen (ties
+  by name), so once the first of two is answered the second is reported.
+- *Claude Code: the answer.* `status: "waiting"` (whatever `waitingFor` says)
+  with a trusted file is `kind: "question"` with the tool-use id.
+  `waitingFor: "input needed"` without one (no file, an unreadable or
+  out-of-bounds one, one older than the live process or than the wait) is
   `kind: "other"`: `pending: true`, id `wait-<session id>`, no questions and
-  no `askedAt`. The console then shows "Open the terminal to see it." A file
-  while the registry does not say waiting (a dismissed question before the
-  next prompt) is not pending.
+  no `askedAt`. The console then shows "Open the terminal to see it." Any
+  other label without a trusted file is not pending, and so is a file while
+  the registry does not say waiting (a dismissed question before the next
+  prompt).
 - *Codex (not served yet).* The active session is the newest
   `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
   three root variables at `.codex/sessions` for a Codex agent. The last
@@ -738,9 +768,11 @@ reader, its stderr), and writes nothing from it to the audit record, a
 Kubernetes Event or the Agent resource. The reader writes nothing in the pod.
 
 **Where the question text is held.** For Claude Code the question text is
-held on the agent's own disk only while the dialog is open (until the answer,
-the next prompt, the end of the turn or the next harness start), in a 0600
-file next to the conversation file that holds the same text, and it reaches
+held on the agent's own disk in a 0600 file next to the conversation file
+that holds the same text. The file is removed when the question is answered,
+at the next prompt, at the end of the turn and at harness start. It is not
+removed at the moment the operator dismisses a question: after that it can
+remain on the agent's own disk until the next of those. It reaches
 the platform only through the audited `transcripts:read` route above. The
 hook that writes it sends nothing anywhere, and it is separate from the
 native activity helper, which stays content-free

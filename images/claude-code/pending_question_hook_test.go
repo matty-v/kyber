@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// These tests run the real hook script with python3 against a temporary
-// Claude config directory. Every payload is synthetic: the shape mirrors a
+// These tests run the real hook script with python3 against a temporary home
+// directory. Every payload is synthetic: the shape mirrors a
 // Claude Code 2.1.358 PreToolUse payload, the content is invented.
 
 const questionHookSession = "11111111-2222-3333-4444-555555555555"
@@ -36,7 +36,8 @@ func syntheticQuestion() hookObj {
 }
 
 // runQuestionHook runs the hook with stdin and fails unless it exits 0 and
-// writes nothing to stdout or stderr.
+// writes nothing to stdout or stderr. The hook always uses $HOME/.claude:
+// CLAUDE_CONFIG_DIR names a directory it must leave alone.
 func runQuestionHook(t *testing.T, config, mode string, stdin []byte) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -47,12 +48,16 @@ func runQuestionHook(t *testing.T, config, mode string, stdin []byte) {
 		args = append(args, mode)
 	}
 	cmd := exec.Command("python3", args...)
-	cmd.Env = []string{"HOME=" + filepath.Dir(config), "CLAUDE_CONFIG_DIR=" + config, "PATH=" + os.Getenv("PATH")}
+	elsewhere := filepath.Join(filepath.Dir(config), "elsewhere")
+	cmd.Env = []string{"HOME=" + filepath.Dir(config), "CLAUDE_CONFIG_DIR=" + elsewhere, "PATH=" + os.Getenv("PATH")}
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("hook exited with %v", err)
+	}
+	if _, err := os.Lstat(elsewhere); !os.IsNotExist(err) {
+		t.Fatalf("the hook used CLAUDE_CONFIG_DIR (err=%v)", err)
 	}
 	if stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("hook wrote stdout=%q stderr=%q; it must be silent", stdout.String(), stderr.String())
@@ -68,13 +73,39 @@ func hookJSON(t *testing.T, payload any) []byte {
 	return data
 }
 
+// newQuestionConfig returns a new $HOME/.claude and the file the hook keeps
+// questionHookPayload's call in: <session id>/<tool use id>.json.
 func newQuestionConfig(t *testing.T) (config, file string) {
 	t.Helper()
 	config = filepath.Join(t.TempDir(), ".claude")
 	if err := os.MkdirAll(config, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return config, filepath.Join(config, "kyber-pending-question", questionHookSession+".json")
+	return config, filepath.Join(config, "kyber-pending-question", questionHookSession, "toolu_01SyntheticAsk.json")
+}
+
+// plantQuestionFile writes a file the hook did not write, creating its
+// directories.
+func plantQuestionFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"synthetic":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantEntries(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, _ := os.ReadDir(dir)
+	got := []string{}
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("%s holds %v, want %v", dir, got, want)
+	}
 }
 
 type questionFile struct {
@@ -107,15 +138,14 @@ func readQuestionFile(t *testing.T, path string) questionFile {
 	return doc
 }
 
+// wantNoQuestionFile: the session keeps no question (its directory is empty
+// or gone).
 func wantNoQuestionFile(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("question file exists (err=%v)", err)
 	}
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	if len(entries) != 0 {
-		t.Fatalf("the question directory is not empty: %v", entries)
-	}
+	wantEntries(t, filepath.Dir(path))
 }
 
 func TestPendingQuestionHookWritesAndRemoves(t *testing.T) {
@@ -131,7 +161,7 @@ func TestPendingQuestionHookWritesAndRemoves(t *testing.T) {
 		len(doc.Questions[0].Options) != 2 || doc.Questions[0].Options[1].Label != "Plum" || doc.Questions[0].Options[1].Description != "Pick plum" {
 		t.Fatalf("questions = %+v", doc.Questions)
 	}
-	for path, want := range map[string]os.FileMode{file: 0o600, filepath.Dir(file): 0o700} {
+	for path, want := range map[string]os.FileMode{file: 0o600, filepath.Dir(file): 0o700, filepath.Dir(filepath.Dir(file)): 0o700} {
 		info, err := os.Lstat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -140,37 +170,113 @@ func TestPendingQuestionHookWritesAndRemoves(t *testing.T) {
 			t.Errorf("%s has mode %v, want %v", path, info.Mode().Perm(), want)
 		}
 	}
-	if entries, _ := os.ReadDir(filepath.Dir(file)); len(entries) != 1 {
-		t.Fatalf("a temporary file was left behind: %v", entries)
-	}
+	wantEntries(t, filepath.Dir(file), "toolu_01SyntheticAsk.json") // no temporary file left
 
-	// A second question of the session replaces the first: one file.
+	// A second call of the same response is a second file: the first is the
+	// question on screen until it is answered.
 	second := questionHookPayload("PreToolUse", "AskUserQuestion", hookObj{"question": "Second synthetic?"})
 	second["tool_use_id"] = "toolu_02SyntheticAsk"
 	runQuestionHook(t, config, "pre", hookJSON(t, second))
-	if doc := readQuestionFile(t, file); doc.ToolUseID != "toolu_02SyntheticAsk" || doc.Questions[0].Question != "Second synthetic?" || doc.Questions[0].Options == nil {
+	secondFile := filepath.Join(filepath.Dir(file), "toolu_02SyntheticAsk.json")
+	if doc := readQuestionFile(t, secondFile); doc.ToolUseID != "toolu_02SyntheticAsk" || doc.Questions[0].Question != "Second synthetic?" || doc.Questions[0].Options == nil {
 		t.Fatalf("file = %+v", doc)
 	}
+	if doc := readQuestionFile(t, file); doc.ToolUseID != "toolu_01SyntheticAsk" {
+		t.Fatalf("the first call's file was overwritten: %+v", doc)
+	}
 
+	// Answering the first removes only the first.
 	runQuestionHook(t, config, "post", hookJSON(t, questionHookPayload("PostToolUse", "AskUserQuestion", syntheticQuestion())))
-	wantNoQuestionFile(t, file)
+	wantEntries(t, filepath.Dir(file), "toolu_02SyntheticAsk.json")
 	// Removing what is not there is not an error.
 	runQuestionHook(t, config, "post", hookJSON(t, questionHookPayload("PostToolUse", "AskUserQuestion", syntheticQuestion())))
+	wantEntries(t, filepath.Dir(file), "toolu_02SyntheticAsk.json")
+	second["hook_event_name"] = "PostToolUse"
+	runQuestionHook(t, config, "post", hookJSON(t, second))
+	wantNoQuestionFile(t, secondFile)
+
+	// A PostToolUse that does not say which call was answered keeps none.
+	runQuestionHook(t, config, "pre", hookJSON(t, questionHookPayload("PreToolUse", "AskUserQuestion", syntheticQuestion())))
+	unnamed := questionHookPayload("PostToolUse", "AskUserQuestion", syntheticQuestion())
+	delete(unnamed, "tool_use_id")
+	runQuestionHook(t, config, "post", hookJSON(t, unnamed))
+	wantNoQuestionFile(t, file)
 }
 
 // PostToolUse does not run when the operator dismisses the question, so the
-// next prompt and the end of the turn remove the file as well.
+// next prompt and the end of the turn remove the session's directory: every
+// call's file and any temporary file a killed hook left. Another session's
+// questions stay.
 func TestPendingQuestionHookPromptAndStopRemove(t *testing.T) {
+	const otherSession = "99999999-2222-3333-4444-555555555555"
 	for mode, event := range map[string]string{"prompt": "UserPromptSubmit", "stop": "Stop"} {
 		t.Run(mode, func(t *testing.T) {
 			config, file := newQuestionConfig(t)
+			directory := filepath.Dir(filepath.Dir(file))
 			runQuestionHook(t, config, "pre", hookJSON(t, questionHookPayload("PreToolUse", "AskUserQuestion", syntheticQuestion())))
-			readQuestionFile(t, file)
+			second := questionHookPayload("PreToolUse", "AskUserQuestion", syntheticQuestion())
+			second["tool_use_id"] = "toolu_02SyntheticAsk"
+			runQuestionHook(t, config, "pre", hookJSON(t, second))
+			plantQuestionFile(t, filepath.Join(filepath.Dir(file), ".question-leftover"))
+			plantQuestionFile(t, filepath.Join(directory, ".question-leftover"))
+			plantQuestionFile(t, filepath.Join(directory, otherSession, "toolu_other.json"))
+			wantEntries(t, filepath.Dir(file), ".question-leftover", "toolu_01SyntheticAsk.json", "toolu_02SyntheticAsk.json")
+
 			payload := questionHookPayload(event, "")
 			payload["prompt"] = "synthetic prompt"
 			runQuestionHook(t, config, mode, hookJSON(t, payload))
-			wantNoQuestionFile(t, file)
+			wantEntries(t, directory, otherSession)
+			wantEntries(t, filepath.Join(directory, otherSession), "toolu_other.json")
 		})
+	}
+}
+
+// A payload the hook cannot use (over the size ceiling, not JSON, no usable
+// session id) cannot say whose question it is about. A stale question is
+// worse than a dropped one: every session's questions are removed, in every
+// mode, and nothing is written.
+func TestPendingQuestionHookUnusablePayloadRemovesEverything(t *testing.T) {
+	oversize := func(event, tool string) []byte {
+		payload := questionHookPayload(event, tool, syntheticQuestion())
+		payload["padding"] = strings.Repeat("x", 5<<20)
+		return hookJSON(t, payload)
+	}
+	noSession := func(event, tool string) []byte {
+		payload := questionHookPayload(event, tool, syntheticQuestion())
+		payload["session_id"] = "../escape"
+		return hookJSON(t, payload)
+	}
+	for _, mode := range []struct{ mode, event, tool string }{
+		{"pre", "PreToolUse", "AskUserQuestion"},
+		{"post", "PostToolUse", "AskUserQuestion"},
+		{"prompt", "UserPromptSubmit", ""},
+		{"stop", "Stop", ""},
+	} {
+		for name, stdin := range map[string][]byte{
+			"a payload over the size ceiling": oversize(mode.event, mode.tool),
+			"not JSON":                        []byte("synthetic garbage {"),
+			"empty stdin":                     nil,
+			"a JSON list":                     []byte(`[1,2]`),
+			"no usable session id":            noSession(mode.event, mode.tool),
+		} {
+			t.Run(mode.mode+"/"+name, func(t *testing.T) {
+				config, file := newQuestionConfig(t)
+				directory := filepath.Dir(filepath.Dir(file))
+				outside := filepath.Join(t.TempDir(), "kept.json")
+				plantQuestionFile(t, outside)
+				plantQuestionFile(t, file)
+				plantQuestionFile(t, filepath.Join(directory, "99999999-2222-3333-4444-555555555555", "toolu_other.json"))
+				plantQuestionFile(t, filepath.Join(directory, ".question-leftover"))
+				if err := os.Symlink(filepath.Dir(outside), filepath.Join(directory, "linked-session")); err != nil {
+					t.Fatal(err)
+				}
+				runQuestionHook(t, config, mode.mode, stdin)
+				wantEntries(t, directory)
+				if _, err := os.Lstat(outside); err != nil {
+					t.Fatalf("the hook removed through a symlink: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -265,22 +371,35 @@ func TestPendingQuestionHookBounds(t *testing.T) {
 			config, file := newQuestionConfig(t)
 			// An earlier question of the session is on disk.
 			runQuestionHook(t, config, "pre", hookJSON(t, questionHookPayload("PreToolUse", "AskUserQuestion", syntheticQuestion())))
-			runQuestionHook(t, config, "pre", hookJSON(t, questionHookPayload("PreToolUse", "AskUserQuestion", questions...)))
-			// Not kept in part, and the earlier one is not left to stand in for it.
-			wantNoQuestionFile(t, file)
+			refused := questionHookPayload("PreToolUse", "AskUserQuestion", questions...)
+			refused["tool_use_id"] = "toolu_02SyntheticAsk"
+			runQuestionHook(t, config, "pre", hookJSON(t, refused))
+			// Not kept in part, and the earlier one is not left to stand in
+			// for it: nothing of the session is left behind.
+			wantEntries(t, filepath.Dir(filepath.Dir(file)))
 		})
 	}
 }
 
 func TestPendingQuestionHookRefusesALinkedDirectory(t *testing.T) {
-	config, file := newQuestionConfig(t)
-	elsewhere := t.TempDir()
-	if err := os.Symlink(elsewhere, filepath.Dir(file)); err != nil {
-		t.Fatal(err)
-	}
-	runQuestionHook(t, config, "pre", hookJSON(t, questionHookPayload("PreToolUse", "AskUserQuestion", syntheticQuestion())))
-	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
-		t.Fatalf("the hook wrote through a symlink: %v", entries)
+	for name, link := range map[string]func(file string) string{
+		"the question directory": func(file string) string { return filepath.Dir(filepath.Dir(file)) },
+		"the session directory":  func(file string) string { return filepath.Dir(file) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			config, file := newQuestionConfig(t)
+			elsewhere := t.TempDir()
+			if err := os.MkdirAll(filepath.Dir(link(file)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, link(file)); err != nil {
+				t.Fatal(err)
+			}
+			runQuestionHook(t, config, "pre", hookJSON(t, questionHookPayload("PreToolUse", "AskUserQuestion", syntheticQuestion())))
+			if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+				t.Fatalf("the hook wrote through a symlink: %v", entries)
+			}
+		})
 	}
 }
 

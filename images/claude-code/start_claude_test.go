@@ -3600,15 +3600,21 @@ func TestStartClaudeNativeActivityQualificationGate(t *testing.T) {
 }
 
 // The pending-question hooks (MAT-259): one write hook and three clearing
-// hooks, each registered once across boots, and the question a dead harness
-// left behind removed before the next one starts.
+// hooks, each registered once across boots, and the questions a dead harness
+// left behind removed before the next one starts. settings.json outlives the
+// image, so each command does nothing, silently, when the helper is gone.
 func TestStartClaudeRegistersPendingQuestionHooks(t *testing.T) {
 	home := t.TempDir()
 	helper := filepath.Join(home, "question-helper")
-	if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	ran := filepath.Join(home, "question-helper-ran")
+	// Stands in for the helper: records its argument and its stdin.
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\nprintf '%s:%s\\n' \"$1\" \"$(cat)\" >> '"+ran+"'\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(home, ".claude", "kyber-pending-question", "11111111-2222-3333-4444-555555555555.json")
+	command := func(mode string) string {
+		return "sh -c '[ -x " + helper + " ] && exec " + helper + " " + mode + "; exit 0'"
+	}
+	stale := filepath.Join(home, ".claude", "kyber-pending-question", "11111111-2222-3333-4444-555555555555", "toolu_stale.json")
 	for i := 0; i < 2; i++ {
 		if err := os.MkdirAll(filepath.Dir(stale), 0700); err != nil {
 			t.Fatal(err)
@@ -3650,7 +3656,7 @@ func TestStartClaudeRegistersPendingQuestionHooks(t *testing.T) {
 		found := 0
 		for _, entry := range settings.Hooks[want.event] {
 			for _, hook := range entry.Hooks {
-				if hook.Command != helper+" "+want.mode {
+				if hook.Command != command(want.mode) {
 					continue
 				}
 				found++
@@ -3663,8 +3669,47 @@ func TestStartClaudeRegistersPendingQuestionHooks(t *testing.T) {
 			t.Errorf("%s: %d registrations of %q after two boots, want 1:\n%s", want.event, found, want.mode, data)
 		}
 	}
-	if strings.Count(string(data), helper) != 4 {
+	if strings.Count(string(data), helper) != 8 {
 		t.Errorf("the hook is registered for an event it should not be:\n%s", data)
+	}
+
+	// Claude Code runs a hook command with a shell and the payload on stdin.
+	runHook := func(mode string) {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", command(mode))
+		cmd.Stdin = strings.NewReader("synthetic payload")
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("%s hook command: %v, output %q", mode, err, out)
+		}
+	}
+	modes := []string{"pre", "post", "prompt", "stop"}
+	for i, mode := range modes {
+		runHook(mode)
+		for j, other := range modes {
+			if i != j && strings.Contains(command(other), command(mode)) {
+				t.Errorf("the %s command is part of the %s command: registration is idempotent by substring", mode, other)
+			}
+		}
+	}
+	if got, _ := os.ReadFile(ran); string(got) != "pre:synthetic payload\npost:synthetic payload\nprompt:synthetic payload\nstop:synthetic payload\n" {
+		t.Fatalf("the registered commands did not run the helper with its mode and stdin: %q", got)
+	}
+	// An image rollback: the helper is not executable, then missing. Each
+	// command is a silent no-op that exits 0.
+	if err := os.Chmod(helper, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range modes {
+		runHook(mode)
+	}
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range modes {
+		runHook(mode)
+	}
+	if got, _ := os.ReadFile(ran); strings.Count(string(got), "\n") != 4 {
+		t.Fatalf("a helper that is not executable was run: %q", got)
 	}
 
 	t.Run("no helper in the image", func(t *testing.T) {

@@ -1,27 +1,42 @@
 #!/usr/bin/python3
-"""Keep the question Claude Code is asking its operator in one small file.
+"""Keep each question Claude Code is asking its operator in one small file.
 
 Installed as /usr/local/bin/kyber-claude-question and registered by
 start-claude.sh as a command hook. Claude Code passes the hook payload on
 stdin; the single argument names the event the registration is for:
 
-  pre     PreToolUse, matcher AskUserQuestion: write the session's file
-  post    PostToolUse, matcher AskUserQuestion: remove it (answered)
-  prompt  UserPromptSubmit: remove it
-  stop    Stop: remove it
+  pre     PreToolUse, matcher AskUserQuestion: write the call's file
+  post    PostToolUse, matcher AskUserQuestion: remove the call's file
+          (answered)
+  prompt  UserPromptSubmit: remove the session's directory
+  stop    Stop: remove the session's directory
 
 Claude Code does not run PostToolUse when the operator dismisses the question
-(Esc), so the next prompt and the end of the turn remove the file as well.
+(Esc), so the next prompt and the end of the turn remove the session's files
+as well.
 
-The file is <claude config dir>/kyber-pending-question/<session id>.json:
+One file per question, not per session. Measured on Claude Code 2.1.353: when
+one response carries two AskUserQuestion calls, both PreToolUse hooks run at
+once (the second about 300 ms after the first), the terminal shows the first
+call's question, and the second is shown once the first is answered. The file
+is ~/.claude/kyber-pending-question/<session id>/<tool use id>.json:
 
   {"toolUseId", "sessionId", "askedAtMs", "questions": [{"question",
    "header"?, "options": [{"label", "description"?}], "multiSelect"}]}
 
 It sits beside Claude Code's own session registry and conversation files, on
-the agent's own disk, mode 0600 in a 0700 directory. The pending-question
+the agent's own disk, mode 0600 in 0700 directories. The pending-question
 reader (pkg/pendingquestion/question.py) reads it through the transcript
-tailer's read-only mount and applies the same bounds again.
+tailer's read-only mount and applies the same bounds again. The directory is
+always the one under $HOME/.claude: Kyber never sets CLAUDE_CONFIG_DIR, and
+both the reader and start-claude.sh's clears look only there, so this hook
+does not honour that variable either.
+
+A stale question is worse than a dropped one. Removing comes before
+everything else that can be skipped: a payload that is over the size ceiling,
+is not JSON or names no usable session cannot say whose question it is about,
+so everything under the question directory is removed; a question this hook
+cannot keep removes the session's directory.
 
 This hook can only observe. It prints nothing, returns no decision and always
 exits 0, so it cannot block, change or answer the tool call. Every failure is
@@ -30,12 +45,14 @@ silent: the reader then reports a wait without the question's text.
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import tempfile
 import time
 
 DIRECTORY = "kyber-pending-question"
+TEMPORARY_PREFIX = ".question-"
 QUESTION_TOOL = "AskUserQuestion"
 EVENTS = {"pre": "PreToolUse", "post": "PostToolUse", "prompt": "UserPromptSubmit", "stop": "Stop"}
 PAYLOAD_BYTES = 4 * 1024 * 1024
@@ -107,11 +124,9 @@ def bounded_questions(raw):
     return out
 
 
-def question_directory():
-    """The 0700 directory, created when missing, or None when what is there
-    is not a directory of this user's."""
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-    path = os.path.join(config, DIRECTORY)
+def private_directory(path):
+    """The 0700 directory at path, created when missing, or None when what is
+    there is not a directory of this user's."""
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
@@ -125,14 +140,27 @@ def question_directory():
 
 
 def remove(path):
+    """Remove a file, or a directory and what it holds. A link is unlinked,
+    never followed."""
     try:
-        os.unlink(path)
-    except FileNotFoundError:
+        if stat.S_ISDIR(os.lstat(path).st_mode):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+    except OSError:
         pass
 
 
+def remove_all(directory, prefix=""):
+    """Remove every entry of the question directory whose name starts with
+    prefix: with none, every session's questions."""
+    for name in os.listdir(directory):
+        if name.startswith(prefix):
+            remove(os.path.join(directory, name))
+
+
 def write(path, body):
-    fd, temporary = tempfile.mkstemp(prefix=".question-", dir=os.path.dirname(path))  # created 0600
+    fd, temporary = tempfile.mkstemp(prefix=TEMPORARY_PREFIX, dir=os.path.dirname(path))  # created 0600
     try:
         with os.fdopen(fd, "w") as handle:
             json.dump(body, handle)
@@ -142,34 +170,53 @@ def write(path, body):
             os.unlink(temporary)
 
 
+def read_payload():
+    """The hook payload, or None when it is over the size ceiling or is not a
+    JSON object."""
+    try:
+        raw = sys.stdin.buffer.read(PAYLOAD_BYTES + 1)
+        payload = json.loads(raw) if len(raw) <= PAYLOAD_BYTES else None
+    except Exception:  # noqa: BLE001 - whatever went wrong, there is no payload
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def main(argv):
     if len(argv) != 1 or argv[0] not in EVENTS:
         return
     mode = argv[0]
-    raw = sys.stdin.buffer.read(PAYLOAD_BYTES + 1)
-    if len(raw) > PAYLOAD_BYTES:
-        return
-    payload = json.loads(raw)
-    if not isinstance(payload, dict) or payload.get("hook_event_name") != EVENTS[mode]:
-        return
-    if mode in ("pre", "post") and payload.get("tool_name") != QUESTION_TOOL:
-        return
-    session = payload.get("session_id")
-    if not isinstance(session, str) or not SESSION_ID_RE.match(session):
-        return
-    directory = question_directory()
+    directory = private_directory(os.path.join(os.path.expanduser("~"), ".claude", DIRECTORY))
     if directory is None:
         return
-    path = os.path.join(directory, session + ".json")
-    if mode != "pre":
-        remove(path)
+    payload = read_payload()
+    session = payload.get("session_id") if payload is not None else None
+    if not isinstance(session, str) or not SESSION_ID_RE.match(session):
+        # Whose question this is about cannot be told: keep none.
+        remove_all(directory)
+        return
+    session_directory = os.path.join(directory, session)
+    if mode in ("prompt", "stop"):
+        remove(session_directory)
+        remove_all(directory, TEMPORARY_PREFIX)
+        return
+    if payload.get("hook_event_name") != EVENTS[mode] or payload.get("tool_name") != QUESTION_TOOL:
         return
     tool_use = payload.get("tool_use_id")
+    if not isinstance(tool_use, str) or not TOOL_USE_ID_RE.match(tool_use):
+        remove(session_directory)
+        return
+    path = os.path.join(session_directory, tool_use + ".json")
+    if mode == "post":
+        # Only the answered call's file: another call of the same response
+        # may be the question on screen now.
+        remove(path)
+        return
     tool_input = payload.get("tool_input")
     questions = bounded_questions(tool_input.get("questions")) if isinstance(tool_input, dict) else None
-    if questions is None or not isinstance(tool_use, str) or not TOOL_USE_ID_RE.match(tool_use):
-        # A question this hook cannot keep replaces the one kept before it.
-        remove(path)
+    if questions is None or private_directory(session_directory) is None:
+        # A question this hook cannot keep: one kept before it must not
+        # stand in for it.
+        remove(session_directory)
         return
     write(path, {"toolUseId": tool_use, "sessionId": session, "askedAtMs": int(time.time() * 1000), "questions": questions})
 

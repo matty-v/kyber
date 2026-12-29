@@ -37,9 +37,15 @@ QUESTION_ID_RE = re.compile(r"\A[0-9A-Za-z_-]{1,128}\Z")
 CODEX_YEAR_RE = re.compile(r"\A[0-9]{4}\Z")
 CODEX_PART_RE = re.compile(r"\A[0-9]{2}\Z")
 CODEX_ROLLOUT_RE = re.compile(r"\Arollout-[0-9A-Za-z_.:-]{1,200}\.jsonl\Z")
-# Claude Code: the hook-written question files, beside the session registry.
+# Claude Code: the hook-written question files, beside the session registry:
+# <QUESTION_DIR>/<session id>/<tool use id>.json.
 QUESTION_DIR = "kyber-pending-question"
 QUESTION_FILE_BYTES = 512 * 1024
+QUESTION_FILE_RE = re.compile(r"\A([0-9A-Za-z_-]{1,128})\.json\Z")
+QUESTION_FILES = 16  # a session directory holding more question files is not trusted
+# How long before the registry's statusUpdatedAt a question may have been
+# asked and still belong to that wait (captured_question).
+QUESTION_BEFORE_STATUS_MS = 10000
 SESSION_ID_RE = re.compile(r"\A[0-9A-Za-z][0-9A-Za-z_-]{0,63}\Z")
 CLAUDE_WAITING_FOR_INPUT = "input needed"
 WAIT_ID_PREFIX = "wait-"
@@ -185,66 +191,96 @@ def waiting_entry(harness_arg_ms):
     return root, session_id, entry_ms, doc
 
 
-def captured_question(root, session_id, started_ms):
-    """The pending document held in the session's question file, or None.
+def sane_ms(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 10 ** 11 < value < 10 ** 14
 
-    The file is written by the harness's own PreToolUse hook (images/
-    claude-code/pending-question-hook.py) beside the registry, and removed
-    when the question is answered, at the next prompt, when the turn ends and
-    when the harness is started. It is opened like every other file here: a
-    regular file, no link followed, a size ceiling. One written before the
-    running harness process started was left by a process that is gone.
+
+def captured_question(root, session_id, started_ms, status_ms):
+    """The pending document of the question on screen, from the session's
+    question files, or None.
+
+    The harness's own PreToolUse hook (images/claude-code/
+    pending-question-hook.py) writes one file per AskUserQuestion call,
+    <session id>/<tool use id>.json beside the registry. A call's file is
+    removed when it is answered; the session's directory at the next prompt
+    and when the turn ends; everything when the harness is started.
+
+    Measured on Claude Code 2.1.353: two AskUserQuestion calls in one
+    response run both hooks at once (the second about 300 ms after the
+    first), the terminal shows the first call's question, and the second once
+    the first is answered. So of the session's trusted files the one asked
+    EARLIEST is the question on screen (ties by name).
+
+    Only names of the hook's own shape are looked at (not its temporary
+    files, directories or anything else), each opened like every other file
+    here: a regular file, no link followed, a size ceiling. A file is trusted
+    only if it names this session and its own tool-use id, was written after
+    the running harness process started (an older one was left by a process
+    that is gone), and is not older than the wait it is matched to: askedAtMs
+    >= statusUpdatedAt - 10 s. Measured on the same agent, the hook's
+    askedAtMs was 17-20 ms BEFORE the registry's statusUpdatedAt for a single
+    question and, for the second of two parallel calls, about 300 ms AFTER
+    it; statusUpdatedAt did not change when the first of the two was
+    answered. With no usable statusUpdatedAt that comparison is skipped.
     """
     directory = os.path.join(os.path.dirname(root.rstrip("/")), QUESTION_DIR)
-    if not lstat_dir(directory):
+    session_directory = os.path.join(directory, session_id)
+    if not lstat_dir(directory) or not lstat_dir(session_directory):
         return None
-    doc = read_json_file(os.path.join(directory, session_id + ".json"), QUESTION_FILE_BYTES)
-    if doc is None or doc.get("sessionId") != session_id:
+    names = [entry.name for entry in scandir(session_directory) if QUESTION_FILE_RE.match(entry.name)]
+    if len(names) > QUESTION_FILES:
         return None
-    tool_id = doc.get("toolUseId")
-    asked = doc.get("askedAtMs")
-    if not isinstance(tool_id, str) or not QUESTION_ID_RE.match(tool_id):
-        return None
-    if isinstance(asked, bool) or not isinstance(asked, int) or not 10 ** 11 < asked < 10 ** 14 or asked < started_ms:
-        return None
-    questions = question_list(doc.get("questions"), "question", claude_option, True)
-    if questions is None:
-        return None
-    return {"pending": True, "id": tool_id, "kind": "question", "askedAt": fmt_ms(asked), "questions": questions}
+    oldest_ms = status_ms - QUESTION_BEFORE_STATUS_MS if sane_ms(status_ms) else started_ms
+    found = []
+    for name in names:
+        doc = read_json_file(os.path.join(session_directory, name), QUESTION_FILE_BYTES)
+        if doc is None or doc.get("sessionId") != session_id:
+            continue
+        tool_id = doc.get("toolUseId")
+        asked = doc.get("askedAtMs")
+        if tool_id != QUESTION_FILE_RE.match(name).group(1):
+            continue
+        if not sane_ms(asked) or asked < started_ms or asked < oldest_ms:
+            continue
+        questions = question_list(doc.get("questions"), "question", claude_option, True)
+        if questions is None:
+            continue
+        found.append((asked, name, {"pending": True, "id": tool_id, "kind": "question", "askedAt": fmt_ms(asked), "questions": questions}))
+    return min(found)[2] if found else None
 
 
 def claude_pending(harness_arg_ms):
-    """Claude Code (2.1.353, 2.1.358). Two sources, both written by the
-    harness process itself, and never the session JSONL: Claude Code often
-    writes the AskUserQuestion record there only once the question has been
-    answered.
+    """Claude Code. Two sources, both written by the harness process itself,
+    and never the session JSONL: Claude Code often writes the AskUserQuestion
+    record there only once the question has been answered.
 
       - Its per-process registry says whether it is waiting: status
-        "waiting" with waitingFor "input needed" while the question dialog is
-        open, "idle" once it is answered or dismissed.
-      - The question file holds what is being asked (captured_question).
+        "waiting" while a dialog is open, "idle" once it is answered or
+        dismissed.
+      - The question files hold what is being asked (captured_question).
 
-    Pending needs the registry to say so. With a valid question file that is
-    the question; without one the harness is still waiting on the operator,
-    which is reported as kind "other" with no text and an id made only from
-    the session id.
-
-    Future work: the other waitingFor values ("permission prompt", "goal
-    proposal", "worker request", "sandbox request") are not reported.
-
-    The registry's statusUpdatedAt is deliberately not compared with the
-    file's askedAtMs: the hook runs before the dialog opens, so a live
-    question is always the older of the two, by a margin that is not known.
+    Pending needs the registry to say "waiting". With a trusted question file
+    that is the question, whatever waitingFor says: the label of a tool
+    dialog varies by Claude Code version. On 2.1.353 and 2.1.358 it was
+    observed as "input needed" while AskUserQuestion is open; other versions
+    (the fleet default is older) are unverified, and in some builds a tool
+    dialog is labelled "approve <tool>" with "input needed" a fall-through.
+    Without a trusted file only "input needed" is reported, as kind "other"
+    with no text and an id made only from the session id; any other wait
+    ("permission prompt", "goal proposal", "worker request", "sandbox
+    request", "approve <tool>") is not pending.
     """
     entry = waiting_entry(harness_arg_ms)
     if entry is None:
         return NOT_PENDING
     root, session_id, started_ms, doc = entry
-    if doc.get("status") != "waiting" or doc.get("waitingFor") != CLAUDE_WAITING_FOR_INPUT:
+    if doc.get("status") != "waiting":
         return NOT_PENDING
-    question = captured_question(root, session_id, started_ms)
+    question = captured_question(root, session_id, started_ms, doc.get("statusUpdatedAt"))
     if question is not None:
         return question
+    if doc.get("waitingFor") != CLAUDE_WAITING_FOR_INPUT:
+        return NOT_PENDING
     return {"pending": True, "id": WAIT_ID_PREFIX + session_id, "kind": "other", "questions": []}
 
 

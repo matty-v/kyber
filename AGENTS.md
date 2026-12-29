@@ -1166,14 +1166,22 @@ caller-derived value, `pending:false` whenever it is not certain, and no
 question text in logs, audit fields, Events or the Agent resource. For Claude
 Code the reader does not use the session JSONL (the question is often written
 there only after the answer): the harness's registry says whether it is
-waiting for input, and a dedicated hook
-(`images/claude-code/pending-question-hook.py`, silent, never a decision)
-keeps the open question in `~/.claude/kyber-pending-question/<session>.json`,
-cleared on answer, next prompt, turn end and every harness start. The question
-text is held on the agent's own disk only while the dialog is open, next to
-the conversation file that holds the same text, and reaches the platform only
-through the audited `transcripts:read` route. Waiting without a readable
-question is `kind:"other"` with no text. Claude Code
+waiting, and a dedicated hook
+(`images/claude-code/pending-question-hook.py`, silent, never a decision, a
+no-op when the helper is missing) keeps each open question in
+`~/.claude/kyber-pending-question/<session>/<tool-use id>.json` (one file per
+call: two calls in one response are both asked before the first is answered;
+always `$HOME/.claude`, `CLAUDE_CONFIG_DIR` is ignored). The file is removed
+when the question is answered, the session's files at the next prompt and at
+the end of the turn, everything at harness start; after the operator dismisses
+a question its text can remain on the agent's own disk until the next of
+those. It sits next to the conversation file that holds the same text, and
+reaches the platform only through the audited `transcripts:read` route. The
+reader reports the earliest-asked trusted file of the waiting session
+(`askedAtMs >= statusUpdatedAt - 10 s`); `status: waiting` with a trusted file
+is `kind:"question"` whatever `waitingFor` says (the label varies by Claude
+Code version; `input needed` observed on 2.1.353 and 2.1.358 only), and
+`waitingFor: "input needed"` without one is `kind:"other"` with no text. Claude Code
 only: the Codex reader exists but is not in `readers` until it is verified on
 a real agent, so Codex answers `supported:false`. Guards
 precede backend reads,
