@@ -3242,6 +3242,8 @@ func TestGeneratedClaudeRelaunchScript_SessionResume(t *testing.T) {
 		"USER_PRESERVE_SUFFIX=''",
 		`KYBER_A2A_MCP_URL="${TEST_A2A_MCP_URL:-}"`,
 		"KYBER_SYNC_SCRIPT='" + filepath.Join(work, "no-such-sync") + "'",
+		// Baked at boot by start-claude.sh before the heredoc is rendered.
+		"KYBER_QUESTION_DIR='" + filepath.Join(work, ".claude", "kyber-pending-question") + "'",
 		block,
 		"",
 	}, "\n")
