@@ -320,9 +320,6 @@ def newest_rollout():
     return None if best is None else best[1]
 
 
-# Payload types that end a Codex turn. Their exact spelling in the rollout was
-# not captured on a real agent, so every plausible name is listed: a wrong
-# extra name only makes the reader say "not pending" sooner.
 # Payload types that end a Codex turn. "task_complete" and "turn_aborted"
 # (operator pressed Esc) were captured on a real Codex 0.179.0 agent; the rest
 # are other spellings kept so a rename only makes the reader say "not pending"

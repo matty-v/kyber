@@ -39,8 +39,12 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 			// Waiting for input, question not readable: no text at all.
 			return []byte(`{"pending":true,"id":"wait-11111111-2222-3333-4444-555555555555","kind":"other","questions":[]}`), nil, nil
 		case pod == "agent-rey":
-			// Codex is not served yet: its pod must never be read.
-			return nil, nil, errors.New("the reader was run for a Codex agent")
+			// Codex is read by its own reader; the id is the call id.
+			if len(argv) < 2 || argv[len(argv)-2] != "codex" {
+				return nil, nil, errors.New("a Codex agent was not read by the Codex reader")
+			}
+			return []byte(`{"pending":true,"id":"call_0123456789abcdef","kind":"question","askedAt":"2026-12-28T20:11:30.704Z","questions":[` +
+				`{"text":"Which synthetic shape?","header":"Shape","options":[{"label":"Square"},{"label":"Circle"}],"multiSelect":false}]}`), nil, nil
 		}
 		return []byte(`{"pending":true,"id":"toolu_01SyntheticAsk","kind":"question","askedAt":"2026-12-28T20:11:30.704Z","questions":[` +
 			`{"text":"Which synthetic colour?","header":"Colour","options":[{"label":"Teal","description":"Pick teal"},{"label":"Plum","description":"Pick plum"}],"multiSelect":false},` +
@@ -61,7 +65,7 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 	}{
 		{"pending on Claude Code", "/api/v1/agents/vader/pending-question", http.StatusOK},
 		{"waiting, question not readable", "/api/v1/agents/lando/pending-question", http.StatusOK},
-		{"Codex is not reported yet", "/api/v1/agents/rey/pending-question", http.StatusOK},
+		{"pending on Codex", "/api/v1/agents/rey/pending-question", http.StatusOK},
 		{"nothing pending", "/api/v1/agents/leia/pending-question", http.StatusOK},
 		{"not reported by runtime", "/api/v1/agents/chewie/pending-question", http.StatusOK},
 		{"no running pod", "/api/v1/agents/finn/pending-question", http.StatusConflict},

@@ -643,12 +643,12 @@ the control plane derives both values from the Agent and its pod, and nothing
 the caller sends reaches the exec. A runtime with no reader answers
 `200 {"supported": false, "reason": "not_reported_by_runtime"}`.
 
-**Claude Code only today.** `readers` in `pkg/pendingquestion` holds
-`claude-code` alone, so Hermes and Codex both answer `supported: false`. The
-Codex reader below is written and tested against synthetic rollouts but not
-served: the lines Codex writes when the operator answers and when a turn ends
-have not been captured on a real agent. It is switched on by adding `codex` to
-`readers` after that verification.
+**Claude Code and Codex.** `readers` in `pkg/pendingquestion` holds
+`claude-code` and `codex`; Hermes answers `supported: false`. The Codex
+reader was verified on a real Codex 0.179.0 agent by running it in the
+agent's `transcript-tailer` container: 6 of 6 async questions were reported
+while open and cleared, 4 answered by a typed message and 2 dismissed with
+Esc.
 
 **What it reads, and when it says "pending".** The reader never guesses: every
 case in which it cannot be certain the harness is still waiting is
@@ -728,19 +728,20 @@ case in which it cannot be certain the harness is still waiting is
   other label without a trusted file is not pending, and so is a file while
   the registry does not say waiting (a dismissed question before the next
   prompt).
-- *Codex (not served yet).* The active session is the newest
+- *Codex.* The active session is the newest
   `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
   three root variables at `.codex/sessions` for a Codex agent. The last
   `event_msg` whose payload is an `item_completed` with `item.delivery`
   `"async"` and a non-empty `item.questions` is pending while no later
-  `event_msg` shows it closed: payload type `user_message` (the operator
-  answered, or submitted anything else), or a turn end (`task_complete`,
-  `turn_complete`, `turn_completed`, `turn_aborted`, `turn_failed`). Both
-  rules come from Codex's source, not from a real agent: the line written
-  when the operator answers and the spelling of the turn-end payloads have
-  not been captured, which is why every plausible turn-end name is listed (a
-  wrong extra name only says "not pending" sooner) and why Codex is not
-  served. They are isolated in `codex_operator_replied`.
+  `event_msg` shows it closed: an operator message (the operator answered,
+  or submitted anything else), or a turn end. Captured on Codex 0.179.0: the
+  question's item is an `AgentMessage` whose id is the call id; a message
+  typed while it is open is an `item_completed` whose item type is
+  `UserMessage` (the `user_message` payload of an ordinary prompt is accepted
+  too); Esc is `turn_aborted`; the end of the turn is `task_complete`. The
+  other turn-end spellings (`turn_complete`, `turn_completed`, `turn_failed`)
+  are kept so a rename only says "not pending" sooner. The rules are isolated
+  in `codex_operator_replied`.
 - *Both.* The question must have been asked after the current harness process
   started (the agent container's start time, raised for Claude Code by its
   process registry as for subagents). A question left behind by a process that

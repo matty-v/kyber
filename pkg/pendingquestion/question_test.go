@@ -1106,8 +1106,8 @@ func TestScriptAndArgv(t *testing.T) {
 			t.Errorf("Argv(%d) passed %q, want 0 (unknown)", ms, got[len(got)-1])
 		}
 	}
-	// Codex has a reader but is not served until it is verified on a real agent.
-	for runtimeID, want := range map[string]string{"claude-code": "claude-code", "codex": "", "hermes": "", "": "", "CLAUDE-CODE": ""} {
+	// Claude Code and Codex are served; both were verified on real agents.
+	for runtimeID, want := range map[string]string{"claude-code": "claude-code", "codex": "codex", "CODEX": "", "hermes": "", "": "", "CLAUDE-CODE": ""} {
 		got, ok := ReaderFor(runtimeID)
 		if got != want || ok != (want != "") {
 			t.Errorf("ReaderFor(%q) = %q, %v", runtimeID, got, ok)
