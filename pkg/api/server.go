@@ -333,6 +333,12 @@ type Server struct {
 	// selects the Kubernetes exec implementation; tests inject a fake.
 	jobDispatchExec func(ctx context.Context, podName string, args []string, stdin io.Reader) (string, string, error)
 
+	// PendingAnswerExec runs kyber-answer-question for a runtime in an agent
+	// pod's agent container with the answer document on stdin
+	// (routes_pending_question_answer.go). Nil selects the Kubernetes exec
+	// implementation; tests inject a fake.
+	PendingAnswerExec PendingAnswerExecFunc
+
 	// SubagentExec runs a fixed reader in an agent pod's transcript-tailer
 	// container: the subagent reader (routes_subagents.go) and the
 	// pending-question reader (routes_pending_question.go). Nil selects the

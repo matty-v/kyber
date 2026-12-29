@@ -1,8 +1,9 @@
 // The question an agent's harness is asking its operator (MAT-259): the check
 // applied to every snapshot of the pending-question stream before the console
-// shows it. Kept free of React, like lib/subagents.ts.
+// shows it, and what the console says after an answer was sent (MAT-260).
+// Kept free of React, like lib/subagents.ts.
 
-import type { PendingQuestion, PendingQuestionItem, PendingQuestionOption } from './types'
+import type { PendingQuestion, PendingQuestionAnswerResponse, PendingQuestionItem, PendingQuestionOption } from './types'
 
 // The server's bounds (pkg/pendingquestion). Lengths count code points.
 export const PENDING_QUESTION_ID_RE = /^[0-9A-Za-z_-]{1,128}$/
@@ -12,6 +13,8 @@ export const PENDING_QUESTION_MAX_TEXT = 2000
 export const PENDING_QUESTION_MAX_HEADER = 100
 export const PENDING_QUESTION_MAX_LABEL = 200
 export const PENDING_QUESTION_MAX_DESCRIPTION = 500
+// An answer's text, in UTF-8 bytes.
+export const PENDING_ANSWER_MAX_TEXT_BYTES = 4000
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -35,8 +38,12 @@ function parseOption(v: unknown): PendingQuestionOption | null {
   return description.value === undefined ? { label: v.label } : { label: v.label, description: description.value }
 }
 
-function parseItem(v: unknown): PendingQuestionItem | null {
+// position is the question's place in the list: a control plane from before
+// answers were possible sends no index, and the place is what it would be.
+function parseItem(v: unknown, position: number): PendingQuestionItem | null {
   if (!isRecord(v) || !bounded(v.text, PENDING_QUESTION_MAX_TEXT) || typeof v.multiSelect !== 'boolean') return null
+  const index = v.index === undefined ? position : v.index
+  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return null
   const header = optional(v.header, PENDING_QUESTION_MAX_HEADER)
   if (!header.ok || !Array.isArray(v.options) || v.options.length > PENDING_QUESTION_MAX_OPTIONS) return null
   const options: PendingQuestionOption[] = []
@@ -45,7 +52,7 @@ function parseItem(v: unknown): PendingQuestionItem | null {
     if (!option) return null
     options.push(option)
   }
-  const item: PendingQuestionItem = { text: v.text, options, multiSelect: v.multiSelect }
+  const item: PendingQuestionItem = { index, text: v.text, options, multiSelect: v.multiSelect }
   if (header.value !== undefined) item.header = header.value
   return item
 }
@@ -74,9 +81,58 @@ export function parsePendingQuestion(value: unknown): PendingQuestion | null {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > PENDING_QUESTION_MAX_QUESTIONS) return null
   const questions: PendingQuestionItem[] = []
   for (const q of raw) {
-    const item = parseItem(q)
-    if (!item) return null
+    const item = parseItem(q, questions.length)
+    // An answer names its question by index, so two cannot share one.
+    if (!item || questions.some((seen) => seen.index === item.index)) return null
     questions.push(item)
   }
   return { id: value.id, kind: 'question', askedAt: value.askedAt, questions }
+}
+
+/**
+ * What became of an answer, as the console says it.
+ * - sent: the keys were sent and the agent is no longer asking
+ * - failed: it did not go through (or the agent is still asking)
+ * - unconfirmed: the keys may have been sent; what the agent did is not known
+ * - changed: the agent is no longer asking that question
+ * - denied: this key may see the question but not answer it
+ * - too_old: the agent or its runtime cannot be answered from here
+ */
+export interface PendingAnswerOutcome {
+  kind: 'sent' | 'failed' | 'unconfirmed' | 'changed' | 'denied' | 'too_old'
+  message: string
+}
+
+const SENT: PendingAnswerOutcome = { kind: 'sent', message: 'Sent' }
+const FAILED: PendingAnswerOutcome = { kind: 'failed', message: 'That did not go through. Open the terminal.' }
+const UNCONFIRMED: PendingAnswerOutcome = { kind: 'unconfirmed', message: 'Could not confirm. Check the terminal.' }
+const CHANGED: PendingAnswerOutcome = { kind: 'changed', message: 'The question changed.' }
+const DENIED: PendingAnswerOutcome = { kind: 'denied', message: 'This key cannot answer.' }
+const TOO_OLD: PendingAnswerOutcome = { kind: 'too_old', message: 'This agent needs a newer version to answer from here.' }
+
+/** The outcome of an answer request that returned 200. */
+export function pendingAnswerSucceeded(response: PendingQuestionAnswerResponse | undefined): PendingAnswerOutcome {
+  if (response?.result === 'closed') return SENT
+  if (response?.result === 'still_open') return FAILED
+  return UNCONFIRMED
+}
+
+/**
+ * The outcome of an answer request that threw. The server finishes typing an
+ * answer even when the connection drops, so a request that got no response
+ * is unconfirmed, not failed.
+ */
+export function pendingAnswerFailed(error: unknown): PendingAnswerOutcome {
+  const status = isRecord(error) && typeof error.status === 'number' ? error.status : 0
+  const code = isRecord(error) && typeof error.code === 'string' ? error.code : ''
+  if (status === 0) return UNCONFIRMED
+  if (status === 403) return DENIED
+  if (status === 501) return TOO_OLD
+  if (status === 409 && code === 'question_changed') return CHANGED
+  return FAILED
+}
+
+/** The length of an answer's text as the server counts it. */
+export function pendingAnswerTextBytes(text: string): number {
+  return new TextEncoder().encode(text).length
 }

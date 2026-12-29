@@ -278,9 +278,15 @@ const maxExecStderrInError = 512
 // Callers should also require that the exit status is not one of the
 // script's own; the two checks together are what make this reliable.
 func isMissingInPodScript(stderr string) bool {
+	return isMissingInPodScriptNamed(stderr, "kyber-compact-session")
+}
+
+// isMissingInPodScriptNamed is isMissingInPodScript for any in-pod script.
+// script is the script's lower-case file name.
+func isMissingInPodScriptNamed(stderr, script string) bool {
 	for _, line := range strings.Split(stderr, "\n") {
 		s := strings.ToLower(strings.TrimSpace(line))
-		if !strings.Contains(s, "kyber-compact-session") {
+		if !strings.Contains(s, script) {
 			continue
 		}
 		// A launcher reporting that IT could not run the script.

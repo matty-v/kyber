@@ -2800,7 +2800,7 @@ paths:
       operationId: getAgentPendingQuestion
       summary: Read the question the agent's harness is asking its operator right now
       description: >
-        Read-only. Returns the question (or the several questions of one
+        Returns the question (or the several questions of one
         call) the agent's harness is waiting on, with the options it offers,
         or `pending: false` when it is not asking anything. Read by a
         fixed, server-chosen reader in the pod's transcript-tailer
@@ -2902,6 +2902,131 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: "`pending_question_read_timeout`: the in-pod read exceeded 10 s."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/agents/{name}/pending-question/answer:
+    parameters:
+      - $ref: '#/components/parameters/ResourceName'
+    post:
+      operationId: answerAgentPendingQuestion
+      summary: Answer the question the agent's harness is asking
+      description: >
+        Answers the question `GET /api/v1/agents/{name}/pending-question`
+        shows, by typing the answer into the harness's own dialog in the
+        agent's terminal session. It types into the agent's terminal, so it
+        requires installation administrator access or exact Agent access
+        plus agents:exec (the terminal's permission); transcripts:read
+        shows the question and does not allow answering it.
+
+        The body names the question by its `id` and gives one answer per
+        listed question, matched by the question's `index`. The control
+        plane then re-reads the question from the agent's disk (never from
+        its 3 s cache) and refuses with 409 `question_changed` unless the
+        agent is still asking exactly that question and the answers fit it.
+        The question text and option labels the in-pod script must see on
+        screen before it sends any key come from that read, never from the
+        caller. Available for Claude Code and Codex agents; a question
+        with more than 8 options is refused (422 `unsupported`).
+
+        The answer text is sent to the in-pod script on its standard input
+        and is stored nowhere by Kyber: not in a log line, an Event, the
+        Agent resource, the security history or any response.
+
+        200 means the keys were sent, and `result` says what a re-read of
+        the question then showed (every 700 ms for up to 10 s). The key
+        sequence is not cut short when the caller disconnects. Responses
+        are no-store.
+      tags: [agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PendingQuestionAnswerRequest'
+      responses:
+        '200':
+          description: The keys were sent; result says whether the question then closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingQuestionAnswerResult'
+        '400':
+          description: >
+            `bad_request`: the body is not a PendingQuestionAnswerRequest (unknown
+            field, bad id, no or repeated index, an answer that is not exactly
+            one of the three shapes, or text that is blank or over 4000 bytes
+            once control characters other than newline are removed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >
+            Nothing was typed, or typing stopped. `agent_not_running`;
+            `question_changed` (the agent is not asking this question any
+            more, or the answers do not fit it); `not_on_screen` (the dialog
+            is not what the agent's terminal shows); `busy` (another answer
+            or message is being typed); `session_restart_in_progress`;
+            `agent_session_absent`; `pending_question_reader_absent`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >
+            `unsupported`: the question cannot be answered from here (for
+            example more than 8 options). Answer it in the terminal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: >
+            `failed`: the in-pod script failed or did not report a result.
+            Keys may have been sent; check the terminal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: >
+            `not_implemented` (the agent's runtime has no answerer) or
+            `runtime_image_too_old` (the agent's image predates the in-pod
+            script; restart the agent onto a newer image).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: >
+            `pending_question_read_failed`: the question could not be re-read
+            before answering. Nothing was typed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >
+            `pending_question_reader_unavailable` (Retry-After is set) or
+            `service_unavailable` (the control plane cannot exec). Nothing was
+            typed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >
+            `pending_question_read_timeout`: re-reading the question before
+            answering exceeded 10 s. Nothing was typed.
           content:
             application/json:
               schema:
@@ -3794,8 +3919,16 @@ components:
     PendingQuestionItem:
       type: object
       additionalProperties: false
-      required: [text, options, multiSelect]
+      required: [index, text, options, multiSelect]
       properties:
+        index:
+          type: integer
+          minimum: 0
+          description: >
+            The question's position in the harness's call. An answer names
+            its question by it. Codex takes answers one at a time and lists
+            only the questions still unanswered, so the indexes listed need
+            not start at 0.
         text: {type: string, minLength: 1, maxLength: 2000}
         header:
           type: string
@@ -3816,6 +3949,63 @@ components:
         multiSelect:
           type: boolean
           description: Whether the harness accepts more than one option.
+    PendingQuestionAnswerRequest:
+      type: object
+      additionalProperties: false
+      required: [id, answers]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9A-Za-z_-]{1,128}$'
+          description: The id of the question being answered, as PendingQuestion gave it.
+        answers:
+          type: array
+          minItems: 1
+          maxItems: 4
+          description: >
+            Exactly one answer per question PendingQuestion lists, in any
+            order, each naming its question's index.
+          items: {$ref: '#/components/schemas/PendingQuestionAnswer'}
+    PendingQuestionAnswer:
+      type: object
+      additionalProperties: false
+      required: [index]
+      description: >
+        One of three shapes: `option` alone (a single-select question);
+        `text` alone (the operator's own words, for any question); or
+        `options`, optionally with `text` (a multiSelect question; an empty
+        `options` needs `text`).
+      properties:
+        index: {type: integer, minimum: 0, maximum: 255}
+        option:
+          type: integer
+          minimum: 0
+          description: Zero-based position in the question's options.
+        options:
+          type: array
+          maxItems: 12
+          uniqueItems: true
+          items: {type: integer, minimum: 0}
+          description: Zero-based positions in a multiSelect question's options.
+        text:
+          type: string
+          minLength: 1
+          description: >
+            Free text. Control characters other than newline are removed;
+            what is left must be 1 to 4000 bytes and not blank.
+    PendingQuestionAnswerResult:
+      type: object
+      additionalProperties: false
+      required: [result]
+      properties:
+        result:
+          type: string
+          enum: [closed, still_open, unconfirmed]
+          description: >
+            `closed`: the agent is no longer asking the answered question.
+            `still_open`: the keys were sent and it is still asking after
+            10 s. `unconfirmed`: the keys were sent and the question could
+            not be re-read.
     PendingQuestionStreamLine:
       description: One line of the pending-question stream (stream=1).
       oneOf:

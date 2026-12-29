@@ -1,38 +1,56 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import type { PendingQuestionState } from '../hooks/usePendingQuestion'
-import type { PendingQuestionItem } from '../lib/types'
+import type { PendingAnswerOutcome } from '../lib/pendingQuestion'
+import type { PendingQuestionAnswerRequest, PendingQuestionItem } from '../lib/types'
 
 let state: PendingQuestionState
 const calls: [string, boolean][] = []
+// Each send is held until the test settles it.
+const sends: { agent: string; body: PendingQuestionAnswerRequest; settle: (o: PendingAnswerOutcome) => void }[] = []
 vi.mock('../hooks/usePendingQuestion', () => ({
   usePendingQuestion: (name: string, enabled: boolean) => {
     calls.push([name, enabled])
     return state
   },
+  useAnswerPendingQuestion: (agent: string) => (body: PendingQuestionAnswerRequest) =>
+    new Promise<PendingAnswerOutcome>((settle) => {
+      sends.push({ agent, body, settle })
+    }),
 }))
 
 import { PendingQuestionCard } from './PendingQuestionCard'
 
-const pending = (questions: PendingQuestionItem[]): PendingQuestionState => ({
+type Q = Omit<PendingQuestionItem, 'index'> & { index?: number }
+const pending = (questions: Q[], id = 'toolu_1'): PendingQuestionState => ({
   status: 'pending',
-  question: { id: 'toolu_1', kind: 'question', askedAt: '2026-12-28T10:00:00Z', questions },
+  question: { id, kind: 'question', askedAt: '2026-12-28T10:00:00Z', questions: questions.map((q, i) => ({ index: i, ...q })) },
 })
+
+const SENT: PendingAnswerOutcome = { kind: 'sent', message: 'Sent' }
+const FAILED: PendingAnswerOutcome = { kind: 'failed', message: 'That did not go through. Open the terminal.' }
+const UNCONFIRMED: PendingAnswerOutcome = { kind: 'unconfirmed', message: 'Could not confirm. Check the terminal.' }
+const CHANGED: PendingAnswerOutcome = { kind: 'changed', message: 'The question changed.' }
+const DENIED: PendingAnswerOutcome = { kind: 'denied', message: 'This key cannot answer.' }
+const TOO_OLD: PendingAnswerOutcome = { kind: 'too_old', message: 'This agent needs a newer version to answer from here.' }
+
+const one: Q = { text: 'Which database should I use?', header: 'Storage', options: [{ label: 'Postgres', description: 'Already deployed' }, { label: 'SQLite' }], multiSelect: false }
+
+const option = (name: string | RegExp) => screen.getByRole('button', { name })
+const send = () => screen.getByRole('button', { name: 'Send' })
+const boxes = () => screen.getAllByRole('textbox') as HTMLTextAreaElement[]
+const type = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } })
+const settle = (outcome: PendingAnswerOutcome, at = sends.length - 1) => act(async () => sends[at].settle(outcome))
+const controls = (c: HTMLElement) => [...c.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea')]
 
 beforeEach(() => {
   calls.length = 0
+  sends.length = 0
 })
 
 describe('PendingQuestionCard', () => {
-  it('shows one question with its header and its options in order', () => {
-    state = pending([
-      {
-        text: 'Which database should I use?',
-        header: 'Storage',
-        options: [{ label: 'Postgres', description: 'Already deployed' }, { label: 'SQLite' }],
-        multiSelect: false,
-      },
-    ])
+  it('shows one question with its header and its options in order, each a button', () => {
+    state = pending([one])
     render(<PendingQuestionCard agentName="alice" enabled />)
     expect(calls).toEqual([['alice', true]])
     expect(screen.getByRole('heading', { level: 2, name: 'alice is asking' })).toBeInTheDocument()
@@ -40,9 +58,15 @@ describe('PendingQuestionCard', () => {
     expect(screen.getByText('Which database should I use?')).toBeInTheDocument()
     const items = within(screen.getByRole('list')).getAllByRole('listitem')
     expect(items.map((li) => li.textContent)).toEqual(['PostgresAlready deployed', 'SQLite'])
+    for (const li of items) {
+      const button = within(li).getByRole('button')
+      expect(button).toHaveAttribute('type', 'button')
+      // A touch target: at least 44px tall.
+      expect(button.className).toContain('min-h-[44px]')
+    }
   })
 
-  it('shows every question of one call, in order, each with its own options', () => {
+  it('shows every question of one call, in order, each with its own options and its own text box', () => {
     state = pending([
       { text: 'First question', options: [{ label: 'A' }, { label: 'B' }], multiSelect: false },
       { text: 'Second question', header: 'Scope', options: [], multiSelect: true },
@@ -54,29 +78,26 @@ describe('PendingQuestionCard', () => {
     const order = ['First question', 'A', 'B', 'Scope', 'Second question', 'Third question', 'C', 'c detail'].map((s) => text.indexOf(s))
     expect(order.every((at) => at >= 0)).toBe(true)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
-    // A question without options has no list.
+    // A question without options has no list, and still has its text box.
     expect(screen.getAllByRole('list')).toHaveLength(2)
+    expect(boxes()).toHaveLength(3)
+    expect(boxes().map((b) => b.getAttribute('aria-label'))).toEqual(['Type an answer to question 1', 'Type an answer to question 2', 'Type an answer to question 3'])
+    expect(screen.getAllByRole('button', { name: 'Send' })).toHaveLength(1)
   })
 
-  it('says where to look when the question could not be read, and shows no choices', () => {
+  it('says where to look when the question could not be read, and offers nothing to press or type', () => {
     state = { status: 'pending', question: { id: 'wait-11111111-2222-3333-4444-555555555555', kind: 'other', questions: [] } }
     const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
     expect(screen.getByRole('heading', { level: 2, name: 'alice is asking' })).toBeInTheDocument()
     expect(screen.getByText('Open the terminal to see it.')).toBeInTheDocument()
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
-    expect(container.querySelectorAll('button, input, textarea, select, a, [role="button"], [tabindex]')).toHaveLength(0)
+    expect(container.querySelectorAll('button, input, textarea, select, a, form, [role="button"], [tabindex]')).toHaveLength(0)
   })
 
   it('does not show the terminal line when the question is known', () => {
     state = pending([{ text: 'Q', options: [], multiSelect: false }])
     render(<PendingQuestionCard agentName="alice" enabled />)
     expect(screen.queryByText('Open the terminal to see it.')).not.toBeInTheDocument()
-  })
-
-  it('offers nothing to press or type', () => {
-    state = pending([{ text: 'Q', options: [{ label: 'A' }], multiSelect: true }])
-    const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
-    expect(container.querySelectorAll('button, input, textarea, select, a, [role="button"], [tabindex]')).toHaveLength(0)
   })
 
   it.each<[string, PendingQuestionState]>([
@@ -93,5 +114,271 @@ describe('PendingQuestionCard', () => {
     state = { status: 'none' }
     render(<PendingQuestionCard agentName="bob" enabled={false} />)
     expect(calls).toEqual([['bob', false]])
+  })
+})
+
+describe('answering one single-select question', () => {
+  it('sends the option at once when it is tapped, and says Sent', async () => {
+    state = pending([one])
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    fireEvent.click(option(/SQLite/))
+    expect(sends).toHaveLength(1)
+    expect(sends[0].agent).toBe('alice')
+    expect(sends[0].body).toEqual({ id: 'toolu_1', answers: [{ index: 0, option: 1 }] })
+    // While sending: every control disabled, the tapped option marked.
+    expect(screen.getByRole('status')).toHaveTextContent('Sending…')
+    expect(controls(container).length).toBeGreaterThan(0)
+    for (const c of controls(container)) expect(c).toBeDisabled()
+    expect(option(/SQLite/)).toHaveAttribute('aria-pressed', 'true')
+    expect(option(/Postgres/)).toHaveAttribute('aria-pressed', 'false')
+
+    await settle(SENT)
+    expect(screen.getByRole('status')).toHaveTextContent('Sent')
+    // Nothing more to send: the card goes when the stream says so.
+    for (const c of controls(container)) expect(c).toBeDisabled()
+  })
+
+  it('always has a text box, and sends what is typed with Send', async () => {
+    state = pending([one])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(boxes()).toHaveLength(1)
+    expect(boxes()[0]).toHaveAttribute('aria-label', 'Type an answer')
+    expect(send()).toBeDisabled()
+    type(boxes()[0], '   ')
+    expect(send()).toBeDisabled()
+    type(boxes()[0], '  Use MySQL,\nplease  ')
+    expect(send()).toBeEnabled()
+    // Typing sends nothing by itself.
+    expect(sends).toHaveLength(0)
+    fireEvent.click(send())
+    expect(sends.map((s) => s.body)).toEqual([{ id: 'toolu_1', answers: [{ index: 0, text: 'Use MySQL,\nplease' }] }])
+    await settle(SENT)
+    expect(screen.getByRole('status')).toHaveTextContent('Sent')
+  })
+
+  it('has the text box and Send for a question with no options', () => {
+    state = pending([{ text: 'What should the branch be called?', options: [], multiSelect: false }])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+    type(boxes()[0], 'feat/answer')
+    fireEvent.click(send())
+    expect(sends[0].body).toEqual({ id: 'toolu_1', answers: [{ index: 0, text: 'feat/answer' }] })
+  })
+
+  it('answers by the question\'s own index, not its place in the list', () => {
+    state = pending([{ ...one, index: 2 }])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option(/Postgres/))
+    expect(sends[0].body).toEqual({ id: 'toolu_1', answers: [{ index: 2, option: 0 }] })
+  })
+
+  it('does not send twice when tapped twice', () => {
+    state = pending([one])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    const button = option(/SQLite/)
+    fireEvent.click(button)
+    fireEvent.click(button)
+    fireEvent.click(option(/Postgres/))
+    expect(sends).toHaveLength(1)
+  })
+
+  it('will not send text over the server\'s limit, and says why', () => {
+    state = pending([one])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    type(boxes()[0], 'é'.repeat(2000))
+    expect(send()).toBeEnabled()
+    expect(screen.queryByText('That is too long to send.')).not.toBeInTheDocument()
+    type(boxes()[0], 'é'.repeat(2001))
+    expect(send()).toBeDisabled()
+    expect(screen.getByText('That is too long to send.')).toBeInTheDocument()
+  })
+
+  it.each<[string, PendingAnswerOutcome, boolean]>([
+    ['it did not go through', FAILED, true],
+    ['it could not be confirmed', UNCONFIRMED, true],
+    ['the question changed', CHANGED, true],
+    ['the key cannot answer', DENIED, false],
+    ['the agent is too old', TOO_OLD, false],
+  ])('says so when %s', async (_name, outcome, retryable) => {
+    state = pending([one])
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
+    type(boxes()[0], 'MySQL')
+    fireEvent.click(send())
+    await settle(outcome)
+    expect(screen.getByRole('status')).toHaveTextContent(outcome.message)
+    expect(screen.queryByText('Sending…')).not.toBeInTheDocument()
+    if (retryable) {
+      // What was typed is kept, and it can be sent again.
+      expect(boxes()[0]).toHaveValue('MySQL')
+      expect(send()).toBeEnabled()
+      expect(option(/SQLite/)).toBeEnabled()
+      fireEvent.click(send())
+      expect(sends).toHaveLength(2)
+      expect(screen.getByRole('status')).toHaveTextContent('Sending…')
+    } else {
+      for (const c of controls(container)) expect(c).toBeDisabled()
+    }
+  })
+})
+
+describe('answering several questions or a multiSelect', () => {
+  const three: Q[] = [
+    { text: 'Which colour?', options: [{ label: 'Teal' }, { label: 'Plum' }], multiSelect: false },
+    { text: 'Which toppings?', options: [{ label: 'Cheese' }, { label: 'Olives' }, { label: 'Basil' }], multiSelect: true },
+    { text: 'Which name?', options: [{ label: 'Ada' }], multiSelect: false },
+  ]
+
+  it('sends nothing on a tap, and enables Send only once every question has an answer', async () => {
+    state = pending(three)
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(send()).toBeDisabled()
+    fireEvent.click(option('Plum'))
+    expect(option('Plum')).toHaveAttribute('aria-pressed', 'true')
+    expect(send()).toBeDisabled()
+    // multiSelect: taps toggle.
+    fireEvent.click(option('Basil'))
+    fireEvent.click(option('Cheese'))
+    fireEvent.click(option('Olives'))
+    fireEvent.click(option('Olives'))
+    expect(option('Cheese')).toHaveAttribute('aria-pressed', 'true')
+    expect(option('Olives')).toHaveAttribute('aria-pressed', 'false')
+    expect(send()).toBeDisabled()
+    type(boxes()[2], 'Grace')
+    expect(send()).toBeEnabled()
+    expect(sends).toHaveLength(0)
+
+    fireEvent.click(send())
+    expect(sends.map((s) => s.body)).toEqual([
+      { id: 'toolu_1', answers: [{ index: 0, option: 1 }, { index: 1, options: [0, 2] }, { index: 2, text: 'Grace' }] },
+    ])
+    await settle(SENT)
+    expect(screen.getByRole('status')).toHaveTextContent('Sent')
+  })
+
+  it('takes an option or text for a single-select, whichever came last', () => {
+    state = pending(three.slice(0, 1).concat(three.slice(2)))
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Teal'))
+    type(boxes()[0], 'Indigo')
+    expect(option('Teal')).toHaveAttribute('aria-pressed', 'false')
+    type(boxes()[1], 'Grace')
+    fireEvent.click(option('Ada'))
+    expect(boxes()[1]).toHaveValue('')
+    fireEvent.click(send())
+    expect(sends[0].body.answers).toEqual([{ index: 0, text: 'Indigo' }, { index: 1, option: 0 }])
+  })
+
+  it('lets a chosen single-select option be put back', () => {
+    state = pending(three)
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Plum'))
+    fireEvent.click(option('Plum'))
+    expect(option('Plum')).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(option('Cheese'))
+    fireEvent.click(option('Ada'))
+    expect(send()).toBeDisabled()
+  })
+
+  it('sends a multiSelect\'s options with its text, or its text alone', async () => {
+    state = pending([three[1]])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.getByText('Choose any that apply.')).toBeInTheDocument()
+    // One multiSelect question is not answered by a tap.
+    fireEvent.click(option('Olives'))
+    expect(sends).toHaveLength(0)
+    type(boxes()[0], 'extra olives')
+    fireEvent.click(send())
+    expect(sends[0].body).toEqual({ id: 'toolu_1', answers: [{ index: 0, options: [1], text: 'extra olives' }] })
+    await settle(FAILED)
+
+    fireEvent.click(option('Olives'))
+    fireEvent.click(send())
+    expect(sends[1].body).toEqual({ id: 'toolu_1', answers: [{ index: 0, options: [], text: 'extra olives' }] })
+  })
+
+  it('disables every control while sending', async () => {
+    state = pending(three)
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Teal'))
+    fireEvent.click(option('Basil'))
+    fireEvent.click(option('Ada'))
+    fireEvent.click(send())
+    expect(controls(container)).toHaveLength(6 + 3 + 1)
+    for (const c of controls(container)) expect(c).toBeDisabled()
+    await settle(FAILED)
+    for (const c of controls(container)) expect(c).toBeEnabled()
+    expect(screen.getByRole('status')).toHaveTextContent('That did not go through. Open the terminal.')
+  })
+})
+
+describe('what is kept and what is reset', () => {
+  it('starts over when the question id changes', async () => {
+    state = pending([one])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    type(boxes()[0], 'MySQL')
+    fireEvent.click(send())
+    await settle(FAILED)
+    expect(screen.getByRole('status')).toHaveTextContent('That did not go through.')
+
+    state = pending([one], 'toolu_2')
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    expect(boxes()[0]).toHaveValue('')
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    fireEvent.click(option(/Postgres/))
+    expect(sends[1].body).toEqual({ id: 'toolu_2', answers: [{ index: 0, option: 0 }] })
+  })
+
+  it('starts over for another agent asking under the same id', () => {
+    state = pending([one])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    type(boxes()[0], 'MySQL')
+    rerender(<PendingQuestionCard agentName="bob" enabled />)
+    expect(boxes()[0]).toHaveValue('')
+    fireEvent.click(option(/SQLite/))
+    expect(sends[0].agent).toBe('bob')
+  })
+
+  it('keeps what was typed while the same question is shown again', () => {
+    state = pending([one])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    type(boxes()[0], 'MySQL')
+    state = pending([one])
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    expect(boxes()[0]).toHaveValue('MySQL')
+  })
+
+  it('keeps a draft by its question\'s index when the list under one id shrinks, and unlocks', async () => {
+    // Codex: two questions, answered one at a time under one id.
+    const first: Q = { index: 0, text: 'Which colour?', options: [{ label: 'Teal' }], multiSelect: false }
+    const second: Q = { index: 1, text: 'Which name?', options: [{ label: 'Ada' }], multiSelect: false }
+    state = pending([first, second])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Teal'))
+    type(boxes()[1], 'Grace')
+    fireEvent.click(send())
+    await settle(SENT)
+    expect(send()).toBeDisabled()
+
+    // The harness took the first answer only: the second is still listed.
+    state = pending([second])
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.queryByText('Which colour?')).not.toBeInTheDocument()
+    expect(boxes()).toHaveLength(1)
+    expect(boxes()[0]).toHaveValue('Grace')
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    expect(send()).toBeEnabled()
+    fireEvent.click(send())
+    expect(sends[1].body).toEqual({ id: 'toolu_1', answers: [{ index: 1, text: 'Grace' }] })
+  })
+
+  it('goes when the stream reports no question', async () => {
+    state = pending([one])
+    const { rerender, container } = render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option(/SQLite/))
+    await settle(SENT)
+    state = { status: 'none' }
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    expect(container).toBeEmptyDOMElement()
   })
 })

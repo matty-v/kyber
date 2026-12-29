@@ -254,8 +254,8 @@ func TestClaudePendingQuestion(t *testing.T) {
 		doc := tr.claude(colourQuestion(), obj{"question": "Which synthetic toppings?", "multiSelect": true, "options": []any{obj{"label": "Basil"}}}, obj{"question": "Anything else?"})
 		want := []Question{
 			{Text: "Which synthetic colour?", Header: "Colour", Options: []Option{{Label: "Teal", Description: "Pick teal"}, {Label: "Plum", Description: "Pick plum"}}},
-			{Text: "Which synthetic toppings?", Options: []Option{{Label: "Basil"}}, MultiSelect: true},
-			{Text: "Anything else?", Options: []Option{}},
+			{Index: 1, Text: "Which synthetic toppings?", Options: []Option{{Label: "Basil"}}, MultiSelect: true},
+			{Index: 2, Text: "Anything else?", Options: []Option{}},
 		}
 		if !reflect.DeepEqual(doc.Questions, want) {
 			t.Fatalf("questions = %#v\nwant        %#v", doc.Questions, want)
@@ -896,6 +896,37 @@ func codexAsk(t *testing.T, at time.Duration, callID string, questions []any) st
 		codexLine(t, ts(at), "response_item", obj{"type": "function_call", "status": "completed", "name": "sleep", "namespace": "clock", "arguments": `{"duration_ms":3600000}`})
 }
 
+// answerCanary stands in for what the operator answered. The reader must not
+// print it.
+const answerCanary = "SYNTHETIC-ANSWER-must-not-be-printed"
+
+// codexReplyText is the text Codex records for one answer given through its
+// answer screen (captured on 0.179.0).
+func codexReplyText(t *testing.T, callID string, index int, question string) string {
+	ref, _ := json.Marshal([]any{"request_user_input_async", callID, index})
+	body, _ := json.Marshal([]any{obj{"answer": answerCanary, "question": question, "questionItemId": string(ref)}})
+	return "<send_user_message_question_reply>\n" + string(body) + "\n</send_user_message_question_reply>"
+}
+
+func codexReplyItem(t *testing.T, at time.Duration, text string) string {
+	return codexLine(t, ts(at), "response_item", obj{"type": "message", "role": "user", "content": []any{obj{"type": "input_text", "text": text}}})
+}
+
+// codexTyped is the event Codex writes for a message submitted while a
+// question is open, and for an answer given through the answer screen.
+func codexTyped(t *testing.T, at time.Duration) string {
+	return codexLine(t, ts(at), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic"}})
+}
+
+// codexReply is the two lines of one answer through the answer screen.
+func codexReply(t *testing.T, at time.Duration, callID string, index int, question string) string {
+	return codexReplyItem(t, at, codexReplyText(t, callID, index, question)) + codexTyped(t, at)
+}
+
+func codexTwoQuestions() []any {
+	return []any{obj{"title": "Which synthetic pet?", "options": []any{"Cat", "Dog"}}, obj{"title": "Which synthetic drink?", "options": []any{"Tea", "Coffee"}}}
+}
+
 func codexQuestions() []any {
 	return []any{obj{"title": "Which synthetic shape?", "options": []any{"Circle", "Square", "Triangle"}}}
 }
@@ -1030,6 +1061,122 @@ func TestCodexAnsweredAndEdgeCases(t *testing.T) {
 	})
 }
 
+// Codex takes one answer at a time through its answer screen. The question
+// stays pending until every index is answered, and only the unanswered ones
+// are listed.
+func TestCodexAnsweredOneAtATime(t *testing.T) {
+	requirePython(t)
+	pet := Question{Index: 0, Text: "Which synthetic pet?", Options: []Option{{Label: "Cat"}, {Label: "Dog"}}}
+	drink := Question{Index: 1, Text: "Which synthetic drink?", Options: []Option{{Label: "Tea"}, {Label: "Coffee"}}}
+	ask := func(t *testing.T) string { return codexAsk(t, 2*time.Minute, "call_two", codexTwoQuestions()) }
+	// A model message between the answers: Codex goes on working.
+	working := func(t *testing.T) string {
+		return codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "agent_message", "message": "synthetic"}) +
+			codexLine(t, ts(3*time.Minute), "response_item", obj{"type": "message", "role": "assistant", "content": []any{obj{"type": "output_text", "text": "synthetic"}}})
+	}
+	for _, tc := range []struct {
+		name  string
+		lines func(t *testing.T) []string
+		want  []Question // nil: not pending
+	}{
+		{"nothing answered", func(t *testing.T) []string { return []string{ask(t)} }, []Question{pet, drink}},
+		{"the first answered", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), working(t)}
+		}, []Question{drink}},
+		{"the second answered first", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 1, "Which synthetic drink?")}
+		}, []Question{pet}},
+		{"the event before its response item", func(t *testing.T) []string {
+			return []string{ask(t), codexTyped(t, 3*time.Minute), codexReplyItem(t, 3*time.Minute, codexReplyText(t, "call_two", 0, "Which synthetic pet?"))}
+		}, []Question{drink}},
+		{"the event's item carries the reply text too", func(t *testing.T) []string {
+			text := codexReplyText(t, "call_two", 0, "Which synthetic pet?")
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, text),
+				codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic", "content": []any{obj{"type": "text", "text": text}}}})}
+		}, []Question{drink}},
+		{"only the event's item carries the reply text", func(t *testing.T) []string {
+			text := codexReplyText(t, "call_two", 0, "Which synthetic pet?")
+			return []string{ask(t), codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic", "content": []any{obj{"type": "text", "text": text}}}})}
+		}, []Question{drink}},
+		{"both answered", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), working(t), codexReply(t, 4*time.Minute, "call_two", 1, "Which synthetic drink?")}
+		}, nil},
+		{"both answered in one reply", func(t *testing.T) []string {
+			ref := func(index int) string {
+				b, _ := json.Marshal([]any{"request_user_input_async", "call_two", index})
+				return string(b)
+			}
+			body, _ := json.Marshal([]any{obj{"answer": answerCanary, "questionItemId": ref(0)}, obj{"answer": answerCanary, "questionItemId": ref(1)}})
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "<send_user_message_question_reply>\n"+string(body)+"\n</send_user_message_question_reply>"), codexTyped(t, 3*time.Minute)}
+		}, nil},
+		{"one answered, then a typed message", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"),
+				codexReplyItem(t, 4*time.Minute, "never mind"), codexTyped(t, 4*time.Minute)}
+		}, nil},
+		{"a typed message, then one answered", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "never mind"), codexTyped(t, 3*time.Minute),
+				codexReply(t, 4*time.Minute, "call_two", 0, "Which synthetic pet?")}
+		}, nil},
+		{"one answered, then an ordinary prompt event", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), codexUserMessage(t, ts(4*time.Minute), "never mind")}
+		}, nil},
+		{"one answered, then the turn ended", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), codexLine(t, ts(4*time.Minute), "event_msg", obj{"type": "task_complete"})}
+		}, nil},
+		{"a reply that cannot be read", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "<send_user_message_question_reply>\n[{\"answer\": \"x\"\n</send_user_message_question_reply>"), codexTyped(t, 3*time.Minute)}
+		}, nil},
+		{"a reply with no closing tag", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "<send_user_message_question_reply>\n[]"), codexTyped(t, 3*time.Minute)}
+		}, nil},
+		{"a reply naming another tool", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, `<send_user_message_question_reply>[{"questionItemId":"[\"other_tool\",\"call_two\",0]"}]</send_user_message_question_reply>`), codexTyped(t, 3*time.Minute)}
+		}, nil},
+		{"a reply with an index that is not a number", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, `<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"call_two\",\"0\"]"}]</send_user_message_question_reply>`), codexTyped(t, 3*time.Minute)}
+		}, nil},
+		{"a reply to an earlier call leaves this one whole", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_earlier", 0, "Which synthetic pet?")}
+		}, []Question{pet, drink}},
+		{"a reply before the question does not answer it", func(t *testing.T) []string {
+			return []string{codexReply(t, time.Minute, "call_two", 0, "Which synthetic pet?"), ask(t)}
+		}, []Question{pet, drink}},
+		{"a tool output that quotes a reply is not a reply", func(t *testing.T) []string {
+			return []string{ask(t), codexLine(t, ts(3*time.Minute), "response_item", obj{"type": "function_call_output", "output": codexReplyText(t, "call_two", 0, "Which synthetic pet?")})}
+		}, []Question{pet, drink}},
+		{"a model message that quotes a reply is not a reply", func(t *testing.T) []string {
+			return []string{ask(t), codexLine(t, ts(3*time.Minute), "response_item", obj{"type": "message", "role": "assistant", "content": []any{obj{"type": "output_text", "text": codexReplyText(t, "call_two", 0, "Which synthetic pet?")}}})}
+		}, []Question{pet, drink}},
+		{"a typed message that quotes the tag closes it", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "what is <send_user_message_question_reply>?"), codexTyped(t, 3*time.Minute)}
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newTree(t, ".codex/sessions")
+			doc := tr.codex(tc.lines(t)...)
+			if tc.want == nil {
+				wantNotPending(t, doc)
+				return
+			}
+			if !doc.Pending || doc.ID != "call_two" || !reflect.DeepEqual(doc.Questions, tc.want) {
+				t.Fatalf("document = %+v\nwant questions %+v", doc, tc.want)
+			}
+		})
+	}
+	t.Run("a single question answered through the answer screen", func(t *testing.T) {
+		tr := newTree(t, ".codex/sessions")
+		wantNotPending(t, tr.codex(codexAsk(t, 2*time.Minute, "call_a", codexQuestions()), codexReply(t, 3*time.Minute, "call_a", 0, "Which synthetic shape?")))
+	})
+	t.Run("the answer is not printed", func(t *testing.T) {
+		tr := newTree(t, ".codex/sessions")
+		mustWrite(t, tr.rolloutPath(), ask(t)+codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), time.Now())
+		out := runRaw(t, tr.env(), Argv("codex", base.UnixMilli()))
+		if bytes.Contains(out, []byte(answerCanary)) || !bytes.Contains(out, []byte(`"index": 1`)) && !bytes.Contains(out, []byte(`"index":1`)) {
+			t.Fatalf("reader output: %s", out)
+		}
+	})
+}
+
 // --- the program and its argv --------------------------------------------------
 
 func TestReaderRefusesUnexpectedArguments(t *testing.T) {
@@ -1121,6 +1268,12 @@ func TestDocumentValid(t *testing.T) {
 	if !good.Valid() || !(Document{}).Valid() {
 		t.Fatal("a document the reader writes was refused")
 	}
+	// Codex lists only what is still unanswered, under its native index.
+	partial := good
+	partial.Questions = []Question{{Index: 1, Text: "Second?", Options: []Option{}}, {Index: 3, Text: "Fourth?", Options: []Option{}}}
+	if !partial.Valid() {
+		t.Fatal("a document listing only the unanswered questions was refused")
+	}
 	other := Document{Pending: true, ID: "wait-11111111-2222-3333-4444-555555555555", Kind: "other"}
 	withTime, emptyList := other, other
 	withTime.AskedAt = good.AskedAt
@@ -1156,6 +1309,15 @@ func TestDocumentValid(t *testing.T) {
 		"missing options":             func(d *Document) { d.Questions[0].Options = nil },
 		"too many options":            func(d *Document) { d.Questions[0].Options = make([]Option, MaxOptions+1) },
 		"empty label":                 func(d *Document) { d.Questions[0].Options = []Option{{}} },
+		"index out of range":          func(d *Document) { d.Questions[0].Index = MaxQuestions },
+		"negative index":              func(d *Document) { d.Questions[0].Index = -1 },
+		"index repeated": func(d *Document) {
+			d.Questions = append(d.Questions, Question{Text: "Second?", Options: []Option{}})
+		},
+		"indexes out of order": func(d *Document) {
+			d.Questions[0].Index = 2
+			d.Questions = append(d.Questions, Question{Index: 1, Text: "Second?", Options: []Option{}})
+		},
 		"long description": func(d *Document) {
 			d.Questions[0].Options = []Option{{Label: "x", Description: strings.Repeat("x", MaxDescriptionRunes+1)}}
 		},

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/matty-v/kyber/internal/testutil"
 	"github.com/matty-v/kyber/pkg/api"
+	kyberv1 "github.com/matty-v/kyber/pkg/api/v1"
 )
 
 // TestContract_AgentPendingQuestion validates the pending-question read
@@ -44,11 +46,11 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 				return nil, nil, errors.New("a Codex agent was not read by the Codex reader")
 			}
 			return []byte(`{"pending":true,"id":"call_0123456789abcdef","kind":"question","askedAt":"2026-12-28T20:11:30.704Z","questions":[` +
-				`{"text":"Which synthetic shape?","header":"Shape","options":[{"label":"Square"},{"label":"Circle"}],"multiSelect":false}]}`), nil, nil
+				`{"index":0,"text":"Which synthetic shape?","header":"Shape","options":[{"label":"Square"},{"label":"Circle"}],"multiSelect":false}]}`), nil, nil
 		}
 		return []byte(`{"pending":true,"id":"toolu_01SyntheticAsk","kind":"question","askedAt":"2026-12-28T20:11:30.704Z","questions":[` +
-			`{"text":"Which synthetic colour?","header":"Colour","options":[{"label":"Teal","description":"Pick teal"},{"label":"Plum","description":"Pick plum"}],"multiSelect":false},` +
-			`{"text":"Which synthetic toppings?","options":[],"multiSelect":true}]}`), nil, nil
+			`{"index":0,"text":"Which synthetic colour?","header":"Colour","options":[{"label":"Teal","description":"Pick teal"},{"label":"Plum","description":"Pick plum"}],"multiSelect":false},` +
+			`{"index":1,"text":"Which synthetic toppings?","options":[],"multiSelect":true}]}`), nil, nil
 	}
 	srv := &api.Server{SecurityAudit: testutil.NewSecurityAudit(),
 		K8sClient:    fake.NewClientBuilder().WithScheme(newContractScheme(t)).WithObjects(objs...).Build(),
@@ -106,4 +108,102 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
 		}
 	})
+}
+
+// TestContract_AgentPendingQuestionAnswer validates the answer route against
+// openapi.yaml. The reader and the in-pod script are replaced by canned
+// output: the script's result is chosen by the agent's name. The still_open
+// and unconfirmed results take the route's full 10 s confirmation window, so
+// they are covered beside the handler (pkg/api) and here by the schema only.
+func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
+	hermes := sampleAgentObj("chewie")
+	hermes.Spec.Runtime = "hermes"
+	codex := sampleAgentObj("rey")
+	codex.Spec.Runtime = "codex"
+	hermes.Status.Phase, codex.Status.Phase = kyberv1.AgentPhaseRunning, kyberv1.AgentPhaseRunning
+	objs := []client.Object{hermes, subagentContractPod("chewie"), codex, subagentContractPod("rey"), sampleAgentObj("finn")}
+	for _, name := range []string{"vader", "leia", "lando", "luke", "han"} {
+		agent := sampleAgentObj(name)
+		agent.Status.Phase = kyberv1.AgentPhaseRunning
+		objs = append(objs, agent, subagentContractPod(name))
+	}
+
+	const asked = `{"pending":true,"id":"toolu_01SyntheticAsk","kind":"question","askedAt":"2026-12-28T20:11:30.704Z","questions":[` +
+		`{"index":0,"text":"Which synthetic colour?","header":"Colour","options":[{"label":"Teal"},{"label":"Plum"}],"multiSelect":false},` +
+		`{"index":1,"text":"Which synthetic toppings?","options":[{"label":"Cheese"},{"label":"Olives"}],"multiSelect":true}]}`
+	sent := map[string]bool{}
+	reader := func(_ context.Context, pod, _ string, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		switch {
+		case pod == "agent-leia":
+			return []byte(`{"pending":false}`), nil, nil
+		case sent[pod]:
+			return []byte(`{"pending":false}`), nil, nil
+		}
+		return []byte(asked), nil, nil
+	}
+	script := func(_ context.Context, pod, _ string, stdin io.Reader) ([]byte, []byte, error) {
+		if _, err := io.ReadAll(stdin); err != nil {
+			return nil, nil, err
+		}
+		switch pod {
+		case "agent-lando":
+			return []byte("not_on_screen\n"), nil, nil
+		case "agent-luke":
+			return []byte("unsupported\n"), nil, nil
+		case "agent-han":
+			return nil, []byte("runuser: failed to execute /usr/local/bin/kyber-answer-question: No such file or directory\n"), errors.New("command terminated with exit code 127")
+		}
+		sent[pod] = true
+		return []byte("sent\n"), nil, nil
+	}
+	srv := &api.Server{SecurityAudit: testutil.NewSecurityAudit(),
+		K8sClient:         fake.NewClientBuilder().WithScheme(newContractScheme(t)).WithObjects(objs...).Build(),
+		APIKey:            contractAPIKey,
+		Namespace:         contractNS,
+		SubagentExec:      reader,
+		PendingAnswerExec: script,
+	}
+	h := srv.BuildHandler()
+
+	type answer = map[string]any
+	both := map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "option": 1}, {"index": 1, "options": []int{0, 1}, "text": "extra olives"}}}
+	text := map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "text": "plum,\nplease"}, {"index": 1, "options": []int{}, "text": "none"}}}
+
+	for _, tc := range []struct {
+		name, agent string
+		body        any
+		want        int
+		result      string
+	}{
+		{"sent and closed", "vader", both, http.StatusOK, "closed"},
+		{"text answers on Codex", "rey", text, http.StatusOK, "closed"},
+		{"nothing pending", "leia", both, http.StatusConflict, "question_changed"},
+		{"not on screen", "lando", both, http.StatusConflict, "not_on_screen"},
+		{"agent not running", "finn", both, http.StatusConflict, "agent_not_running"},
+		{"unsupported", "luke", both, http.StatusUnprocessableEntity, "unsupported"},
+		{"image too old", "han", both, http.StatusNotImplemented, "runtime_image_too_old"},
+		{"runtime without an answerer", "chewie", both, http.StatusNotImplemented, "not_implemented"},
+		{"unknown agent", "nobody", both, http.StatusNotFound, "not_found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := validateContract(t, h, authedReq(t, http.MethodPost, "/api/v1/agents/"+tc.agent+"/pending-question/answer", tc.body))
+			if rr.Code != tc.want || !strings.Contains(rr.Body.String(), `"`+tc.result+`"`) {
+				t.Fatalf("status %d, want %d %s: %s", rr.Code, tc.want, tc.result, rr.Body.String())
+			}
+		})
+	}
+
+	for name, body := range map[string]any{
+		"unknown field":   map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "option": 1}}, "runtime": "codex"},
+		"no index":        map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"option": 1}}},
+		"blank text":      map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "text": " "}}},
+		"option and text": map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "option": 1, "text": "plum"}}},
+	} {
+		t.Run("bad body: "+name, func(t *testing.T) {
+			rr := validateContractResponseOnly(t, h, authedReq(t, http.MethodPost, "/api/v1/agents/vader/pending-question/answer", body))
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
 }

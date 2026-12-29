@@ -54,14 +54,22 @@ COPY --chmod=0644 tmux.conf /etc/tmux.conf
 COPY --chmod=0755 scripts/kyber-job-dispatch /usr/local/bin/kyber-job-dispatch
 
 # Shared tmux delivery helper, sourced by kyber-job-dispatch and
-# kyber-compact-session. Must land in the same directory as both — they
-# resolve it relative to their own path. Not executable: it is a library.
+# kyber-compact-session and run (`bash … --stdin`) by kyber-answer-question.
+# Must land in the same directory as all three — they resolve it relative to
+# their own path. Not executable: it is a library.
 COPY --chmod=0644 scripts/kyber-tmux-paste.sh /usr/local/bin/kyber-tmux-paste.sh
 
 # Session compaction (kyber#TBD) — asks the running runtime to compact its
 # own context in place. Exec'd by the control-plane over SPDY via
 # Adapter.CompactSessionCommand(); see scripts/kyber-compact-session.
 COPY --chmod=0755 scripts/kyber-compact-session /usr/local/bin/kyber-compact-session
+
+# Answer delivery — types the operator's answer into the question dialog the
+# harness is showing. Exec'd by the control plane with the answer as JSON on
+# stdin; Python 3 standard library only (python3 is installed above). It runs
+# kyber-tmux-paste.sh from its own directory for the paste; see
+# scripts/kyber-answer-question.
+COPY --chmod=0755 scripts/kyber-answer-question /usr/local/bin/kyber-answer-question
 
 # Platform-owned Stop hook for scheduled jobs — clears the agent's context when
 # a job declared clearContextAfter, and releases the --exclusive agent-busy

@@ -91,7 +91,13 @@ func TestSensitiveGrantsDenyBeforeBackendReads(t *testing.T) {
 			{"exec does not grant the pending question", "agents:exec", "GET", "/api/v1/agents/alpha/pending-question"},
 			{"the pending question cannot cross Agent", "transcripts:read", "GET", "/api/v1/agents/beta/pending-question"},
 			{"a pending-question stream cannot cross Agent", "transcripts:read", "GET", "/api/v1/agents/beta/pending-question?stream=1"},
-			{"pending-question subpaths stay closed", "transcripts:read", "GET", "/api/v1/agents/alpha/pending-question/answer"},
+			{"the answer route is a POST only", "transcripts:read", "GET", "/api/v1/agents/alpha/pending-question/answer"},
+			{"exec cannot read the answer route", "agents:exec", "GET", "/api/v1/agents/alpha/pending-question/answer"},
+			{"seeing the question does not grant answering it", "transcripts:read", "POST", "/api/v1/agents/alpha/pending-question/answer"},
+			{"lifecycle does not grant answering", "lifecycle:write", "POST", "/api/v1/agents/alpha/pending-question/answer"},
+			{"answering cannot cross Agent", "agents:exec", "POST", "/api/v1/agents/beta/pending-question/answer"},
+			{"other pending-question subpaths stay closed", "agents:exec", "POST", "/api/v1/agents/alpha/pending-question/answers"},
+			{"the answer route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/pending-question/answer/x"},
 			{"the pending question is not a write", "transcripts:read", "POST", "/api/v1/agents/alpha/pending-question"},
 		} {
 			t.Run(tc.name+map[bool]string{false: " bearer", true: " cookie"}[browser], func(t *testing.T) {

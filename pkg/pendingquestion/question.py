@@ -15,8 +15,13 @@
 #
 #   {"pending": false}
 #   {"pending": true, "id": ..., "kind": "question", "askedAt": ...,
-#    "questions": [{"text", "header"?, "options": [{"label", "description"?}],
-#                   "multiSelect"}]}
+#    "questions": [{"index", "text", "header"?,
+#                   "options": [{"label", "description"?}], "multiSelect"}]}
+#
+# "index" is the question's position in the harness's own call, from 0. Claude
+# Code answers a call's questions together, so its list is always 0..n-1.
+# Codex takes one answer at a time: its list holds only the questions not yet
+# answered, each still under its own index.
 #   {"pending": true, "id": "wait-<session id>", "kind": "other",
 #    "questions": []}      the harness is waiting; what it asks is not known
 #   {"error": "<stable code>"}
@@ -91,7 +96,7 @@ def question_list(raw, text_key, convert_option, allow_header):
         text = display_text(item.get(text_key), QUESTION_TEXT_LIMIT)
         if text is None:
             return None
-        question = {"text": text}
+        question = {"index": len(out), "text": text}
         if allow_header:
             ok, header = optional_text(item.get("header"), QUESTION_HEADER_LIMIT)
             if not ok:
@@ -327,6 +332,67 @@ def newest_rollout():
 CODEX_TURN_ENDED = ("task_complete", "turn_complete", "turn_completed", "turn_aborted", "turn_failed")
 
 
+# What Codex records when the operator answers through its answer screen
+# (captured on 0.179.0), once per answered question: a response_item of type
+# "message", role "user", whose text is
+#
+#   <send_user_message_question_reply>
+#   [{"answer": ..., "question": ...,
+#     "questionItemId": "[\"request_user_input_async\",\"<call id>\",<index>]"}]
+#   </send_user_message_question_reply>
+#
+# together with an event_msg item_completed whose item type is "UserMessage",
+# the same event a message typed over the question produces.
+CODEX_REPLY_OPEN = "<send_user_message_question_reply>"
+CODEX_REPLY_CLOSE = "</send_user_message_question_reply>"
+CODEX_REPLY_MARK = b"send_user_message_question_reply"
+CODEX_QUESTION_TOOL = "request_user_input_async"
+
+
+def codex_reply_refs(text):
+    """The (call id, index) pairs a question-reply text answers. None when the
+    text is not a question reply at all; False when it claims to be one and
+    cannot be read. Only the references are decoded into the result: the
+    answer and question strings are never kept."""
+    text = text.strip()
+    if not text.startswith(CODEX_REPLY_OPEN):
+        return None
+    if not text.endswith(CODEX_REPLY_CLOSE) or len(text) < len(CODEX_REPLY_OPEN) + len(CODEX_REPLY_CLOSE):
+        return False
+    try:
+        entries = json.loads(text[len(CODEX_REPLY_OPEN):-len(CODEX_REPLY_CLOSE)])
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(entries, list) or not entries:
+        return False
+    refs = []
+    for entry in entries:
+        ref = entry.get("questionItemId") if isinstance(entry, dict) else None
+        try:
+            ref = json.loads(ref) if isinstance(ref, str) else None
+        except (ValueError, RecursionError):
+            ref = None
+        if not isinstance(ref, list) or len(ref) != 3 or ref[0] != CODEX_QUESTION_TOOL:
+            return False
+        if not isinstance(ref[1], str) or isinstance(ref[2], bool) or not isinstance(ref[2], int) or ref[2] < 0:
+            return False
+        refs.append((ref[1], ref[2]))
+    return refs
+
+
+def codex_message_texts(holder):
+    """The text parts of a message-like object's content list."""
+    content = holder.get("content")
+    if not isinstance(content, list):
+        return []
+    return [part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str)]
+
+
+def codex_user_message_item(payload):
+    item = payload.get("item")
+    return payload.get("type") == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage"
+
+
 def codex_operator_replied(payload):
     """Whether this event_msg payload shows the question is no longer open.
 
@@ -343,35 +409,78 @@ def codex_operator_replied(payload):
     turn is "task_complete".
     """
     kind = payload.get("type")
-    if kind == "user_message" or kind in CODEX_TURN_ENDED:
-        return True
-    item = payload.get("item")
-    return kind == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage"
+    return kind == "user_message" or kind in CODEX_TURN_ENDED or codex_user_message_item(payload)
 
 
 def codex_pending(harness_ms):
     """Codex (0.179.0): an async question is an event_msg whose payload is an
     item_completed with item.delivery "async" and a non-empty item.questions.
-    The LAST one in the newest rollout is pending while no later line records
-    the operator's reply (codex_operator_replied)."""
+    The LAST one in the newest rollout is pending while one of its questions
+    is unanswered and nothing after it closed it.
+
+    Reading backwards from the end, until that question's line:
+
+      - A "user_message" event or the end of the turn closes it.
+      - A question reply (codex_reply_refs) answers the indexes it names and
+        leaves the rest open. One whose references cannot be read closes it:
+        what it answered is not known.
+      - Every UserMessage item event must be accounted for by a question
+        reply. The reply's text is in its response_item line; whether the
+        event's own item also carries it was not captured, so an event that
+        does carry a readable reply counts as one, and the others are counted
+        against the reply response_items. More such events than replies
+        means the operator typed something else, which closes the question
+        (codex_operator_replied).
+
+    Only the unanswered questions are listed, each with its native index. No
+    answer text is read into the document.
+    """
     path = newest_rollout()
     if path is None:
         return NOT_PENDING
     f = open_regular(path)
     if f is None:
         return NOT_PENDING
+    answered = set()   # (call id, index) of every question reply seen
+    replies = 0        # reply response_items
+    unexplained = 0    # UserMessage item events that are not themselves replies
     with f:
         size = os.fstat(f.fileno()).st_size
         for raw in lines_backwards(f, size, QUESTION_SCAN_BYTES, SCAN_LINE_BYTES, True):
             if raw is None:
                 return NOT_PENDING
-            if b'"event_msg"' not in raw:
+            event = b'"event_msg"' in raw
+            if not event and CODEX_REPLY_MARK not in raw:
                 continue
             record = loads(raw)
             if record is None:
                 return NOT_PENDING
             payload = record.get("payload")
-            if record.get("type") != "event_msg" or not isinstance(payload, dict):
+            if not isinstance(payload, dict):
+                continue
+            if record.get("type") == "response_item":
+                if payload.get("type") != "message" or payload.get("role") != "user":
+                    continue  # a tool output or model text that quotes the tag
+                for text in codex_message_texts(payload):
+                    refs = codex_reply_refs(text)
+                    if refs is False:
+                        return NOT_PENDING
+                    if refs is not None:
+                        replies += 1
+                        answered.update(refs)
+                continue
+            if record.get("type") != "event_msg":
+                continue
+            if codex_user_message_item(payload):
+                own = [codex_reply_refs(text) for text in codex_message_texts(payload["item"])]
+                if any(refs is False for refs in own):
+                    return NOT_PENDING
+                own = [refs for refs in own if refs is not None]
+                if own:
+                    for refs in own:
+                        answered.update(refs)
+                else:
+                    unexplained += 1
                 continue
             if codex_operator_replied(payload):
                 return NOT_PENDING
@@ -380,10 +489,16 @@ def codex_pending(harness_ms):
                 continue
             if item.get("delivery") != "async" or not isinstance(item.get("questions"), list) or not item["questions"]:
                 continue
+            if unexplained > replies:
+                return NOT_PENDING
             asked = payload.get("completed_at_ms")
             if isinstance(asked, bool) or not isinstance(asked, int) or not 10 ** 11 < asked < 10 ** 14:
                 asked = parse_ts(record.get("timestamp"))
             questions = question_list(item["questions"], "title", codex_option, False)
+            if questions is not None:
+                questions = [q for q in questions if (item.get("id"), q["index"]) not in answered]
+                if not questions:
+                    return NOT_PENDING
             return pending_document(item.get("id"), asked, harness_ms, questions)
     return NOT_PENDING
 

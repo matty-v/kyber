@@ -124,8 +124,10 @@ ordinary authentication continues during reporting failure.
 
 ## Terminal permissions
 
-Terminal access is explicit. `agents:exec` permits terminal modes and commands
-only on exact `agentResources`; `machines:exec` uses a separate
+Terminal access is explicit. `agents:exec` permits terminal modes and commands,
+and answering the question an agent is asking
+(`POST /api/v1/agents/{name}/pending-question/answer`, which types the answer
+into the agent's terminal), only on exact `agentResources`; `machines:exec` uses a separate
 `machineResources` list. An Agent grant does not grant a Machine terminal,
 and a Machine grant does not grant the Agent terminal API. Lifecycle and task
 permissions do not imply either. The installation administrator retains both.
@@ -136,6 +138,14 @@ read the Agent's own files and credentials; they are not a read-only log view.
 The same check protects shell, direct commands, attach, history and device-auth
 modes before Kubernetes lookup and WebSocket upgrade. Generic terminal-preview
 routes remain administrator-only.
+
+Seeing an agent's question and answering it are separate permissions.
+`transcripts:read` shows the question in the console; answering it from the
+console also needs `agents:exec` on that Agent. A key with `transcripts:read`
+alone sees the question and its options, and is told "This key cannot answer."
+when it tries. A key with `agents:exec` alone can answer through the API but
+is not shown the question. Kyber does not keep the answer text: it is not in
+logs, security history or any response.
 
 Configured terminal integrations require stable principal, tenant, credential
 ID and generation plus exact namespace/name targets. Wildcards are rejected.
@@ -164,7 +174,7 @@ and failed upgrades do not copy upstream response bodies into terminal errors.
 | `secrets:read` | Read user-secret values, including files | `agentResources` |
 | `secrets:write` | Create, replace or delete user secrets; existing restart behavior applies | `agentResources` |
 | `logs:read` | Read live and archived operational logs | `agentResources` |
-| `transcripts:read` | Read archived conversation transcripts, the live native-subagent list and steps (`/subagents`), and the question the agent is asking its operator (`/pending-question`; Claude Code and Codex) | `agentResources` |
+| `transcripts:read` | Read archived conversation transcripts, the live native-subagent list and steps (`/subagents`), and the question the agent is asking its operator (`/pending-question`; Claude Code and Codex). Seeing it only: answering it needs `agents:exec` | `agentResources` |
 | `machines:logs:read` | Read host/node-agent operational logs | `machineResources` |
 
 These permissions are independent. Value read does not imply listing or

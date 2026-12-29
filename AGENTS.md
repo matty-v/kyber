@@ -1191,7 +1191,28 @@ Code version; `input needed` observed on 2.1.353 and 2.1.358 only), and
 is served too (`readers`; verified on a real Codex 0.179.0 agent): the last
 async question in the newest rollout is pending until a later operator message
 (`item_completed` with a `UserMessage` item, or `user_message`) or a turn end
-(`task_complete`, `turn_aborted`). Hermes answers `supported:false`. Guards
+(`task_complete`, `turn_aborted`). Hermes answers `supported:false`.
+`POST …/pending-question/answer` (MAT-260) answers that question and is NOT
+`transcripts:read`: it types into the agent's terminal, so it is
+`agents:exec` on the exact Agent (`agentSensitiveScope` classifies exactly
+that method and action; GET and every other `pending-question/` subpath stay
+unclassified, so administrator-only and 404). The body carries only the
+question id and, per listed question `index`, an option, options or text;
+the question text and option labels the in-pod script must see on screen
+come from a fresh read (`readPendingQuestionFresh`, never the 3 s cache).
+**The answer text leaves the control plane only on the stdin of
+`/usr/local/bin/kyber-answer-question <runtime>`** (agent container, the
+`execJobDispatch` nsenter/runuser prefix): never argv, slog, an Event, the
+Agent resource, an audit field, an error message or a response. That
+script's stdout is one result token and its stderr is counted, never read or
+logged. The exec runs under `context.WithoutCancel` with its own 40 s
+timeout, so a dropped request cannot cut a key sequence in half; the audit
+outcome is `success` only when the script reports `sent`. Everything that
+types into the agent's tmux pane shares one input lock,
+`${KYBER_JOBS_LOCK_DIR:-/persist/var/lock}/tmux-input.lock`: it is taken
+inside `kyber_tmux_paste` (`kyber-tmux-paste.sh`, used by the job dispatcher
+and compact) and held by `kyber-answer-question` for its whole key sequence,
+so a new writer must paste through that helper or take the same lock. Guards
 precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.

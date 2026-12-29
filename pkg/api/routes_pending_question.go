@@ -141,6 +141,33 @@ func (s *Server) readPendingQuestion(ctx context.Context, t *subagentTarget) (pe
 	if err != nil {
 		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
 	}
+	return interpretPendingQuestionRead(t.name, out)
+}
+
+// readPendingQuestionFresh reads the agent's disk now: no cache and no share
+// in a read that another caller started earlier. The answer route
+// (routes_pending_question_answer.go) decides on it whether an answer still
+// fits the question, and afterwards whether the question closed, so a
+// document up to pendingQuestionTTL old is not good enough there. The result
+// refreshes the cache for the viewers of the read route.
+func (s *Server) readPendingQuestionFresh(ctx context.Context, t *subagentTarget) (pendingquestion.Document, time.Time, *subagentProblem) {
+	reader, ok := pendingquestion.ReaderFor(t.runtime)
+	if !ok {
+		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
+	}
+	execCtx, cancel := context.WithTimeout(ctx, subagentExecTimeout)
+	defer cancel()
+	res := runPodReader(execCtx, pendingQuestionReader, t.exec, "agent-"+t.name, pendingquestion.Argv(reader, agentContainerStartedMs(t.pod)))
+	doc, at, problem := interpretPendingQuestionRead(t.name, res)
+	if problem == nil {
+		s.subagentReads.store(pendingQuestionCacheKey(t.name), subagentCached{podUID: t.pod.UID, at: at, question: doc})
+	}
+	return doc, at, problem
+}
+
+// interpretPendingQuestionRead turns one reader run into the document or the
+// problem to report. It logs the agent name and stable codes only.
+func interpretPendingQuestionRead(agent string, out subagentExecResult) (pendingquestion.Document, time.Time, *subagentProblem) {
 	if out.err != nil {
 		if errors.Is(out.err, context.DeadlineExceeded) {
 			return pendingquestion.Document{}, time.Time{}, problemQuestionTimeout
@@ -154,14 +181,14 @@ func (s *Server) readPendingQuestion(ctx context.Context, t *subagentTarget) (pe
 		if failure.Error == pendingquestion.ErrInvalidArguments || failure.Error == pendingquestion.ErrInternal {
 			code = failure.Error
 		}
-		slog.Warn("pending-question reader refused", "agent", t.name, "code", code)
+		slog.Warn("pending-question reader refused", "agent", agent, "code", code)
 		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
 	}
 	doc, ok := decodePendingQuestion(out.stdout)
 	if !ok {
 		// Neither the output nor the decode error is logged: both can quote
 		// the question.
-		slog.Error("pending-question reader returned an invalid document", "agent", t.name)
+		slog.Error("pending-question reader returned an invalid document", "agent", agent)
 		return pendingquestion.Document{}, time.Time{}, problemQuestionReadFailed
 	}
 	return doc, out.at, nil

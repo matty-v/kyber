@@ -133,6 +133,9 @@ func codexAsked() []any {
 func TestCodexWorkInventoryAsyncQuestion(t *testing.T) {
 	startedAt := time.Now().Add(-time.Minute).Truncate(time.Second).Unix()
 	ask := codexAgentItem("async", codexAsked())
+	// Two and three questions in one call: Codex takes one answer at a time.
+	askTwo := codexAgentItem("async", append(codexAsked(), codexAsked()...))
+	askThree := codexAgentItem("async", append(append(codexAsked(), codexAsked()...), codexAsked()...))
 	oversized := json.RawMessage(`{"data":[{"status":"inProgress","startedAt":` + fmt.Sprint(startedAt) + `,"items":[{"type":"agentMessage","delivery":"async","questions":[{}],"text":"` +
 		strings.Repeat("x", codexSummaryReadLimit) + `"}]}]}`)
 	for _, tc := range []struct {
@@ -150,6 +153,22 @@ func TestCodexWorkInventoryAsyncQuestion(t *testing.T) {
 			foreground: 1, views: []string{"summary"}, connections: 1},
 		{name: "second question after an answer", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), ask, codexUserItem(), ask)},
 			input: true, views: []string{"summary"}, connections: 1},
+		{name: "two questions, none answered", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askTwo)},
+			input: true, views: []string{"summary"}, connections: 1},
+		{name: "two questions, the first answered", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askTwo, codexUserItem())},
+			input: true, views: []string{"summary"}, connections: 1},
+		{name: "two questions, the first answered and the model went on", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askTwo, codexUserItem(), codexAgentItem(nil, nil))},
+			input: true, views: []string{"summary"}, connections: 1},
+		{name: "two questions, both answered", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askTwo, codexUserItem(), codexAgentItem(nil, nil), codexUserItem())},
+			foreground: 1, views: []string{"summary"}, connections: 1},
+		{name: "two questions, more messages than questions", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askTwo, codexUserItem(), codexUserItem(), codexUserItem())},
+			foreground: 1, views: []string{"summary"}, connections: 1},
+		{name: "three questions, two answered", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askThree, codexUserItem(), codexUserItem())},
+			input: true, views: []string{"summary"}, connections: 1},
+		{name: "a later question replaces the count of an earlier one", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), askTwo, codexUserItem(), ask, codexUserItem())},
+			foreground: 1, views: []string{"summary"}, connections: 1},
+		{name: "a turn completed with an answer still owed", thread: codexFakeThread{summary: codexSummaryTurn("completed", startedAt, codexUserItem(), askTwo, codexUserItem())},
+			foreground: 1, views: []string{"summary"}, connections: 1},
 		{name: "turn completed", thread: codexFakeThread{summary: codexSummaryTurn("completed", startedAt, codexUserItem(), ask)}, foreground: 1, views: []string{"summary"}, connections: 1},
 		{name: "async delivery with empty questions", thread: codexFakeThread{summary: codexSummaryTurn("inProgress", startedAt, codexUserItem(), codexAgentItem("async", []any{}))},
 			foreground: 1, views: []string{"summary"}, connections: 1},

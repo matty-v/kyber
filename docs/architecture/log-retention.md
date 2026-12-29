@@ -623,7 +623,7 @@ stream plumbing and stream cap (`podReader` in `pkg/api/routes_subagents.go`).
 ```json
 {"supported": true, "pending": true, "id": "toolu_…", "kind": "question",
  "askedAt": "2026-12-28T20:11:30.704Z",
- "questions": [{"text": "…", "header": "…",
+ "questions": [{"index": 0, "text": "…", "header": "…",
                 "options": [{"label": "…", "description": "…"}],
                 "multiSelect": false}],
  "observedAt": "…"}
@@ -761,8 +761,9 @@ reader's document against the same bounds and refuses anything else with
 **Permission and privacy.** The question and its options are prompt-derived
 text: `transcripts:read` on the exact Agent (or installation administrator),
 enumerated in `sensitive_routes.go`, enforced before any Kubernetes read,
-audited once per request (once per stream), `no-store`. A subpath or a
-non-GET method is not delegated. The document goes to the caller and nowhere
+audited once per request (once per stream), `no-store`. A non-GET method is
+not delegated, and neither is any subpath but the answer route below, which
+is a different permission. The document goes to the caller and nowhere
 else: the control plane logs only the agent name and stable codes for this
 endpoint (not the reader's stdout, a decode error, or, unlike the subagent
 reader, its stderr), and writes nothing from it to the audit record, a
@@ -792,6 +793,71 @@ subagent streams. The other failures are the subagent table's with the
 `pending_question_` prefix: `409 pending_question_reader_absent`,
 `503 pending_question_reader_unavailable`, `504 pending_question_read_timeout`
 and `502 pending_question_read_failed`.
+
+### Answering the pending question
+
+`POST /api/v1/agents/{name}/pending-question/answer` (MAT-260) delivers the
+operator's answer to the question the read route shows. It types into the
+agent's terminal, so it requires `agents:exec` on the exact Agent (or
+installation administrator); `transcripts:read` does not include it.
+`pkg/api/routes_pending_question_answer.go`.
+
+```json
+{"id": "toolu_…",
+ "answers": [{"index": 0, "option": 1},
+             {"index": 1, "options": [0, 2], "text": "…"},
+             {"index": 2, "text": "…"}]}
+```
+
+One answer per listed question, named by the question's `index`: `option` (a
+single-select question), `text` (any question), or `options` with optional
+`text` (a multiSelect question). Text is 1 to 4000 bytes after control
+characters other than newline are removed, and not blank. The body is decoded
+strictly (unknown fields refused, 128 KiB ceiling).
+
+**Order of work.** Admission and its audit record; the body; the Agent exists
+and is Running; its runtime has an answerer (Claude Code, Codex); the control
+plane can exec. Then the question is read again from the agent's disk,
+bypassing the read route's 3 s cache and its shared reads. The answer is
+refused with `409 question_changed` unless the document is pending, of kind
+`question`, has that id, lists exactly the answered indexes, and every option
+position exists (`options` only on a multiSelect, `option` only on a
+single-select). A question with more than 8 options is `422 unsupported`.
+
+**The exec.** In the `agent` container, with the argv prefix scheduled jobs
+use (`nsenter` into PID 1's namespaces, `runuser -u kyber`):
+`/usr/local/bin/kyber-answer-question <runtime>`. Its stdin is one JSON
+document: the id and, per question in listed order, `index`, `text`,
+`options` (the labels), `multiSelect` and `answer`. The question text and
+labels in it come from the fresh read, never from the caller; the script
+uses them to confirm the dialog on screen before every group of keys. The
+exec runs under a context detached from the request with its own 40 s
+timeout, so a caller that disconnects does not cut a key sequence in half.
+Both output streams are bounded (stdout 256 bytes, stderr 4 KiB).
+
+**Results.** The script prints one token. `sent`: the control plane re-reads
+the question every 700 ms for up to 10 s and answers `200 {"result": …}`:
+`closed` (not pending any more, another id, or none of the answered indexes
+still listed), `still_open`, or `unconfirmed` (the last re-read failed).
+`busy`, `not_on_screen`, `question_changed`, `session_restart_in_progress`
+and `agent_session_absent` are `409` with that code; `unsupported` is `422`;
+`failed`, any other output and any other exec failure are `500 failed`. An
+exec that could not launch the script (exit 126 or 127, or the launcher's own
+"not found" line naming the script) is `501 runtime_image_too_old`; a runtime
+without an answerer is `501 not_implemented`. The security-history outcome is
+`success` when the script reported `sent`, and `unknown` for every other exec
+(keys may have been sent before it stopped).
+
+**What is never stored.** The answer is the operator's own words. It leaves
+the control plane only on the script's stdin: it is not in the argv, a log
+line, a Kubernetes Event, the Agent resource, a security-history field, an
+error message or a response body, and the question text sent with it is
+treated the same way. The script's stdout is compared against the token list
+and its stderr is counted, not read; the server log carries the agent name,
+the runtime, the result token, the exit code and byte counts. Validation
+errors are fixed sentences that never quote the body. A canary test
+(`TestPendingQuestionAnswerTextStaysOutOfLogsAuditResponsesAndKubernetes`)
+holds this for every result.
 
 ## Failure modes
 

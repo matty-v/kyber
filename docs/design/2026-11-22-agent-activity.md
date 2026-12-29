@@ -182,15 +182,22 @@ question asked with the async question tool was open:
 
 Rule: a non-ephemeral thread that is `active` with no flag is waiting on an
 async question when its last turn is `inProgress` and, reading that turn's
-items in order, the last `agentMessage` with `delivery: "async"` and a
-non-empty `questions` array has no `userMessage` after it. Such a thread sets
-`needsInput` and is not counted as foreground, exactly like a flagged thread.
+items in order, fewer `userMessage` items follow the last `agentMessage` with
+`delivery: "async"` and a non-empty `questions` array than that array has
+elements. Codex takes the answers to a several-question call one at a time,
+one `userMessage` each, so the thread keeps waiting after the first of two
+answers. Such a thread sets `needsInput` and is not counted as foreground,
+exactly like a flagged thread. A message the operator types instead of
+answering closes the whole question in Codex yet is one `userMessage` like an
+answer: for a several-question call the reporter then reports a wait until
+the turn ends or another question is asked, because telling the two apart
+would need the message text.
 
-The reporter decodes only each item's `type`, `delivery` and whether
-`questions` is a non-empty array. Message and question text is never decoded,
-stored, logged or returned; one boolean leaves the function, so the activity
-path still carries no prompt-derived text. (The text itself is served only by
-the audited `transcripts:read` pending-question read.)
+The reporter decodes only each item's `type`, `delivery` and the number of
+elements in `questions`. Message and question text is never decoded, stored,
+logged or returned; one boolean leaves the function, so the activity path
+still carries no prompt-derived text. (The text itself is served only by the
+audited `transcripts:read` pending-question read.)
 
 The summary read replaces the `notLoaded` timing read for that thread only
 (one `thread/turns/list` per thread, as before); idle and flagged threads keep
