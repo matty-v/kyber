@@ -466,3 +466,85 @@ describe('what is kept and what is reset', () => {
     expect(container).toBeEmptyDOMElement()
   })
 })
+
+// The phone agent screen shows what was answered once the card has gone, so
+// the card says what went through. Nothing else about the card changes.
+describe('onSent', () => {
+  it('reports the chosen label once the answer went through', async () => {
+    state = pending([one])
+    const onSent = vi.fn()
+    render(<PendingQuestionCard agentName="alice" enabled onSent={onSent} />)
+    fireEvent.click(option(/SQLite/))
+    expect(onSent).not.toHaveBeenCalled()
+    await settle(SENT)
+    expect(onSent).toHaveBeenCalledTimes(1)
+    expect(onSent).toHaveBeenCalledWith('SQLite')
+  })
+
+  it('reports the typed text, on one line and cut to 80 characters', async () => {
+    state = pending([one])
+    const onSent = vi.fn()
+    render(<PendingQuestionCard agentName="alice" enabled onSent={onSent} />)
+    type(boxes()[0], `  Use the\nreplica ${'x'.repeat(100)}`)
+    fireEvent.click(send())
+    await settle(SENT)
+    const summary = onSent.mock.calls[0][0] as string
+    expect(summary).toHaveLength(80)
+    expect(summary.startsWith('Use the replica xxx')).toBe(true)
+    expect(summary.endsWith('…')).toBe(true)
+  })
+
+  it('reports every question\'s answer in order: labels, then text', async () => {
+    state = pending([
+      one,
+      { text: 'Which regions?', options: [{ label: 'EU' }, { label: 'US' }, { label: 'APAC' }], multiSelect: true },
+    ])
+    const onSent = vi.fn()
+    render(<PendingQuestionCard agentName="alice" enabled onSent={onSent} />)
+    fireEvent.click(option(/Postgres/))
+    fireEvent.click(option('APAC'))
+    fireEvent.click(option('EU'))
+    type(boxes()[1], 'and Canada')
+    fireEvent.click(send())
+    await settle(SENT)
+    expect(onSent).toHaveBeenCalledWith('Postgres; EU, APAC, and Canada')
+  })
+
+  it.each([FAILED, UNCONFIRMED, PARTIAL, BUSY, UNSUPPORTED, CHANGED, DENIED, TOO_OLD])('is not called when the answer did not go through ($kind)', async (outcome) => {
+    state = pending([one])
+    const onSent = vi.fn()
+    render(<PendingQuestionCard agentName="alice" enabled onSent={onSent} />)
+    fireEvent.click(option(/SQLite/))
+    await settle(outcome)
+    expect(onSent).not.toHaveBeenCalled()
+  })
+})
+
+describe('docked on the phone agent screen', () => {
+  it('renders the fallback, and nothing of its own, while no question is pending', () => {
+    state = { status: 'none' }
+    render(<PendingQuestionCard agentName="alice" enabled variant="docked" fallback={<button type="button">Actions</button>} headerAction={<button type="button">More</button>} />)
+    expect(screen.getByRole('button', { name: 'Actions' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+  })
+
+  it('replaces the fallback with the question, under a decorative grab handle, with Send beneath a full-width text box', () => {
+    state = pending([one])
+    render(<PendingQuestionCard agentName="alice" enabled variant="docked" fallback={<button type="button">Actions</button>} headerAction={<button type="button">More</button>} />)
+    expect(screen.queryByRole('button', { name: 'Actions' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'alice is asking' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'More' })).toBeInTheDocument()
+    expect(screen.getByTestId('question-handle')).toHaveAttribute('aria-hidden', 'true')
+    expect(send().parentElement).toBe(boxes()[0].parentElement)
+    expect(send().parentElement?.className).toContain('flex-col')
+    expect(send().className).toContain('w-full')
+    expect(option(/Postgres/).className).toContain('w-full')
+  })
+
+  it('has no grab handle and no fallback as the Overview card', () => {
+    state = pending([one])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.queryByTestId('question-handle')).not.toBeInTheDocument()
+  })
+})

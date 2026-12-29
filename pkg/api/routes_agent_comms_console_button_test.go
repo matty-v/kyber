@@ -144,7 +144,7 @@ func TestConsoleButton_PutTelegram_SetsButtonAndReportsActive(t *testing.T) {
 		t.Fatalf("button set for %v, want both allowed users", got)
 	}
 	for _, c := range calls {
-		if c.Token != "123:abc" || c.URL != "https://kyber-test.example/agents/dave" {
+		if c.Token != "123:abc" || c.URL != "https://kyber-test.example/agents/dave?from=telegram" {
 			t.Errorf("call = %+v, want dave's bot and dave's console page", c)
 		}
 	}
@@ -308,7 +308,7 @@ func TestConsoleButton_CreateAgentWithBot_SetsButton(t *testing.T) {
 
 	calls := bot.take()
 	if len(calls) != 1 || calls[0].Type != "web_app" || calls[0].Chat != 1000000001 ||
-		calls[0].URL != "https://kyber-test.example/agents/dave" {
+		calls[0].URL != "https://kyber-test.example/agents/dave?from=telegram" {
 		t.Fatalf("calls = %+v, want the new agent's bot to get its console button", calls)
 	}
 	if err := h.k8s.Get(context.Background(), types.NamespacedName{Namespace: "kyber-system", Name: "dave"}, &kyberv1.Agent{}); err != nil {

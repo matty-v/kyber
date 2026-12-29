@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, NavLink } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 import {
   ArrowLeft,
   LayoutDashboard,
@@ -16,9 +16,17 @@ import { useBackTo, usePrefixedPath } from '../lib/route-prefix'
 import { ClusterIdentifier } from './ClusterIdentifier'
 import { UpgradeBanner } from './UpgradeBanner'
 import { useCluster } from '../lib/cluster-context'
+import { ChromelessContext } from '../lib/chromeless'
 
 interface Props {
   children: ReactNode
+  /**
+   * Hides the app's own navigation: the phone top bar, the bottom tabs and the
+   * desktop sidebar. For a tab opened from an agent's Telegram "Console"
+   * button, where Telegram supplies the frame and the page is one agent.
+   * The upgrade banner, keyboard shortcuts and command palette stay.
+   */
+  chromeless?: boolean
 }
 
 function NavItem({
@@ -52,7 +60,11 @@ function NavItem({
   )
 }
 
-export function Layout({ children }: Props) {
+export function Layout({ children, chromeless: chromelessTab = false }: Props) {
+  // Chromeless only on one agent's pages: anywhere else (Logs, Settings, the
+  // agent list) the bars come back, or a Telegram open would have no way out.
+  const { pathname } = useLocation()
+  const chromeless = chromelessTab && /\/agents\/[^/]+/.test(pathname)
   const cluster = useCluster()
   const prefixed = usePrefixedPath()
   const backTo = useBackTo()
@@ -85,9 +97,10 @@ export function Layout({ children }: Props) {
   }, [cluster.name])
 
   return (
-    <div className="flex h-dvh flex-col bg-surface-base text-text-primary lg:flex-row">
+    <ChromelessContext.Provider value={chromeless}>
+    <div className="flex h-dvh flex-col bg-surface-base text-text-primary lg:flex-row" data-chromeless={chromeless || undefined}>
       {/* Top bar — mobile */}
-      <header className="flex items-center gap-2 border-b border-border-subtle bg-surface-raised px-4 pb-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] lg:hidden">
+      {!chromeless && <header className="flex items-center gap-2 border-b border-border-subtle bg-surface-raised px-4 pb-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] lg:hidden">
         {backTo && (
           <Link
             to={backTo.href}
@@ -103,10 +116,10 @@ export function Layout({ children }: Props) {
           Kyber
         </h1>
         <ClusterIdentifier inline />
-      </header>
+      </header>}
 
       {/* Sidebar — desktop */}
-      <nav className="hidden lg:flex lg:w-56 lg:flex-col lg:border-r lg:border-border-subtle lg:bg-surface-raised lg:p-4 lg:gap-1">
+      {!chromeless && <nav className="hidden lg:flex lg:w-56 lg:flex-col lg:border-r lg:border-border-subtle lg:bg-surface-raised lg:p-4 lg:gap-1">
         {backTo && (
           <Link
             to={backTo.href}
@@ -129,10 +142,11 @@ export function Layout({ children }: Props) {
         {navItems.map((item) => (
           <NavItem key={item.to} {...item} />
         ))}
-      </nav>
+      </nav>}
 
-      {/* Main content */}
-      <main className="flex-1 overflow-y-auto pb-20 lg:pb-0">
+      {/* Main content. Without the shell there are no bottom tabs to clear,
+          and no top bar to keep the page out of the status-bar inset. */}
+      <main className={`flex-1 overflow-y-auto ${chromeless ? 'pt-[env(safe-area-inset-top)]' : 'pb-20 lg:pb-0'}`}>
         {/* App-wide, so an operator who navigated away mid-upgrade still sees
             what is happening to the cluster under them. */}
         <UpgradeBanner />
@@ -140,16 +154,17 @@ export function Layout({ children }: Props) {
       </main>
 
       {/* Bottom tab bar — mobile */}
-      <nav className="fixed bottom-0 left-0 right-0 border-t border-border-subtle bg-surface-raised pb-[env(safe-area-inset-bottom)] lg:hidden">
+      {!chromeless && <nav className="fixed bottom-0 left-0 right-0 border-t border-border-subtle bg-surface-raised pb-[env(safe-area-inset-bottom)] lg:hidden">
         <div className="flex justify-around">
           {navItems.map((item) => (
             <NavItem key={item.to} {...item} horizontal />
           ))}
         </div>
-      </nav>
+      </nav>}
 
       <ShortcutHelpOverlay open={helpOpen} onClose={() => setHelpOpen(false)} />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
+    </ChromelessContext.Provider>
   )
 }

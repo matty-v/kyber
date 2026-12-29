@@ -20,7 +20,8 @@ import type { Agent } from '../lib/types'
 
 // vi.hoisted: vi.mock's factory is lifted above the imports, so anything it
 // closes over has to be hoisted with it.
-const { reauthorizeOAuth, forceAuth, startAgent, restartAgent, switchAgentRuntime, reauthorizeAPIKey, setSubscriptionUsage, idleMutation, effectiveModelList, agentModels } = vi.hoisted(() => ({
+const { reauthorizeOAuth, forceAuth, startAgent, restartAgent, switchAgentRuntime, reauthorizeAPIKey, setSubscriptionUsage, setAgentModel, idleMutation, effectiveModelList, agentModels } = vi.hoisted(() => ({
+  setAgentModel: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   setSubscriptionUsage: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   reauthorizeOAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   forceAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
@@ -33,7 +34,7 @@ const { reauthorizeOAuth, forceAuth, startAgent, restartAgent, switchAgentRuntim
     models: [], claudeCodeVersions: [], codexVersions: [], hermesVersions: [],
     source: 'empty' as const, isLoading: false,
   },
-  agentModels: vi.fn(() => ({ data: undefined, isLoading: false, isError: false })),
+  agentModels: vi.fn((): { data: { models: { id: string; displayName: string; contextWindow: number; contextWindowKnown: boolean }[] } | undefined; isLoading: boolean; isError: boolean } => ({ data: undefined, isLoading: false, isError: false })),
 }))
 
 vi.mock('../hooks/useAPI', () => ({
@@ -53,7 +54,7 @@ vi.mock('../hooks/useAPI', () => ({
   useDeleteArchive: idleMutation,
   useAgentImports: () => ({ data: [], isLoading: false }),
   useCancelAgentImport: idleMutation,
-  useSetAgentModel: idleMutation,
+  useSetAgentModel: () => setAgentModel,
   useAgentModels: agentModels,
   useSetAgentRuntimeVersion: idleMutation,
   useSetAgentResources: idleMutation,
@@ -200,6 +201,42 @@ describe('AgentDetail executeAction — NeedsAuth Restart pod (kyber#26)', () =>
     await user.clear(screen.getByLabelText('Endpoint model ID'))
     await user.type(screen.getByLabelText('Endpoint model ID'), 'cohere/north-mini-code:free')
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
+    // Apply asks first, saying what the change does to a running agent.
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(setAgentModel.mutateAsync).not.toHaveBeenCalled()
+    const sheet = screen.getByRole('dialog', { name: 'Model for lando' })
+    expect(within(sheet).getByText('Switch lando to cohere/north-mini-code:free?')).toBeInTheDocument()
+    expect(within(sheet).getByText("This restarts lando's pod; work in progress is interrupted.")).toBeInTheDocument()
+    await user.click(within(sheet).getByRole('button', { name: 'Switch' }))
+    expect(setAgentModel.mutateAsync).toHaveBeenCalledWith({ name: 'lando', model: 'cohere/north-mini-code:free' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('changes a catalog agent\'s model from the header chip, through the confirm step', async () => {
+    const user = userEvent.setup()
+    agentModels.mockReturnValue({ data: { models: [
+      { id: 'claude-opus-5', displayName: 'Opus 5', contextWindow: 200000, contextWindowKnown: true },
+      { id: 'claude-fable-5-2', displayName: 'Fable 5.2', contextWindow: 1000000, contextWindowKnown: true },
+    ] }, isLoading: false, isError: false })
+    vi.mocked(useAPIModule.useAgent).mockReturnValue({
+      data: { ...needsAuthAgent, phase: 'Running',
+        runtimeContract: { id: 'claude-code', name: 'Claude Code', contractVersion: '1.0', profile: 'interactive-tmux-v1',
+          cancellation: 'notify_only', features: ['model-catalog'], authModes: [] },
+      }, isLoading: false, error: null,
+    } as ReturnType<typeof useAPIModule.useAgent>)
+    render(<MemoryRouter initialEntries={['/agents/lando/general']}>
+      <Routes><Route path="/agents/:name/:section" element={<AgentDetail />} /></Routes>
+    </MemoryRouter>)
+    // The chip names the running model and opens the same sheet as General → Runtime → Model.
+    await user.click(screen.getByTestId('model-chip'))
+    expect(agentModels).toHaveBeenLastCalledWith('lando', true)
+    const sheet = screen.getByRole('dialog', { name: 'Model for lando' })
+    expect(within(sheet).getByRole('button', { name: /Opus 5/ })).toBeDisabled()
+    await user.click(within(sheet).getByRole('button', { name: /Fable 5\.2/ }))
+    expect(within(sheet).getByText('Switch lando to Fable 5.2?')).toBeInTheDocument()
+    await user.click(within(sheet).getByRole('button', { name: 'Switch' }))
+    expect(setAgentModel.mutateAsync).toHaveBeenCalledWith({ name: 'lando', model: 'claude-fable-5-2' })
+    agentModels.mockReturnValue({ data: undefined, isLoading: false, isError: false })
   })
 
   it('switches a running agent to a configured compatible harness', async () => {

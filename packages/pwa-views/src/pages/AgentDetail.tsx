@@ -1,10 +1,12 @@
 import { AgentEffortSettings } from '../components/ReasoningEffort'
 import { agentAuth, agentContract, agentOffersSubscriptionUsage, supportsModelSelection } from '../lib/runtime-contract'
-import { codexOpenRouterEvidence, isOpenRouterInference, validCodexOpenRouterModel } from '../lib/openrouter-inference'
+import { codexOpenRouterEvidence, isOpenRouterInference } from '../lib/openrouter-inference'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { ClusterContext } from '../lib/cluster-context'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePrefixedPath } from '../lib/route-prefix'
+import { usePhoneLayout } from '../lib/usePhoneLayout'
+import { useChromeless } from '../lib/chromeless'
 import { AlertTriangle, ArrowLeft, ArrowLeftRight, Play, Square, RotateCcw, KeyRound, Cpu, Trash2, MoreHorizontal, Minimize2, ScrollText, Wrench } from 'lucide-react'
 import {
   useAgent,
@@ -47,6 +49,10 @@ import { AgentDiskControl } from '../components/AgentDiskControl'
 import { PendingQuestionCard } from '../components/PendingQuestionCard'
 import { RestoreStatusCard } from '../components/RestoreStatusCard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ModelSheet, agentModelLabel } from '../components/ModelSheet'
+import { AgentActionsSheet } from '../components/AgentActionsSheet'
+import { AgentFocusScreen, focusTerminalHeight } from '../components/agent-focus/AgentFocusScreen'
+import { ModelChip } from '../components/agent-focus/ModelChip'
 import { agentActionConfirmMessage } from '../lib/agentMessages'
 import { Skeleton } from '../components/Skeleton'
 import { TokenUsageCard } from '../components/TokenUsage'
@@ -71,6 +77,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
+  agentSignInEntry,
   canSwitchRuntime,
   isLifecycleKind,
   lifecycleActionEndpoint,
@@ -145,6 +152,9 @@ const agentNavigation: LocalNavigationGroup<AgentSection>[] = [
     { id: 'a2a', label: 'A2A', description: 'Published capabilities' },
   ] },
 ]
+
+// How long "✓ Answered: …" stays on the phone screen after an answer went through.
+const ANSWERED_LINE_MS = 8000
 
 const agentSectionIds = new Set(agentNavigation.flatMap((group) => group.items.map((item) => item.id)))
 
@@ -585,7 +595,21 @@ export function AgentDetail() {
   // come separately from this agent's authenticated provider catalog.
   const effective = useEffectiveModelList(agent?.runtime)
   const [pending, setPending] = useState<ActionKind | null>(null)
-  const [newModel, setNewModel] = useState('')
+  // Phones get one focused screen at agents/:name (who, live terminal, one
+  // Actions button); every section route, Overview included, is the full
+  // console. From `sm` up nothing changes.
+  const phone = usePhoneLayout()
+  const chromeless = useChromeless()
+  const focused = phone && !section
+  const [actionsOpen, setActionsOpen] = useState(false)
+  // The last answer that went through, shown briefly. Display only: a new
+  // object per answer so the same answer twice restarts the timer.
+  const [answered, setAnswered] = useState<{ summary: string } | null>(null)
+  // Bumped when the session is restarted so the phone terminal re-attaches:
+  // an attach never reconnects by itself.
+  const [sessionEpoch, setSessionEpoch] = useState(0)
+  // Measured once per mount and never again (see focusTerminalHeight).
+  const [focusTerminalPx] = useState(() => focusTerminalHeight(typeof window === 'undefined' ? 0 : window.innerHeight, chromeless))
   const [newRuntimeVersion, setNewRuntimeVersion] = useState('')
   const [targetRuntime, setTargetRuntime] = useState('')
   const [targetAuthType, setTargetAuthType] = useState<AgentAuthType | ''>('')
@@ -600,11 +624,10 @@ export function AgentDetail() {
   const resourceOptions = useAgentResourceOptions(name, pending === 'set-resources')
 
   useEffect(() => {
-    if (pending === 'set-model' && !newModel && agentModels.data?.models[0]) {
-      const current = agentModels.data.models.find((model) => model.id === (agent?.currentModel || agent?.model))
-      setNewModel(current?.id ?? agentModels.data.models[0].id)
-    }
-  }, [pending, newModel, agentModels.data, agent?.model, agent?.currentModel])
+    if (!answered) return
+    const id = window.setTimeout(() => setAnswered(null), ANSWERED_LINE_MS)
+    return () => window.clearTimeout(id)
+  }, [answered])
 
   const authConnection = useContext(ClusterContext)
   const authScope = useRef(0)
@@ -621,6 +644,8 @@ export function AgentDetail() {
   useEffect(() => {
     authScope.current++
     setPending(null)
+    setActionsOpen(false)
+    setAnswered(null)
     setReauthVerifier('')
     setReauthState('')
     setReauthCode('')
@@ -697,7 +722,10 @@ export function AgentDetail() {
       if (action === 'start') await startAgent.mutateAsync(name)
       if (action === 'stop') await stopAgent.mutateAsync(name)
       if (action === 'restart') await restartAgent.mutateAsync(name)
-      if (action === 'restart-session') await restartAgentSession.mutateAsync(name)
+      if (action === 'restart-session') {
+        await restartAgentSession.mutateAsync(name)
+        if (actionScope === authScope.current) setSessionEpoch((epoch) => epoch + 1)
+      }
       if (action === 'compact-session') await compactAgentSession.mutateAsync(name)
       if (action === 'sign-in') {
         await forceNeedsAuthAgent.mutateAsync(name)
@@ -706,10 +734,6 @@ export function AgentDetail() {
       }
       if (action === 'force-needs-auth') await forceNeedsAuthAgent.mutateAsync(name)
       if (action === 'repair-runtime') await repairAgentRuntime.mutateAsync(name)
-      if (pending === 'set-model' && newModel) {
-        await setAgentModel.mutateAsync({ name, model: newModel })
-        setNewModel('')
-      }
       if (pending === 'set-runtime-version') {
         // Empty input is a deliberate clear (revert to fleet default).
         await setAgentRuntimeVersion.mutateAsync({ name, runtimeVersion: newRuntimeVersion })
@@ -734,6 +758,18 @@ export function AgentDetail() {
         navigate(prefixed('/agents'))
         return
       }
+    } finally {
+      if (actionScope === authScope.current) setPending(null)
+    }
+  }
+
+  // The model sheet confirms in the sheet and hands over the chosen model.
+  async function applyModel(model: string) {
+    const actionScope = authScope.current
+    try {
+      await setAgentModel.mutateAsync({ name, model })
+    } catch {
+      // The mutation reports its own failure; the sheet closes either way.
     } finally {
       if (actionScope === authScope.current) setPending(null)
     }
@@ -772,7 +808,13 @@ export function AgentDetail() {
       ? 'OpenRouter (direct)' : 'Harness provider'
 
   function selectSection(nextSection: AgentSection) {
-    navigate(prefixed(nextSection === 'overview' ? `/agents/${name}` : `/agents/${name}/${nextSection}`))
+    // The phone screen already carries what Overview is opened for (the
+    // sign-in cards), so going "to Overview" from it stays put.
+    if (nextSection === 'overview' && focused) return
+    // On a phone agents/:name is the focused screen, so the full console's
+    // Overview has to be asked for by name or the section menu would bounce
+    // straight back out of the console.
+    navigate(prefixed(nextSection === 'overview' && !phone ? `/agents/${name}` : `/agents/${name}/${nextSection}`))
   }
 
   // Per #128 amendment: Restart session is the primary header action when
@@ -789,10 +831,205 @@ export function AgentDetail() {
   const hasAgentActions = sessionActions.length > 0
   const hasPodActions = lifecycleItemsInMore(agent.phase).length > 0
 
+  const signIn = agentSignInEntry(agent)
+  const modelChip = canSelectModel ? (
+    <ModelChip label={agentModelLabel(agent, agentModels.data?.models)} onClick={() => setPending('set-model')} />
+  ) : null
+
+  // Why the agent is blocked and what unblocks it: the scheduling failure, the
+  // sign-in cards and the runtime mismatch cards. One piece of JSX, rendered
+  // by Overview and by the phone screen, over the state held above.
+  const blockers = (
+    <>
+      <SchedulingFailureBanner agent={agent} />
+      {!agent.inference && agentAuth(agent)?.flow === 'device-code' &&
+        (agent.phase === 'Starting' || agent.phase === 'NeedsAuth') && (
+        <CodexDeviceAuthPanel name={name} phase={agent.phase} runtimeName={agentContract(agent)?.name} useContract={Boolean(agent.runtimeContract)} footer={subscriptionUsageControl} />
+      )}
+      {agent.phase === 'NeedsAuth' && !agent.inference && agentAuth(agent)?.flow === 'authorization-code' && (
+        <Card className="border-warn/40 bg-warn-muted">
+          <h2 className="text-sm font-semibold text-warn mb-1">Re-authorization required</h2>
+          <p className="text-xs text-warn/80 mb-3">
+            {agent.blockedReason ??
+              'This agent\'s OAuth credential is missing, expired, or invalid. Re-authorize to resume.'}
+          </p>
+          {!reauthSuccess ? (
+            <div className="space-y-3">
+              <AuthorizationCodeFields
+                key={`${authConnection?.id}:${authConnection?.baseURL}:${name}:${agent.runtime}:${agent.authType}`}
+                id="reauth-code" disabled={reauthorizeAgent.isPending} auth={agentAuth(agent)!} providerName={agentContract(agent)?.name ?? 'provider'}
+                session={{ verifier: reauthVerifier, state: reauthState, code: reauthCode }}
+                onChange={value => { setReauthVerifier(value.verifier); setReauthState(value.state); setReauthCode(value.code); setReauthError(null) }}
+              />
+              {reauthVerifier && (
+                <div className="space-y-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={reauthorizeAgent.isPending}
+                    disabled={!reauthCode.trim() || reauthorizeAgent.isPending}
+                    onClick={async () => {
+                      setReauthError(null)
+                      const parsed = parseAuthorizationInput(reauthCode)
+                      if (!parsed) {
+                        setReauthError('Paste the authorization code the provider showed you')
+                        return
+                      }
+                      if (parsed.state && parsed.state !== reauthState) {
+                        setReauthError('State mismatch — authorize again')
+                        return
+                      }
+                      const scope = authScope.current
+                      try {
+                        await reauthorizeAgent.mutateAsync({
+                          name,
+                          body: {
+                            oauthCode: parsed.code,
+                            pkceVerifier: reauthVerifier,
+                            state: reauthState,
+                          },
+                        })
+                        if (scope !== authScope.current) return
+                        setReauthCode('')
+                        setReauthVerifier('')
+                        setReauthState('')
+                        setReauthSuccess(true)
+                      } catch (err) {
+                        if (scope !== authScope.current) return
+                        setReauthError(err instanceof Error ? err.message : 'Re-authorization failed')
+                      }
+                    }}
+                  >
+                    Sign in and resume
+                  </Button>
+                  {reauthError && (
+                    <p role="alert" className="text-xs text-danger bg-danger/10 rounded-lg px-3 py-2">
+                      {reauthError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-success bg-success/10 rounded-lg px-3 py-2">
+              Re-authorized successfully. The agent will transition out of NeedsAuth shortly.
+            </p>
+          )}
+          {subscriptionUsageControl && <div className="mt-3 border-t border-warn/20 pt-3">{subscriptionUsageControl}</div>}
+        </Card>
+      )}
+      {agent.phase === 'NeedsAuth' && !agent.inference && agentAuth(agent)?.flow === 'api-key' && (
+        <Card className="border-warn/40 bg-warn-muted">
+          <h2 className="text-sm font-semibold text-warn mb-1">{agentAuth(agent)?.name ?? 'API key'} required</h2>
+          <p className="text-xs text-warn/80 mb-3">Enter a credential for this harness to start the agent. Its previous harness credential remains saved separately.</p>
+          <label className="block text-xs font-medium text-text-muted" htmlFor="runtime-api-key">API key</label>
+          <input
+            id="runtime-api-key"
+            type="password"
+            value={runtimeAPIKey}
+            onChange={(event) => { setRuntimeAPIKey(event.target.value); setRuntimeAPIKeyError(null) }}
+            autoComplete="off"
+            className="mt-1 w-full rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-sm text-text-primary"
+          />
+          <Button
+            type="button" variant="primary" size="sm" className="mt-3"
+            loading={reauthorizeAPIKey.isPending} disabled={!runtimeAPIKey || reauthorizeAPIKey.isPending}
+            onClick={async () => {
+              const scope = authScope.current
+              try {
+                await reauthorizeAPIKey.mutateAsync({ name, apiKey: runtimeAPIKey })
+                if (scope !== authScope.current) return
+                setRuntimeAPIKey('')
+              } catch (err) {
+                if (scope !== authScope.current) return
+                setRuntimeAPIKeyError(err instanceof Error ? err.message : 'Authorization failed')
+              }
+            }}
+          >Save key and start</Button>
+          {runtimeAPIKeyError && <p className="mt-2 text-xs text-danger">{runtimeAPIKeyError}</p>}
+        </Card>
+      )}
+      {agent.phase === 'NeedsAuth' && agent.inference && (
+        <Card className="border-warn/40 bg-warn-muted">
+          <h2 className="text-sm font-semibold text-warn mb-1">{directOpenRouter ? 'OpenRouter credential' : 'Custom inference credential'}</h2>
+          <p className="text-xs text-warn/80 mb-3">
+            This harness uses the existing custom inference Secret. If its key needs changing,
+            update that Secret first, then retry startup.
+          </p>
+          <Button type="button" variant="primary" size="sm" loading={startAgent.isPending} onClick={() => startAgent.mutate(name)}>
+            Retry with existing credential
+          </Button>
+        </Card>
+      )}
+      <MismatchBadges agent={agent} />
+    </>
+  )
+
+  // The phone screen (agents/:name below `sm`). The terminal keeps the height
+  // measured at mount; the question card or the Actions button sits under it
+  // in normal flow and the page scrolls if it has to.
+  const focusScreen = focused ? (
+    <AgentFocusScreen
+      agent={agent}
+      onBack={chromeless ? undefined : () => navigate(prefixed('/agents'))}
+      modelChip={modelChip}
+      notices={blockers}
+      terminal={
+        <AgentTerminalPeek
+          // Re-attach after a session restart or a new pod.
+          key={`${agent.status.podName ?? ''}:${agent.status.startTime ?? ''}:${sessionEpoch}`}
+          agentName={name}
+          hasPod={Boolean(agent.status.podName)}
+          goal={agent.goal}
+          heightPx={focusTerminalPx}
+          bare
+        />
+      }
+      dock={
+        // The card owns the question stream, so it also says what to show
+        // while nothing is asked: the Actions button, and for a few seconds
+        // after an answer, what was answered.
+        <PendingQuestionCard
+          agentName={name}
+          enabled={agent.phase === 'Running'}
+          variant="docked"
+          onSent={(summary) => setAnswered({ summary })}
+          headerAction={
+            <Button variant="ghost" size="sm" aria-label="Actions" disabled={isActing || pending !== null} onClick={() => setActionsOpen(true)}>
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          }
+          fallback={
+            <>
+              {answered && (
+                <p role="status" data-testid="answered-line" className="truncate px-1 text-sm font-medium text-success">
+                  {answered.summary ? `✓ Answered: ${answered.summary}` : '✓ Answered'}
+                </p>
+              )}
+              <Button
+                variant="secondary"
+                size="lg"
+                className="w-full border border-border-default"
+                disabled={isActing || pending !== null}
+                onClick={() => setActionsOpen(true)}
+              >
+                Actions
+              </Button>
+            </>
+          }
+        />
+      }
+    />
+  ) : null
+
   return (
     <div>
+      {focusScreen}
+      {!focused && (
       <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
-        <Button variant="ghost" size="sm" onClick={() => navigate(prefixed('/agents'))}>
+        {/* On a phone the console is one level below the agent's own screen. */}
+        <Button variant="ghost" size="sm" aria-label={phone ? 'Back to agent' : 'Back to agents'} onClick={() => navigate(prefixed(phone ? `/agents/${name}` : '/agents'))}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} />
@@ -801,14 +1038,14 @@ export function AgentDetail() {
           <StatusBadge phase={agent.phase} />
           <SchedulingFailureBadge agent={agent} />
           <AgentActivityBadge agent={agent} />
+          {modelChip}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {!agent.inference && ['authorization-code', 'device-code', 'api-key'].includes(agentAuth(agent)?.flow ?? '') &&
-            (agent.phase === 'NeedsAuth' || lifecycleItemsInMore(agent.phase).includes('force-needs-auth')) && (
+          {signIn && (
             <Button variant="secondary" size="sm" disabled={isActing}
-              onClick={() => agent.phase === 'NeedsAuth' ? selectSection('overview') : setPending('sign-in')}>
+              onClick={() => signIn.paused ? selectSection('overview') : setPending('sign-in')}>
               <KeyRound className="h-4 w-4" />
-              {agentAuth(agent)?.flow === 'api-key' ? 'Update API key' : 'Sign in'}
+              {signIn.apiKey ? 'Update API key' : 'Sign in'}
             </Button>
           )}
           <Button variant="secondary" size="sm" onClick={() => navigate(prefixed(`/settings/logs?agent=${encodeURIComponent(name)}`))}>
@@ -835,7 +1072,7 @@ export function AgentDetail() {
               {hasAgentActions && (
                 <>
                   <DropdownMenuLabel>Agent actions</DropdownMenuLabel>
-                  <SessionMenuItems phase={agent.phase} onSelect={setPending} />
+                  <SessionMenuItems phase={agent.phase} capabilities={agent.runtimeCapabilities} onSelect={setPending} />
                 </>
               )}
               {hasPodActions && (
@@ -864,132 +1101,13 @@ export function AgentDetail() {
           </DropdownMenu>
         </div>
       </div>
+      )}
 
+      {!focused && (
       <LocalNavigation title={agent.id} value={activeSection} groups={agentNavigation} onChange={selectSection}>
         {activeSection === 'overview' && (
           <div className="space-y-4">
-          <SchedulingFailureBanner agent={agent} />
-          {!agent.inference && agentAuth(agent)?.flow === 'device-code' &&
-            (agent.phase === 'Starting' || agent.phase === 'NeedsAuth') && (
-            <CodexDeviceAuthPanel name={name} phase={agent.phase} runtimeName={agentContract(agent)?.name} useContract={Boolean(agent.runtimeContract)} footer={subscriptionUsageControl} />
-          )}
-          {agent.phase === 'NeedsAuth' && !agent.inference && agentAuth(agent)?.flow === 'authorization-code' && (
-            <Card className="border-warn/40 bg-warn-muted">
-              <h2 className="text-sm font-semibold text-warn mb-1">Re-authorization required</h2>
-              <p className="text-xs text-warn/80 mb-3">
-                {agent.blockedReason ??
-                  'This agent\'s OAuth credential is missing, expired, or invalid. Re-authorize to resume.'}
-              </p>
-              {!reauthSuccess ? (
-                <div className="space-y-3">
-                  <AuthorizationCodeFields
-                    key={`${authConnection?.id}:${authConnection?.baseURL}:${name}:${agent.runtime}:${agent.authType}`}
-                    id="reauth-code" disabled={reauthorizeAgent.isPending} auth={agentAuth(agent)!} providerName={agentContract(agent)?.name ?? 'provider'}
-                    session={{ verifier: reauthVerifier, state: reauthState, code: reauthCode }}
-                    onChange={value => { setReauthVerifier(value.verifier); setReauthState(value.state); setReauthCode(value.code); setReauthError(null) }}
-                  />
-                  {reauthVerifier && (
-                    <div className="space-y-2">
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        loading={reauthorizeAgent.isPending}
-                        disabled={!reauthCode.trim() || reauthorizeAgent.isPending}
-                        onClick={async () => {
-                          setReauthError(null)
-                          const parsed = parseAuthorizationInput(reauthCode)
-                          if (!parsed) {
-                            setReauthError('Paste the authorization code the provider showed you')
-                            return
-                          }
-                          if (parsed.state && parsed.state !== reauthState) {
-                            setReauthError('State mismatch — authorize again')
-                            return
-                          }
-                          const scope = authScope.current
-                          try {
-                            await reauthorizeAgent.mutateAsync({
-                              name,
-                              body: {
-                                oauthCode: parsed.code,
-                                pkceVerifier: reauthVerifier,
-                                state: reauthState,
-                              },
-                            })
-                            if (scope !== authScope.current) return
-                            setReauthCode('')
-                            setReauthVerifier('')
-                            setReauthState('')
-                            setReauthSuccess(true)
-                          } catch (err) {
-                            if (scope !== authScope.current) return
-                            setReauthError(err instanceof Error ? err.message : 'Re-authorization failed')
-                          }
-                        }}
-                      >
-                        Sign in and resume
-                      </Button>
-                      {reauthError && (
-                        <p role="alert" className="text-xs text-danger bg-danger/10 rounded-lg px-3 py-2">
-                          {reauthError}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-success bg-success/10 rounded-lg px-3 py-2">
-                  Re-authorized successfully. The agent will transition out of NeedsAuth shortly.
-                </p>
-              )}
-              {subscriptionUsageControl && <div className="mt-3 border-t border-warn/20 pt-3">{subscriptionUsageControl}</div>}
-            </Card>
-          )}
-          {agent.phase === 'NeedsAuth' && !agent.inference && agentAuth(agent)?.flow === 'api-key' && (
-            <Card className="border-warn/40 bg-warn-muted">
-              <h2 className="text-sm font-semibold text-warn mb-1">{agentAuth(agent)?.name ?? 'API key'} required</h2>
-              <p className="text-xs text-warn/80 mb-3">Enter a credential for this harness to start the agent. Its previous harness credential remains saved separately.</p>
-              <label className="block text-xs font-medium text-text-muted" htmlFor="runtime-api-key">API key</label>
-              <input
-                id="runtime-api-key"
-                type="password"
-                value={runtimeAPIKey}
-                onChange={(event) => { setRuntimeAPIKey(event.target.value); setRuntimeAPIKeyError(null) }}
-                autoComplete="off"
-                className="mt-1 w-full rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-sm text-text-primary"
-              />
-              <Button
-                type="button" variant="primary" size="sm" className="mt-3"
-                loading={reauthorizeAPIKey.isPending} disabled={!runtimeAPIKey || reauthorizeAPIKey.isPending}
-                onClick={async () => {
-                  const scope = authScope.current
-                  try {
-                    await reauthorizeAPIKey.mutateAsync({ name, apiKey: runtimeAPIKey })
-                    if (scope !== authScope.current) return
-                    setRuntimeAPIKey('')
-                  } catch (err) {
-                    if (scope !== authScope.current) return
-                    setRuntimeAPIKeyError(err instanceof Error ? err.message : 'Authorization failed')
-                  }
-                }}
-              >Save key and start</Button>
-              {runtimeAPIKeyError && <p className="mt-2 text-xs text-danger">{runtimeAPIKeyError}</p>}
-            </Card>
-          )}
-          {agent.phase === 'NeedsAuth' && agent.inference && (
-            <Card className="border-warn/40 bg-warn-muted">
-              <h2 className="text-sm font-semibold text-warn mb-1">{directOpenRouter ? 'OpenRouter credential' : 'Custom inference credential'}</h2>
-              <p className="text-xs text-warn/80 mb-3">
-                This harness uses the existing custom inference Secret. If its key needs changing,
-                update that Secret first, then retry startup.
-              </p>
-              <Button type="button" variant="primary" size="sm" loading={startAgent.isPending} onClick={() => startAgent.mutate(name)}>
-                Retry with existing credential
-              </Button>
-            </Card>
-          )}
-          <MismatchBadges agent={agent} />
+          {blockers}
           <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} />
           <AgentTerminalPeek agentName={name} hasPod={Boolean(agent.status.podName)} goal={agent.goal} />
           <TokenUsageCard data={tokenUsage.data} isLoading={tokenUsage.isLoading} />
@@ -1108,7 +1226,7 @@ export function AgentDetail() {
                         <p className="mt-1 text-xs text-text-muted">{canSelectModel ? 'Model, harness version, and compute allocation.' : 'Harness version and compute allocation.'}</p>
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {canSelectModel && <Button size="sm" variant="secondary" onClick={() => { setNewModel(agent.currentModel || agent.model); setPending('set-model') }}>Model</Button>}
+                        {canSelectModel && <Button size="sm" variant="secondary" onClick={() => setPending('set-model')}>Model</Button>}
                         <Button size="sm" variant="secondary" onClick={() => { setNewRuntimeVersion(agent.runtimeVersion?.requestedVersion ?? ''); setPending('set-runtime-version') }}>Harness</Button>
                         <Button size="sm" variant="secondary" disabled={!canSwitchRuntime(agent.phase)} onClick={() => { setTargetRuntime(''); setTargetAuthType(''); setPending('switch-runtime') }}>Switch harness</Button>
                         <Button size="sm" variant="secondary" onClick={() => { setNewCPU(agent.resources.cpu); setNewMemory(agent.resources.memory); setPending('set-resources') }}>Resources</Button>
@@ -1166,64 +1284,32 @@ export function AgentDetail() {
         )}
         {activeSection === 'shell' && <ShellTab agentName={name} />}
       </LocalNavigation>
+      )}
 
-      {/* Set model dialog — custom modal because we need an input field inside */}
+      {/* One model picker for the header chip and General → Runtime → Model.
+          Mounted per opening, so each opening starts from the current model. */}
       {pending === 'set-model' && canSelectModel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-surface-sunken/60 backdrop-blur-sm" onClick={() => setPending(null)} />
-          <div className="relative z-10 max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-xl border border-border-subtle bg-surface-raised p-6 shadow-xl">
-            <h2 className="text-base font-semibold text-text-primary mb-4">Change model</h2>
-            {(() => {
-              const models = agentModels.data?.models ?? []
-              return (
-                <>
-                  {!endpointModel && agentModels.isLoading && <p className="mb-3 text-sm text-text-muted">Loading models from the authenticated agent…</p>}
-                  {!endpointModel && agentModels.isError && (
-                    <p className="mb-3 text-sm text-warning">
-                      No authenticated model catalog is available yet. Finish authentication and wait a few seconds, then reopen this dialog.
-                    </p>
-                  )}
-                  {endpointModel ? <>
-                    <label htmlFor="agent-new-endpoint-model" className="mb-2 block text-sm text-text-muted">Endpoint model ID</label>
-                    <input id="agent-new-endpoint-model" value={newModel} onChange={e => setNewModel(e.target.value)} className="w-full rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-sm text-text-primary focus:border-accent focus:outline-none" />
-                  </> : <select
-                    value={newModel}
-                    onChange={(e) => setNewModel(e.target.value)}
-                    className="w-full rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-sm text-text-primary focus:border-accent focus:outline-none"
-                    disabled={models.length === 0}
-                  >
-                    {!newModel && <option value="">Select a model</option>}
-                    {newModel && !models.some((m) => m.id === newModel) && <option value={newModel}>{newModel} · current model (not in catalog)</option>}
-                    {models.map((m) => {
-					  const k = Math.round(m.contextWindow / 1000)
-					  const window = k >= 1000 ? `${(k / 1000).toFixed(0)}M ctx` : `${k}K ctx`
-					  const label = m.contextWindowKnown ? window : 'context unknown'
-                      return (
-                        <option key={m.id} value={m.id}>
-                          {(m.displayName || m.id)} · {label}
-                        </option>
-                      )
-                    })}
-                  </select>}
-                </>
-              )
-            })()}
-            <div className="mt-4 flex gap-3 justify-end">
-              <Button variant="ghost" size="sm" onClick={() => setPending(null)} disabled={isActing}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => void executeAction()}
-                loading={isActing}
-                disabled={!newModel.trim() || (directOpenRouter && !validCodexOpenRouterModel(newModel))}
-              >
-                Apply
-              </Button>
-            </div>
-          </div>
-        </div>
+        <ModelSheet
+          open
+          agent={agent}
+          catalog={agentModels}
+          applying={setAgentModel.isPending}
+          onApply={(model) => void applyModel(model)}
+          onClose={() => setPending(null)}
+        />
+      )}
+
+      {/* The phone screen's actions. It closes before a confirm opens, so the
+          two never stack. */}
+      {focused && (
+        <AgentActionsSheet
+          open={actionsOpen}
+          agent={agent}
+          onClose={() => setActionsOpen(false)}
+          onAction={(kind) => { setActionsOpen(false); setPending(kind) }}
+          onOpenSecrets={() => { setActionsOpen(false); navigate(prefixed(`/agents/${name}/secrets`)) }}
+          onOpenConsole={() => { setActionsOpen(false); navigate(prefixed(`/agents/${name}/overview`)) }}
+        />
       )}
 
       {pending === 'switch-runtime' && (

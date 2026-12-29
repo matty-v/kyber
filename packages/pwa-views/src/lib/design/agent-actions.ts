@@ -8,7 +8,8 @@
  * single-primary-button layout.
  */
 
-import type { AgentPhase, RuntimeFeatureAvailability } from '../types'
+import { agentAuth } from '../runtime-contract'
+import type { Agent, AgentPhase, RuntimeFeatureAvailability } from '../types'
 
 // Actions that operate on the agent's live session and leave the pod alone.
 // The "Agent actions" section of the More menu.
@@ -157,4 +158,19 @@ export function lifecycleItemsInMore(phase: AgentPhase): AgentLifecycleKind[] {
 // the ⋯ menu entry and the General-section button so they cannot disagree.
 export function canSwitchRuntime(phase: AgentPhase): boolean {
   return phase === 'Running' || phase === 'Stopped' || phase === 'Failed' || phase === 'NeedsAuth'
+}
+
+// The provider sign-in entry (header button, phone Actions sheet), or null
+// when the agent has none: an agent on a custom inference endpoint signs in to
+// nothing, and a phase with no way into NeedsAuth cannot be paused for it.
+// `paused` is an agent already waiting in NeedsAuth, where the entry only
+// leads to the sign-in card; `apiKey` agents update a key rather than sign in.
+// One predicate so the two surfaces cannot disagree.
+export function agentSignInEntry(agent: Agent): { paused: boolean; apiKey: boolean } | null {
+  if (agent.inference) return null
+  const flow = agentAuth(agent)?.flow ?? ''
+  if (!['authorization-code', 'device-code', 'api-key'].includes(flow)) return null
+  const paused = agent.phase === 'NeedsAuth'
+  if (!paused && !lifecycleItemsInMore(agent.phase).includes('force-needs-auth')) return null
+  return { paused, apiKey: flow === 'api-key' }
 }

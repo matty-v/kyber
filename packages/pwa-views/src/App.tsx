@@ -18,7 +18,7 @@ function LegacySettingsRedirect({ section }: { section: 'metrics' | 'logs' }) {
   return <Navigate replace to={`${prefixed(`/settings/${section}`)}${location.search}`} />
 }
 
-function AppRoutes() {
+function AppRoutes({ chromeless }: { chromeless: boolean }) {
   // Attach the WebSocket event bus — invalidates React Query caches on CRD changes.
   useWebSocket()
 
@@ -34,7 +34,7 @@ function AppRoutes() {
   }
 
   return (
-    <Layout>
+    <Layout chromeless={chromeless}>
       <div
         key={location.pathname}
         style={{ animation: 'kyber-fade-in 220ms ease-out' }}
@@ -58,6 +58,11 @@ function AppRoutes() {
   )
 }
 
-export function App() {
-  return <AppRoutes />
+/**
+ * `chromeless` hides the app shell's navigation (see Layout). The host decides
+ * it once, at boot: in-app navigation drops any URL parameter, so it cannot
+ * be read per route.
+ */
+export function App({ chromeless = false }: { chromeless?: boolean } = {}) {
+  return <AppRoutes chromeless={chromeless} />
 }

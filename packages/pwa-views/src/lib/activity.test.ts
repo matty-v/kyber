@@ -1,7 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { describe, it, expect } from 'vitest'
 import type { Agent, AgentWorkView } from './types'
-import { activityGroups, activityServerNow, backgroundJobCount, backgroundSummary, projectWork, recordActivityReceipt, shareActivityReceipts } from './activity'
+import { NEEDS_INPUT_LABEL, activityGroups, activityServerNow, backgroundJobCount, backgroundSummary, projectWork, recordActivityReceipt, shareActivityReceipts, workLabel } from './activity'
 const server = Date.parse('2026-11-22T20:00:00Z')
 function agent(id: string, patch: Partial<AgentWorkView> = {}): Agent {
   const a = { id, phase: 'Running', activity: { work: { state: 'working', serverTime: new Date(server).toISOString(), expiresAt: new Date(server + 60000).toISOString(), observedAt: new Date(server).toISOString(), stateSince: new Date(server - 1000).toISOString(), foregroundCount: 1, backgroundCount: 0, ...patch } } } as Agent
@@ -80,5 +80,23 @@ describe('current-work projection', () => {
     expect(backgroundSummary(view({ backgroundCount: 1, subagentCount: 1, backgroundSubagentCount: 1 }))).toBe('1 subagent running')
     expect(backgroundSummary(view({ backgroundCount: 2, subagentCount: 0, backgroundSubagentCount: 0 }))).toBe('2 background jobs running')
     expect(backgroundSummary(view({ backgroundCount: 2 }))).toBe('2 background jobs running')
+  })
+})
+
+describe('the work label', () => {
+  it('names the state when the agent is not waiting on its operator', () => {
+    expect(workLabel(projectWork(agent('w'), 100))).toBe('Working')
+    expect(workLabel(projectWork(agent('i', { state: 'waiting', foregroundCount: 0 }), 100))).toBe('Waiting')
+    expect(workLabel(projectWork(agent('b', { state: 'background', foregroundCount: 0, backgroundCount: 2 }), 100))).toBe('2 background jobs running')
+    expect(workLabel(projectWork({ id: 'legacy', phase: 'Running', activity: { state: 'working' } } as Agent, 100))).toBe('Activity unavailable')
+  })
+  it('says "Waiting on you" ahead of every other label when the harness needs input', () => {
+    expect(NEEDS_INPUT_LABEL).toBe('Waiting on you')
+    expect(workLabel(projectWork(agent('w', { needsInput: true }), 100))).toBe('Waiting on you')
+    expect(workLabel(projectWork(agent('i', { state: 'waiting', foregroundCount: 0, needsInput: true }), 100))).toBe('Waiting on you')
+    expect(workLabel(projectWork(agent('b', { state: 'background', foregroundCount: 0, backgroundCount: 2, needsInput: true }), 100))).toBe('Waiting on you')
+  })
+  it('does not say it for an observation that cannot be trusted', () => {
+    expect(workLabel(projectWork(agent('stale', { needsInput: true }), 60100))).toBe('Activity unavailable')
   })
 })

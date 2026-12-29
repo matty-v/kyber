@@ -24,6 +24,11 @@ import { Layout } from './Layout'
 import { ClusterProvider, type Cluster } from '../lib/cluster-context'
 import { RoutePrefixProvider, type BackTo } from '../lib/route-prefix'
 import { TooltipProvider } from './ui/tooltip'
+import { useChromeless } from '../lib/chromeless'
+
+function ChromelessProbe() {
+  return <output data-testid="chromeless">{String(useChromeless())}</output>
+}
 
 const mockCluster: Cluster = {
   id: 'abc',
@@ -49,7 +54,7 @@ if (
   Element.prototype.scrollIntoView = function () {}
 }
 
-function renderLayout(initialPath: string, backTo?: BackTo, cluster: Cluster = mockCluster) {
+function renderLayout(initialPath: string, backTo?: BackTo, cluster: Cluster = mockCluster, chromeless?: boolean) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
@@ -57,8 +62,9 @@ function renderLayout(initialPath: string, backTo?: BackTo, cluster: Cluster = m
         <TooltipProvider>
             <ClusterProvider value={cluster}>
               <RoutePrefixProvider prefix="" backTo={backTo}>
-                <Layout>
+                <Layout chromeless={chromeless}>
                   <div>page content</div>
+                  <ChromelessProbe />
                 </Layout>
               </RoutePrefixProvider>
             </ClusterProvider>
@@ -156,5 +162,43 @@ describe('Layout — NavLink/Link under react-router-dom', () => {
       expect(cluster?.firstElementChild).toHaveClass('min-w-0', 'truncate')
       unmount()
     }
+  })
+})
+
+// Opened from an agent's Telegram "Console" button the app's own navigation is
+// left out: Telegram supplies the frame and the page is one agent.
+describe('Layout — chromeless', () => {
+  it('shows the shell by default and tells pages so', () => {
+    renderLayout('/agents/han')
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.getAllByRole('navigation').length).toBe(2)
+    expect(screen.getByTestId('chromeless')).toHaveTextContent('false')
+    expect(screen.getByRole('main').className).toContain('pb-20')
+  })
+
+  it('hides the top bar, the bottom tabs and the sidebar, and keeps the page', () => {
+    renderLayout('/agents/han', { href: '/clusters', label: 'Clusters' }, mockCluster, true)
+    expect(screen.queryByRole('banner')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /dashboard/i })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('back-to-host')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cluster-identifier')).not.toBeInTheDocument()
+    expect(screen.getByText('page content')).toBeInTheDocument()
+    expect(screen.getByTestId('chromeless')).toHaveTextContent('true')
+    // No bottom tabs to clear.
+    expect(screen.getByRole('main').className).not.toContain('pb-20')
+  })
+
+  it('brings the bars back off the agent pages, so a Telegram open is never stranded', () => {
+    renderLayout('/settings/logs', undefined, mockCluster, true)
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.getAllByRole('navigation').length).toBe(2)
+    expect(screen.getByTestId('chromeless')).toHaveTextContent('false')
+  })
+
+  it('still sets the document title', () => {
+    const { unmount } = renderLayout('/agents/han', undefined, mockCluster, true)
+    expect(document.title).toBe('Kyber: kyber-test')
+    unmount()
   })
 })

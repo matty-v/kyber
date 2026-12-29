@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import type { Agent, AgentPhase } from '../types'
 import {
+  agentSignInEntry,
   canSwitchRuntime,
   isLifecycleKind,
   lifecycleActionEndpoint,
@@ -222,5 +224,38 @@ describe('canSwitchRuntime', () => {
     for (const phase of ['', 'Starting', 'Creating', 'Stopping', 'Restarting', 'BrokenRuntime', 'MemoryExhausted', 'DiskExhausted', 'Draining', 'WaitingForMachine', 'Deleted'] as const) {
       expect(canSwitchRuntime(phase)).toBe(false)
     }
+  })
+})
+
+// One predicate for the header's sign-in button and the phone Actions sheet.
+describe('agentSignInEntry', () => {
+  const agent = (flow: string, patch: Partial<Agent> = {}): Agent => ({
+    id: 'han', phase: 'Running', runtime: 'claude-code', authType: 'oauth',
+    runtimeContract: { id: 'claude-code', name: 'Claude Code', contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only', features: [], authModes: flow ? [{ id: 'oauth', name: 'Sign-in', flow }] : [] },
+    ...patch,
+  } as Agent)
+
+  it.each(['authorization-code', 'device-code'])('offers sign-in for a %s agent that can be paused', (flow) => {
+    expect(agentSignInEntry(agent(flow))).toEqual({ paused: false, apiKey: false })
+  })
+  it('is an API-key update for an API-key agent', () => {
+    expect(agentSignInEntry(agent('api-key'))).toEqual({ paused: false, apiKey: true })
+  })
+  it('only leads to the sign-in card for an agent already in NeedsAuth', () => {
+    expect(agentSignInEntry(agent('authorization-code', { phase: 'NeedsAuth' }))).toEqual({ paused: true, apiKey: false })
+  })
+  it('is absent on a custom inference endpoint, whatever the phase', () => {
+    const inference = { baseURL: 'https://llm.example.test/v1', model: 'custom' } as Agent['inference']
+    expect(agentSignInEntry(agent('authorization-code', { inference }))).toBeNull()
+    expect(agentSignInEntry(agent('authorization-code', { inference, phase: 'NeedsAuth' }))).toBeNull()
+  })
+  it('is absent for a harness with no sign-in flow', () => {
+    expect(agentSignInEntry(agent(''))).toBeNull()
+  })
+  it.each<AgentPhase>(['Restarting', 'Stopping', 'Creating', 'BrokenRuntime', 'WaitingForMachine', 'Deleted'])('is absent while %s: there is no way into sign-in', (phase) => {
+    expect(agentSignInEntry(agent('authorization-code', { phase }))).toBeNull()
+  })
+  it.each<AgentPhase>(['Running', 'Starting', 'Stopped', 'Failed', 'MemoryExhausted', 'DiskExhausted'])('is offered while %s', (phase) => {
+    expect(agentSignInEntry(agent('authorization-code', { phase }))).not.toBeNull()
   })
 })

@@ -193,7 +193,7 @@ func TestSync_SetsButtonForEveryAllowedUser(t *testing.T) {
 		t.Fatalf("web_app chats = %v, want [111 222]", got)
 	}
 	for _, c := range calls {
-		if c.Token != testToken || c.Text != ButtonText || c.URL != testBase+"/agents/han" {
+		if c.Token != testToken || c.Text != ButtonText || c.URL != testBase+"/agents/han?from=telegram" {
 			t.Errorf("call = %+v, want token/text/url for han's console page", c)
 		}
 	}
@@ -256,7 +256,7 @@ func TestSync_PublicURLChange_RepointsEveryButton(t *testing.T) {
 	if got := chats(calls, "web_app"); !slices.Equal(got, []int64{111, 222}) {
 		t.Fatalf("re-pointed %v, want [111 222]", got)
 	}
-	if calls[0].URL != "https://moved.example/agents/han" {
+	if calls[0].URL != "https://moved.example/agents/han?from=telegram" {
 		t.Errorf("url = %q", calls[0].URL)
 	}
 }
@@ -792,5 +792,27 @@ func TestSync_ConcurrentWriter_LosesCleanlyAndRecovers(t *testing.T) {
 	}
 	if sec.Labels["touched"] != "by-another-writer" {
 		t.Error("the other writer's change was lost")
+	}
+}
+
+// The button URL marks the open as coming from Telegram so the console leaves
+// out its own navigation bars. The name is path-escaped; the marker is fixed.
+func TestPageURL_MarksTelegramOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, agent, want string
+	}{
+		{"plain", "https://kyber.example", "han", "https://kyber.example/agents/han?from=telegram"},
+		{"trailing slash and spaces", " https://kyber.example/ ", "han", "https://kyber.example/agents/han?from=telegram"},
+		{"sub-path", "https://example.com/kyber", "r2-d2", "https://example.com/kyber/agents/r2-d2?from=telegram"},
+		{"escaped name", "https://kyber.example", "a b?c", "https://kyber.example/agents/a%20b%3Fc?from=telegram"},
+		{"not https", "http://kyber.internal", "han", ""},
+		{"empty", "", "han", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Syncer{PublicURL: tc.base}
+			if got := s.PageURL(tc.agent); got != tc.want {
+				t.Errorf("PageURL(%q) with base %q = %q, want %q", tc.agent, tc.base, got, tc.want)
+			}
+		})
 	}
 }

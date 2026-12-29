@@ -96,6 +96,19 @@ export function activityGroups(agents: Agent[], monotonicNow = performance.now()
 }
 
 export const workLabels: Record<WorkState, string> = { working: 'Working', background: 'Background work', waiting: 'Waiting', unavailable: 'Activity unavailable', excluded: '' }
+// What the operator is told when the harness is waiting for their input. It
+// comes ahead of every other label: an agent that is working or has
+// background jobs but is blocked on a reply needs the reply first. Known and
+// accepted: `needsInput` also covers the harness's other waits for input, not
+// only a question.
+export const NEEDS_INPUT_LABEL = 'Waiting on you'
+
+// The one-line state of an agent's work, as its pill shows it.
+export function workLabel(work: WorkView): string {
+  if (work.needsInput) return NEEDS_INPUT_LABEL
+  return work.state === 'background' ? backgroundSummary(work) : workLabels[work.state]
+}
+
 export const workReasons: Record<string, string> = { legacy_reporting: 'Legacy reporting', reporter_stale: 'No recent activity signal', contact_stale: 'Last contact is stale', contact_missing: 'No contact recorded', inventory_incomplete: 'Activity coverage incomplete', observation_unanchored: 'Activity not yet verified', observation_invalid: 'Invalid activity signal', inventory_invalid: 'Invalid activity inventory' }
 
 export function activityServerNow(agent: Agent, monotonicNow = performance.now()): number {
