@@ -1256,3 +1256,30 @@ func TestAnswer_WindowIsWidenedForTheRunAndHandedBack(t *testing.T) {
 		}
 	})
 }
+
+// cxMainQueued is Codex's ordinary view while a question waits, captured in
+// full from a real Codex 0.179.0 agent: the view itself shows the "Queued
+// follow-up inputs" line (with "? 1 question" and "shift+← to answer"), so
+// that line alone must not be read as the answer screen being open.
+const cxMainQueued = `    ▸ Called kyber_request_reply.set_goal
+? Pick a fruit?
+  • Apple
+  • Banana
+  • Cherry
+• Working (40s • esc to interrupt)
+• Queued follow-up inputs
+  ? 1 question
+    shift+← to answer
+────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────
+  GPT-6.3-Astra default · ~ · Ask fruit preference
+  ← for agents · ? for shortcuts
+`
+
+func TestAnswerCodex_RealMainViewShowsTheQueuedLine(t *testing.T) {
+	answerScreen := "• Working (38s • esc to interrupt)\n• Queued follow-up inputs\n  Pick a fruit?\n  › 1. Apple\n    2. Banana\n    3. Cherry\n    4. Other\n  enter submit   ^] skip   shift+→ main prompt\n"
+	h := setupAnswerHarness(t, cxMainQueued, answerScreen, cxIdle)
+	out, _ := h.run("codex", answerRequest(t, "call_fruit", fruit(pick(1))), "TMUX_STUB_COMMAND=codex")
+	h.want(out, "sent", "key S-Left", "key 2")
+}

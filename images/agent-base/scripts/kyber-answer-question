@@ -749,22 +749,28 @@ def claude_code(pane, questions):
 
 
 def codex_marker_shown(lines):
-    """Whether the answer screen's "Queued follow-up inputs" line is shown."""
-    return any(squash(clean(line)) == CODEX_MARKER for line in lines)
+    """Whether the answer screen is open: its footer ("enter submit ...") is
+    on screen. The "Queued follow-up inputs" line alone does not say so:
+    seen on a real Codex 0.179.0 agent, the ordinary view shows it too while
+    a question is waiting, followed by "? 1 question" and "shift+← to
+    answer"."""
+    return any(squash(clean(line)).startswith(CODEX_FOOTER_START) for line in lines)
 
 
 def codex_main_view(lines):
     """Whether this is Codex's ordinary view, from which Shift+Left opens the
-    answer screen: no answer screen, and either the composer row ("›" in the
-    first column) with the "? for shortcuts" footer line, or a "Working ("
-    status line. The pending question itself need not be visible: it scrolls
-    out of the view as the turn goes on."""
+    answer screen: no answer screen, and either its own hint that a question
+    is queued ("shift+← to answer"), the composer row ("›" in the first
+    column) with the "? for shortcuts" footer line, or a "Working (" status
+    line. The pending question itself need not be visible: it scrolls out of
+    the view as the turn goes on."""
     if codex_marker_shown(lines):
         return False
+    hint = any(squash(clean(line)) == "shift+←toanswer" for line in lines)
     composer = any(line.startswith("›") for line in lines)
     shortcuts = any("?forshortcuts" in squash(line) for line in lines)
     working = any(squash(clean(line)).startswith("•Working(") for line in lines)
-    return (composer and shortcuts) or working
+    return hint or (composer and shortcuts) or working
 
 
 def codex(pane, questions):
@@ -816,7 +822,9 @@ def widen(pane):
     which can never pass the screen checks. Answering from a phone with the
     agent's page open is the main use, so the window is set to a fixed size
     while the answer is delivered and handed back to tmux's automatic sizing
-    afterwards (unsetting the window option; verified on tmux 3.6)."""
+    afterwards (unsetting the window option; verified on tmux 3.6). With no
+    client attached the window may keep the larger size until the next one
+    attaches, which is harmless."""
     before = tmux("show-options", "-w", "-t", pane.target, "window-size", check=False)
     had_own = bool(before and before.strip())
     if tmux("resize-window", "-t", pane.target, "-x", str(ANSWER_COLUMNS), "-y", str(ANSWER_ROWS), check=False) is None:
