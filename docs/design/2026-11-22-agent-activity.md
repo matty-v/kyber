@@ -163,6 +163,48 @@ updates last-work time when observed running. Metadata `updatedAt` is never used
 as a replacement activity timestamp. Persistent native turn timing retains short
 completed turns between observer polls.
 
+### Codex async questions (needs input)
+
+Observed on a real Codex 0.179.0 agent, over the same control socket, while a
+question asked with the async question tool was open:
+
+- `thread/read` reports `status: {type: "active", activeFlags: []}`. The
+  `waitingOnApproval` / `waitingOnUserInput` flags are not set, so status alone
+  reads as foreground work.
+- `thread/turns/list` with `limit: 1, itemsView: "notLoaded"` returns the turn
+  with `status: "inProgress"` and `items: []`.
+- The same call with `itemsView: "summary"` returns the same turn (same
+  `startedAt`, `completedAt: null`) with its items: a `userMessage`, then an
+  `agentMessage` whose id is the call id, with `delivery: "async"` and a
+  `questions` array. After the operator types an answer the turn gains a later
+  `userMessage` and then a final `agentMessage` with `delivery: null`; the
+  thread then becomes idle and the turn completed.
+
+Rule: a non-ephemeral thread that is `active` with no flag is waiting on an
+async question when its last turn is `inProgress` and, reading that turn's
+items in order, the last `agentMessage` with `delivery: "async"` and a
+non-empty `questions` array has no `userMessage` after it. Such a thread sets
+`needsInput` and is not counted as foreground, exactly like a flagged thread.
+
+The reporter decodes only each item's `type`, `delivery` and whether
+`questions` is a non-empty array. Message and question text is never decoded,
+stored, logged or returned; one boolean leaves the function, so the activity
+path still carries no prompt-derived text. (The text itself is served only by
+the audited `transcripts:read` pending-question read.)
+
+The summary read replaces the `notLoaded` timing read for that thread only
+(one `thread/turns/list` per thread, as before); idle and flagged threads keep
+the `notLoaded` read. A summary can carry long message text, so that one
+response is read under an 8 MiB limit (1 MiB for everything else). Every
+failure of the summary read ends in the earlier behaviour: the reporter reads
+timing with `notLoaded` and counts the thread as foreground work, never idle
+and never an incomplete inventory. That covers a server that rejects the view
+(an older Codex), a result that is not a turn page, and a response over the
+limit. The last closes the WebSocket, so the reporter reconnects, repeats the
+read-only handshake and continues. After one failure the summary view is not
+tried again in that poll. Items of an unrecognised shape, an ephemeral thread
+(no persisted turns) and a turn that is not `inProgress` are foreground work.
+
 ## Controlled qualification evidence
 
 GCP canaries verified silent foreground and native background work, cancellation,

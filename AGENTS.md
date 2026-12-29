@@ -225,7 +225,13 @@ Claude Code 2.1.330+ uses native mod turn/spawn events and a Bash-only exec
 wrapper, preserving native background handoff and stdio MCP argument handling.
 Never replace that wrapper with a global shell prefix or tool.call/tool.run
 interceptor. Unknown child scheduling or uncorrelated native jobs is incomplete
-coverage. Baked defaults are Claude Code 2.1.330 and Codex 0.171.0; explicit older
+coverage. Codex reports an open async question as `active` with no flag, so
+`CodexWorkInventory` reads that thread's turn with `itemsView: "summary"` and
+raises needs-input (not foreground) while the last async question has no later
+`userMessage`. It decodes item type, `delivery` and whether `questions` is
+non-empty, nothing else: no text may leave it. A rejected, oversized or
+unrecognised summary falls back to the `notLoaded` timing read and foreground
+work, never idle or an error. Baked defaults are Claude Code 2.1.330 and Codex 0.171.0; explicit older
 pins remain unchanged and unsupported native methods fail closed. Keep Codex
 reasoning effort in managed config: passing `-c` on fresh or resumed TUI
 launches bypasses the shared app server and disables work inventory.
@@ -1181,9 +1187,11 @@ reader reports the earliest-asked trusted file of the waiting session
 (`askedAtMs >= statusUpdatedAt - 10 s`); `status: waiting` with a trusted file
 is `kind:"question"` whatever `waitingFor` says (the label varies by Claude
 Code version; `input needed` observed on 2.1.353 and 2.1.358 only), and
-`waitingFor: "input needed"` without one is `kind:"other"` with no text. Claude Code
-only: the Codex reader exists but is not in `readers` until it is verified on
-a real agent, so Codex answers `supported:false`. Guards
+`waitingFor: "input needed"` without one is `kind:"other"` with no text. Codex
+is served too (`readers`; verified on a real Codex 0.179.0 agent): the last
+async question in the newest rollout is pending until a later operator message
+(`item_completed` with a `UserMessage` item, or `user_message`) or a turn end
+(`task_complete`, `turn_aborted`). Hermes answers `supported:false`. Guards
 precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.

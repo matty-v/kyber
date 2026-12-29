@@ -2821,8 +2821,8 @@ paths:
         `logs?source=transcript`); authorization precedes any Kubernetes
         read. Responses are no-store. A runtime whose question format has
         not been qualified answers 200 with `supported: false`. Available
-        for Claude Code agents only. Codex answers `supported: false` until
-        its reader has been verified on a real agent.
+        for Claude Code and Codex agents (Codex: async questions, verified
+        on Codex 0.179.0).
 
         With `stream=1` the response is one long-lived NDJSON stream for a
         whole viewing session, authorized and audited once, exactly like

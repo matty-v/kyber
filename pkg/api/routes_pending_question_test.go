@@ -104,15 +104,22 @@ func TestPendingQuestionHappyPath(t *testing.T) {
 		t.Fatalf("exec with query = pod %q argv %v, want %v", got.pod, got.argv, wantArgv)
 	}
 
-	// Codex is not served until its reader is verified on a real agent: it
-	// answers like any runtime without a reader, and nothing is run in its pod.
+	// Codex is served by its own reader, chosen from the Agent's runtime
+	// (never from the query), in the same container.
 	before := len(exec.calls)
-	rr = subagentGet(h, subagentTestKey, "/api/v1/agents/beta/pending-question?reader=codex")
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"supported":false,"reason":"not_reported_by_runtime"}` {
+	rr = subagentGet(h, subagentTestKey, "/api/v1/agents/beta/pending-question?reader=claude-code")
+	if rr.Code != http.StatusOK {
 		t.Fatalf("codex: %d %s", rr.Code, rr.Body.String())
 	}
-	if len(exec.calls) != before {
-		t.Fatalf("codex: the reader was run: %v", exec.calls[before:])
+	if body := decodePendingQuestionBody(t, rr.Body.Bytes()); body.Supported == nil || !*body.Supported || !reflect.DeepEqual(body.Document, want) {
+		t.Fatalf("codex: body = %s", rr.Body.String())
+	}
+	if len(exec.calls) != before+1 {
+		t.Fatalf("codex: %d reader runs, want 1", len(exec.calls)-before)
+	}
+	codexArgv := pendingquestion.Argv("codex", subagentPodStart.UnixMilli())
+	if got := exec.calls[before]; got.pod != "agent-beta" || got.container != subagents.ContainerName || !reflect.DeepEqual(got.argv, codexArgv) || got.stdin != pendingquestion.Script {
+		t.Fatalf("codex exec = pod %q container %q argv %v, want %v", got.pod, got.container, got.argv, codexArgv)
 	}
 
 	t.Run("nothing pending", func(t *testing.T) {
@@ -205,7 +212,7 @@ func TestPendingQuestionRuntimeGatingAndPodState(t *testing.T) {
 	}{
 		{"unknown agent", nil, "/api/v1/agents/alpha/pending-question", false, http.StatusNotFound, "not_found"},
 		{"hermes is not reported", []client.Object{subagentAgent("alpha", "hermes"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", false, http.StatusOK, ""},
-		{"codex is not reported until verified", []client.Object{subagentAgent("alpha", "codex"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", false, http.StatusOK, ""},
+		{"codex with no pod", []client.Object{subagentAgent("alpha", "codex")}, "/api/v1/agents/alpha/pending-question", false, http.StatusConflict, "agent_not_running"},
 		{"an unknown runtime is not reported", []client.Object{subagentAgent("alpha", "future-runtime"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", false, http.StatusOK, ""},
 		{"no pod", []client.Object{subagentAgent("alpha", "claude-code")}, "/api/v1/agents/alpha/pending-question", false, http.StatusConflict, "agent_not_running"},
 		{"pod not running", []client.Object{subagentAgent("alpha", "claude-code"), pending}, "/api/v1/agents/alpha/pending-question", false, http.StatusConflict, "agent_not_running"},
