@@ -96,12 +96,23 @@ func TestPendingQuestionHappyPath(t *testing.T) {
 	}
 
 	// Nothing the caller sends reaches the argv.
-	rr = subagentGet(h, subagentTestKey, "/api/v1/agents/beta/pending-question?reader=claude-code&after=7&id=x&harness=1")
+	rr = subagentGet(h, subagentTestKey, "/api/v1/agents/alpha/pending-question?reader=codex&after=7&id=x&harness=1")
 	if rr.Code != http.StatusOK {
+		t.Fatalf("with query: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := exec.calls[len(exec.calls)-1]; !reflect.DeepEqual(got.argv, wantArgv) || got.pod != "agent-alpha" {
+		t.Fatalf("exec with query = pod %q argv %v, want %v", got.pod, got.argv, wantArgv)
+	}
+
+	// Codex is not served until its reader is verified on a real agent: it
+	// answers like any runtime without a reader, and nothing is run in its pod.
+	before := len(exec.calls)
+	rr = subagentGet(h, subagentTestKey, "/api/v1/agents/beta/pending-question?reader=codex")
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"supported":false,"reason":"not_reported_by_runtime"}` {
 		t.Fatalf("codex: %d %s", rr.Code, rr.Body.String())
 	}
-	if got, want := exec.calls[1].argv, pendingquestion.Argv("codex", subagentPodStart.UnixMilli()); !reflect.DeepEqual(got, want) || exec.calls[1].pod != "agent-beta" {
-		t.Fatalf("codex exec = pod %q argv %v, want %v", exec.calls[1].pod, got, want)
+	if len(exec.calls) != before {
+		t.Fatalf("codex: the reader was run: %v", exec.calls[before:])
 	}
 
 	t.Run("nothing pending", func(t *testing.T) {
@@ -177,11 +188,12 @@ func TestPendingQuestionRuntimeGatingAndPodState(t *testing.T) {
 	}{
 		{"unknown agent", nil, "/api/v1/agents/alpha/pending-question", false, http.StatusNotFound, "not_found"},
 		{"hermes is not reported", []client.Object{subagentAgent("alpha", "hermes"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", false, http.StatusOK, ""},
+		{"codex is not reported until verified", []client.Object{subagentAgent("alpha", "codex"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", false, http.StatusOK, ""},
 		{"an unknown runtime is not reported", []client.Object{subagentAgent("alpha", "future-runtime"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", false, http.StatusOK, ""},
 		{"no pod", []client.Object{subagentAgent("alpha", "claude-code")}, "/api/v1/agents/alpha/pending-question", false, http.StatusConflict, "agent_not_running"},
 		{"pod not running", []client.Object{subagentAgent("alpha", "claude-code"), pending}, "/api/v1/agents/alpha/pending-question", false, http.StatusConflict, "agent_not_running"},
 		{"no tailer", []client.Object{subagentAgent("alpha", "claude-code"), noTailer}, "/api/v1/agents/alpha/pending-question", false, http.StatusConflict, "pending_question_reader_absent"},
-		{"tailer restarting", []client.Object{subagentAgent("alpha", "codex"), tailerDown}, "/api/v1/agents/alpha/pending-question", false, http.StatusServiceUnavailable, "pending_question_reader_unavailable"},
+		{"tailer restarting", []client.Object{subagentAgent("alpha", "claude-code"), tailerDown}, "/api/v1/agents/alpha/pending-question", false, http.StatusServiceUnavailable, "pending_question_reader_unavailable"},
 		{"exec not configured", []client.Object{subagentAgent("alpha", "claude-code"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question", true, http.StatusServiceUnavailable, "service_unavailable"},
 		{"trailing slash", []client.Object{subagentAgent("alpha", "claude-code"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question/", false, http.StatusNotFound, "not_found"},
 		{"bad stream value", []client.Object{subagentAgent("alpha", "claude-code"), subagentPod("alpha", "uid-1")}, "/api/v1/agents/alpha/pending-question?stream=yes", false, http.StatusBadRequest, "invalid_stream"},
@@ -472,6 +484,23 @@ func TestPendingQuestionStream(t *testing.T) {
 	detail, _ := failed["error"].(map[string]any)
 	if failed["type"] != "error" || detail["code"] != "pending_question_read_failed" || detail["message"] == "" || strings.Contains(detail["message"].(string), "PRIVATE") {
 		t.Fatalf("failure line = %v", failed)
+	}
+
+	// The next good read is sent even though the question has not changed:
+	// a client stops showing it at the error line.
+	fake.set(constant(sampleQuestionDoc))
+	for {
+		expireSubagentCache(s)
+		line := st.next(t)
+		if line["type"] == "end" {
+			t.Fatalf("a failed read ended the stream: %v", line)
+		}
+		if line["type"] == "snapshot" {
+			if line["pending"] != true || line["id"] != "toolu_01SyntheticAsk" {
+				t.Fatalf("line after the failure = %v", line)
+			}
+			break
+		}
 	}
 
 	// The operator answers: a snapshot with nothing pending.

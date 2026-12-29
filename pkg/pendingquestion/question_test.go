@@ -384,6 +384,124 @@ func TestClaudeOnlyTheLastQuestionCounts(t *testing.T) {
 	})
 }
 
+// One assistant response can make several AskUserQuestion calls. Claude Code
+// (2.1.358) writes each as its own record with the same message id and shows
+// them in order, so the earliest unanswered one is what is on screen.
+func TestClaudeSeveralAsksInOneResponse(t *testing.T) {
+	requirePython(t)
+	second := obj{"question": "Second synthetic question?", "options": []any{option("Yes", "Go on"), option("No", "Stop")}}
+	open := func(t *testing.T) []string {
+		return []string{
+			prompt(t, ts(time.Minute)),
+			thinking(t, ts(2*time.Minute), "msg_1"),
+			ask(t, ts(2*time.Minute+100*time.Millisecond), "msg_1", "toolu_first", colourQuestion()),
+			ask(t, ts(2*time.Minute+200*time.Millisecond), "msg_1", "toolu_second", second),
+		}
+	}
+	t.Run("none answered: the first", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		doc := tr.claude(append(open(t), noise(t, ts(2*time.Minute+time.Second)))...)
+		if !doc.Pending || doc.ID != "toolu_first" || doc.AskedAt != ts(2*time.Minute+100*time.Millisecond) || len(doc.Questions) != 1 || doc.Questions[0].Text != "Which synthetic colour?" {
+			t.Fatalf("document = %+v", doc)
+		}
+	})
+	t.Run("first answered: the second", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		doc := tr.claude(append(open(t), toolResult(t, ts(3*time.Minute), "toolu_first", "synthetic answer", false))...)
+		if !doc.Pending || doc.ID != "toolu_second" || doc.AskedAt != ts(2*time.Minute+200*time.Millisecond) || doc.Questions[0].Text != "Second synthetic question?" {
+			t.Fatalf("document = %+v", doc)
+		}
+	})
+	t.Run("first dismissed: the second", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		doc := tr.claude(append(open(t), toolResult(t, ts(3*time.Minute), "toolu_first", "rejected", true))...)
+		if !doc.Pending || doc.ID != "toolu_second" {
+			t.Fatalf("document = %+v", doc)
+		}
+	})
+	t.Run("both answered", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		wantNotPending(t, tr.claude(append(open(t),
+			toolResult(t, ts(3*time.Minute), "toolu_first", "synthetic answer", false),
+			toolResult(t, ts(4*time.Minute), "toolu_second", "synthetic answer", false))...))
+	})
+	t.Run("both calls in one record", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		block := func(id string, q obj) obj {
+			return obj{"type": "tool_use", "id": id, "name": "AskUserQuestion", "input": obj{"questions": []any{q}}}
+		}
+		both := jsonLine(t, obj{"type": "assistant", "isSidechain": false, "timestamp": ts(2 * time.Minute),
+			"message": obj{"id": "msg_1", "role": "assistant", "content": []any{block("toolu_first", colourQuestion()), block("toolu_second", second)}}})
+		if doc := tr.claude(prompt(t, ts(time.Minute)), both); !doc.Pending || doc.ID != "toolu_first" {
+			t.Fatalf("document = %+v", doc)
+		}
+		if doc := tr.claude(prompt(t, ts(time.Minute)), both, toolResult(t, ts(3*time.Minute), "toolu_first", "synthetic answer", false)); !doc.Pending || doc.ID != "toolu_second" {
+			t.Fatalf("after the first answer: document = %+v", doc)
+		}
+	})
+	t.Run("an unanswered question of an earlier response is not reached", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		wantNotPending(t, tr.claude(
+			prompt(t, ts(time.Minute)),
+			ask(t, ts(2*time.Minute), "msg_0", "toolu_old", colourQuestion()),
+			ask(t, ts(3*time.Minute), "msg_1", "toolu_new", second),
+			toolResult(t, ts(4*time.Minute), "toolu_new", "synthetic answer", false),
+		))
+	})
+	t.Run("the first call is malformed: the second is not shown in its place", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		wantNotPending(t, tr.claude(
+			prompt(t, ts(time.Minute)),
+			toolUse(t, ts(2*time.Minute), "msg_1", "toolu_first", "AskUserQuestion", obj{"questions": "synthetic"}),
+			ask(t, ts(2*time.Minute), "msg_1", "toolu_second", second),
+		))
+	})
+	t.Run("an unreadable record inside the response that asked", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		// It could be an earlier, unanswered question of the same response.
+		wantNotPending(t, tr.claude(
+			prompt(t, ts(time.Minute)),
+			thinking(t, ts(2*time.Minute), "msg_1"),
+			`{"type":"assistant","message":`+"\n",
+			ask(t, ts(2*time.Minute), "msg_1", "toolu_second", second),
+		))
+	})
+}
+
+// Text the operator will read must not carry characters that hide or
+// reorder what is displayed.
+func TestClaudeUnsafeCharactersAreRemoved(t *testing.T) {
+	requirePython(t)
+	tr := newTree(t, ".claude/projects")
+	// C0 (NUL, ESC, CR), DEL, C1 (U+0085, U+009B), bidi overrides and
+	// isolates. Newline and tab stay.
+	dirty := func(s string) string {
+		return "\x00\x1b[31m" + s + "\r\x7f\u0085\u009b\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069 end"
+	}
+	q := obj{"question": dirty("Line one\n\ttabbed"), "header": dirty("Head"), "options": []any{option(dirty("Label"), dirty("Describe"))}}
+	line := ask(t, ts(2*time.Minute), "msg_1", "toolu_ask", q)
+	// A lone surrogate cannot be written by encoding/json; put the escape in.
+	line = strings.Replace(line, "Line one", `Line \ud800one\udfff`, 1)
+	doc := tr.claude(prompt(t, ts(time.Minute)), line)
+	want := []Question{{Text: "[31mLine one\n\ttabbed end", Header: "[31mHead end", Options: []Option{{Label: "[31mLabel end", Description: "[31mDescribe end"}}}}
+	if !doc.Pending || !reflect.DeepEqual(doc.Questions, want) {
+		t.Fatalf("questions = %#v\nwant        %#v", doc.Questions, want)
+	}
+
+	t.Run("the limit applies after removal", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		text := strings.Repeat("\u202e", 50) + strings.Repeat("é", MaxHeaderRunes)
+		doc := tr.claude(prompt(t, ts(time.Minute)), ask(t, ts(2*time.Minute), "msg_1", "toolu_ask", obj{"question": "Synthetic?", "header": text}))
+		if !doc.Pending || doc.Questions[0].Header != strings.Repeat("é", MaxHeaderRunes) {
+			t.Fatalf("header = %q", doc.Questions[0].Header)
+		}
+	})
+	t.Run("a string of nothing else is blank", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		wantNotPending(t, tr.claude(prompt(t, ts(time.Minute)), ask(t, ts(2*time.Minute), "msg_1", "toolu_ask", obj{"question": "\u202e\x00\u2066"})))
+	})
+}
+
 func TestClaudeMalformedAndOversizedInput(t *testing.T) {
 	requirePython(t)
 	many := func(n int) []any {
@@ -550,6 +668,114 @@ func TestClaudeSessionSelectionAndLinks(t *testing.T) {
 		}
 		wantNotPending(t, read(t, tr, "claude-code", base))
 	})
+}
+
+// registryEntry writes a Claude Code per-process registry file of the shape a
+// Kyber agent's harness leaves: interactive, cli, tmux-hosted.
+func (tr *tree) registryEntry(pid int, started time.Time, fields obj) {
+	tr.t.Helper()
+	doc := obj{"pid": pid, "cwd": "/home/kyber/work", "startedAt": started.UnixMilli(), "procStart": "123", "kind": "interactive", "entrypoint": "cli", "tmux": "agent:@0.%0"}
+	for k, v := range fields {
+		doc[k] = v
+	}
+	mustWrite(tr.t, filepath.Join(filepath.Dir(tr.root), "sessions", fmt.Sprintf("%d.json", pid)), jsonLine(tr.t, doc), time.Now())
+}
+
+// The harness process names its session in the registry; the question reader
+// reads that session, not whichever file was written last.
+func TestClaudeSessionFromRegistry(t *testing.T) {
+	requirePython(t)
+	const otherSession = "99999999-2222-3333-4444-555555555555"
+	pending := func(t *testing.T, id string) string {
+		return prompt(t, ts(time.Minute)) + ask(t, ts(2*time.Minute), "msg_1", id, colourQuestion())
+	}
+	other := func(tr *tree, project string) string { return filepath.Join(tr.root, project, otherSession+".jsonl") }
+
+	t.Run("a newer unrelated session file does not hide the live question", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"sessionId": claudeSession})
+		mustWrite(t, tr.sessionPath(), pending(t, "toolu_ask"), time.Now().Add(-time.Hour))
+		mustWrite(t, other(tr, "-home-kyber-work"), prompt(t, ts(30*time.Minute)), time.Now())
+		if doc := read(t, tr, "claude-code", base); !doc.Pending || doc.ID != "toolu_ask" {
+			t.Fatalf("document = %+v", doc)
+		}
+	})
+	t.Run("a nested session's question is not the agent's", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"sessionId": claudeSession})
+		// The nested harness is headless: its registry entry is not trusted.
+		tr.registryEntry(5151, base.Add(time.Minute), obj{"sessionId": otherSession, "entrypoint": "sdk-cli", "tmux": nil})
+		mustWrite(t, tr.sessionPath(), prompt(t, ts(time.Minute))+toolUse(t, ts(2*time.Minute), "msg_1", "toolu_bash", "Bash", obj{"command": "synthetic"}), time.Now().Add(-time.Hour))
+		mustWrite(t, other(tr, "-tmp-nested"), pending(t, "toolu_nested"), time.Now())
+		wantNotPending(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("entries that name different sessions", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"sessionId": claudeSession})
+		tr.registryEntry(5151, base.Add(time.Minute), obj{"sessionId": otherSession})
+		mustWrite(t, tr.sessionPath(), pending(t, "toolu_ask"), time.Now())
+		mustWrite(t, other(tr, "-tmp-nested"), pending(t, "toolu_nested"), time.Now().Add(-time.Hour))
+		wantNotPending(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("entries that agree", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"sessionId": claudeSession})
+		tr.registryEntry(5151, base.Add(time.Minute), obj{"sessionId": claudeSession})
+		mustWrite(t, tr.sessionPath(), pending(t, "toolu_ask"), time.Now())
+		if doc := read(t, tr, "claude-code", base); !doc.Pending {
+			t.Fatal("not found")
+		}
+	})
+	t.Run("an entry left by a process from before this container is ignored", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base.Add(-24*time.Hour), obj{"sessionId": otherSession})
+		tr.registryEntry(5151, base, obj{"sessionId": claudeSession})
+		mustWrite(t, tr.sessionPath(), pending(t, "toolu_ask"), time.Now().Add(-time.Hour))
+		mustWrite(t, other(tr, "-home-kyber-work"), pending(t, "toolu_old"), time.Now())
+		if doc := read(t, tr, "claude-code", base); !doc.Pending || doc.ID != "toolu_ask" {
+			t.Fatalf("document = %+v", doc)
+		}
+	})
+	t.Run("the named session has no file", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"sessionId": claudeSession})
+		mustWrite(t, other(tr, "-home-kyber-work"), pending(t, "toolu_other"), time.Now())
+		wantNotPending(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("the named session is a symlink", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base, obj{"sessionId": claudeSession})
+		outside := filepath.Join(t.TempDir(), "outside.jsonl")
+		mustWrite(t, outside, pending(t, "toolu_ask"), time.Now())
+		mustMkdir(t, filepath.Dir(tr.sessionPath()))
+		if err := os.Symlink(outside, tr.sessionPath()); err != nil {
+			t.Fatal(err)
+		}
+		wantNotPending(t, read(t, tr, "claude-code", base))
+	})
+	t.Run("the question predates the registered process", func(t *testing.T) {
+		tr := newTree(t, ".claude/projects")
+		tr.registryEntry(4242, base.Add(10*time.Minute), obj{"sessionId": claudeSession})
+		mustWrite(t, tr.sessionPath(), pending(t, "toolu_ask"), time.Now())
+		wantNotPending(t, read(t, tr, "claude-code", base))
+	})
+	for _, tc := range []struct {
+		name string
+		id   any
+	}{{"no session id", nil}, {"a session id that is not a string", 7}, {"a session id that is a path", "../../outside"}} {
+		t.Run(tc.name+": the newest file is used", func(t *testing.T) {
+			tr := newTree(t, ".claude/projects")
+			fields := obj{}
+			if tc.id != nil {
+				fields["sessionId"] = tc.id
+			}
+			tr.registryEntry(4242, base, fields)
+			mustWrite(t, tr.sessionPath(), pending(t, "toolu_ask"), time.Now())
+			if doc := read(t, tr, "claude-code", base); !doc.Pending {
+				t.Fatal("not found")
+			}
+		})
+	}
 }
 
 // --- Codex -------------------------------------------------------------------
@@ -771,11 +997,12 @@ func TestScriptAndArgv(t *testing.T) {
 		t.Errorf("Argv = %q", got)
 	}
 	for _, ms := range []int64{-1, 1 << 62} {
-		if got := Argv("codex", ms); got[len(got)-1] != "0" {
+		if got := Argv(readerCodex, ms); got[len(got)-1] != "0" {
 			t.Errorf("Argv(%d) passed %q, want 0 (unknown)", ms, got[len(got)-1])
 		}
 	}
-	for runtimeID, want := range map[string]string{"claude-code": "claude-code", "codex": "codex", "hermes": "", "": "", "CLAUDE-CODE": ""} {
+	// Codex has a reader but is not served until it is verified on a real agent.
+	for runtimeID, want := range map[string]string{"claude-code": "claude-code", "codex": "", "hermes": "", "": "", "CLAUDE-CODE": ""} {
 		got, ok := ReaderFor(runtimeID)
 		if got != want || ok != (want != "") {
 			t.Errorf("ReaderFor(%q) = %q, %v", runtimeID, got, ok)

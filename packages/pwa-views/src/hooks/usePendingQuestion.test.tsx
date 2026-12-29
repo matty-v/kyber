@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { ClusterProvider, type Cluster } from '../lib/cluster-context'
-import { SubagentRequestError, type SubagentStreamOpen } from '../lib/subagents'
+import { SubagentRequestError, SUBAGENT_STALE_MS, type SubagentStreamOpen } from '../lib/subagents'
 import type { PendingQuestionStreamLine } from '../lib/types'
 
 let visible = true
@@ -90,30 +90,79 @@ describe('usePendingQuestion', () => {
     expect(result.current).toEqual({ status: 'none' })
   })
 
-  it('keeps the question through heartbeats, error lines and a dropped connection, on one stream until it drops', async () => {
+  it('keeps the question through heartbeats, on one stream', async () => {
     const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
     await flush()
     act(() => ep.conns[0].push(asking()))
     act(() => ep.conns[0].push({ type: 'heartbeat', observedAt: 't' }))
-    act(() => ep.conns[0].push({ type: 'error', error: { code: 'pending_question_read_failed', message: 'x' } }))
-    await advance(30_000)
+    await advance(10_000)
+    act(() => ep.conns[0].push({ type: 'heartbeat', observedAt: 't' }))
     expect(ep.open).toHaveBeenCalledTimes(1)
     expect(result.current.status).toBe('pending')
+  })
+
+  it('stops showing the question at an error line, and shows it again on the next snapshot of the same stream', async () => {
+    const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
+    await flush()
+    act(() => ep.conns[0].push(asking()))
+    act(() => ep.conns[0].push({ type: 'error', error: { code: 'pending_question_read_failed', message: 'x' } }))
+    expect(result.current).toEqual({ status: 'unavailable' })
+    act(() => ep.conns[0].push({ type: 'heartbeat', observedAt: 't' }))
+    expect(result.current).toEqual({ status: 'unavailable' })
+    await advance(10_000)
+    expect(ep.open).toHaveBeenCalledTimes(1)
+    act(() => ep.conns[0].push(asking()))
+    expect(result.current).toMatchObject({ status: 'pending', question: { id: 'toolu_1' } })
+  })
+
+  it('stops showing the question when the connection drops, until the next stream answers', async () => {
+    const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
+    await flush()
+    act(() => ep.conns[0].push(asking()))
     await act(async () => { ep.conns[0].close() })
-    expect(result.current.status).toBe('pending')
+    expect(result.current).toEqual({ status: 'unavailable' })
     await advance(2_000)
     expect(ep.open).toHaveBeenCalledTimes(2)
+    expect(result.current).toEqual({ status: 'unavailable' })
+    act(() => ep.conns[1].push(asking()))
+    expect(result.current.status).toBe('pending')
     act(() => ep.conns[1].push(idle))
     expect(result.current).toEqual({ status: 'none' })
   })
 
-  it('reconnects at once after max_duration without clearing the question', async () => {
+  it('stops showing the question when the stream goes quiet', async () => {
+    const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
+    await flush()
+    act(() => ep.conns[0].push(asking()))
+    await advance(SUBAGENT_STALE_MS)
+    expect(ep.conns[0].signal.aborted).toBe(true)
+    expect(result.current).toEqual({ status: 'unavailable' })
+  })
+
+  it('stops showing the question when a request fails on the network', async () => {
+    const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
+    await flush()
+    act(() => ep.conns[0].push(asking()))
+    ep.answers.push(new TypeError('Failed to fetch'))
+    await act(async () => { ep.conns[0].push(end('max_duration')) })
+    await flush()
+    expect(ep.open).toHaveBeenCalledTimes(2)
+    expect(result.current).toEqual({ status: 'unavailable' })
+    await advance(2_000)
+    expect(ep.open).toHaveBeenCalledTimes(3)
+    act(() => ep.conns[1].push(asking()))
+    expect(result.current.status).toBe('pending')
+  })
+
+  it('reconnects at once after max_duration, showing nothing until the new stream answers', async () => {
     const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
     await flush()
     act(() => ep.conns[0].push(asking()))
     await act(async () => { ep.conns[0].push(end('max_duration')) })
     await flush()
     expect(ep.open).toHaveBeenCalledTimes(2)
+    expect(result.current).toEqual({ status: 'none' })
+    act(() => ep.conns[1].push(asking()))
     expect(result.current.status).toBe('pending')
   })
 
@@ -195,17 +244,20 @@ describe('usePendingQuestion', () => {
     expect(result.current.status).toBe('pending')
   })
 
-  it('keeps what is shown and backs off after a failed read (502)', async () => {
+  it.each([502, 500, 408, 429])('stops showing the question and backs off after a failed request (%i)', async (status) => {
     const { result } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
     await flush()
     act(() => ep.conns[0].push(asking()))
-    ep.answers.push(new SubagentRequestError(502, 'pending_question_read_failed', 'x'))
+    ep.answers.push(new SubagentRequestError(status, 'pending_question_read_failed', 'x'))
     await act(async () => { ep.conns[0].push(end('max_duration')) })
     await flush()
     expect(ep.open).toHaveBeenCalledTimes(2)
-    expect(result.current.status).toBe('pending')
+    expect(result.current).toEqual({ status: 'unavailable' })
     await advance(2_000)
     expect(ep.open).toHaveBeenCalledTimes(3)
+    expect(result.current).toEqual({ status: 'unavailable' })
+    act(() => ep.conns[1].push(asking()))
+    expect(result.current.status).toBe('pending')
   })
 
   it('opens nothing while disabled, and clears the question when disabled', async () => {
@@ -231,17 +283,40 @@ describe('usePendingQuestion', () => {
     visible = false
     rerender()
     expect(ep.conns[0].signal.aborted).toBe(true)
-    expect(result.current.status).toBe('pending')
     await advance(60_000)
     expect(ep.open).toHaveBeenCalledTimes(1)
     visible = true
     rerender()
+    // What was read before the tab was hidden is not shown on return.
+    expect(result.current).toEqual({ status: 'none' })
     await flush()
     expect(ep.open).toHaveBeenCalledTimes(2)
+    act(() => ep.conns[1].push(asking()))
+    expect(result.current.status).toBe('pending')
     unmount()
     expect(ep.conns[1].signal.aborted).toBe(true)
     await advance(60_000)
     expect(ep.open).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows nothing when the re-open after the tab becomes visible fails, until a good snapshot', async () => {
+    const { result, rerender } = renderHook(() => usePendingQuestion('alice', true), { wrapper })
+    await flush()
+    act(() => ep.conns[0].push(asking()))
+    expect(result.current.status).toBe('pending')
+    visible = false
+    rerender()
+    ep.answers.push(new SubagentRequestError(502, 'pending_question_read_failed', 'x'))
+    visible = true
+    rerender()
+    await flush()
+    expect(ep.open).toHaveBeenCalledTimes(2)
+    expect(result.current).toEqual({ status: 'unavailable' })
+    await advance(2_000)
+    expect(ep.open).toHaveBeenCalledTimes(3)
+    expect(result.current).toEqual({ status: 'unavailable' })
+    act(() => ep.conns[1].push(asking('Still asking?')))
+    expect(result.current).toMatchObject({ status: 'pending', question: { questions: [{ text: 'Still asking?' }] } })
   })
 
   it('starts from nothing for a different agent', async () => {
@@ -253,5 +328,32 @@ describe('usePendingQuestion', () => {
     expect(result.current).toEqual({ status: 'none' })
     expect(ep.conns[0].signal.aborted).toBe(true)
     expect(ep.conns[1].args[0]).toBe('bob')
+  })
+
+  it("never returns one agent's question under another agent's name, in any render", async () => {
+    const seen: { name: string; status: string }[] = []
+    const { result, rerender } = renderHook(
+      ({ name }) => {
+        const state = usePendingQuestion(name, true)
+        seen.push({ name, status: state.status })
+        return state
+      },
+      { wrapper, initialProps: { name: 'alice' } },
+    )
+    await flush()
+    act(() => ep.conns[0].push(asking("Alice's question?")))
+    expect(result.current.status).toBe('pending')
+    rerender({ name: 'bob' })
+    await flush()
+    expect(seen.filter((r) => r.name === 'bob').length).toBeGreaterThan(0)
+    expect(seen.filter((r) => r.name === 'bob' && r.status === 'pending')).toEqual([])
+    // A late line from alice's aborted stream changes nothing for bob.
+    act(() => ep.conns[0].push(asking("Alice's question?")))
+    expect(result.current).toEqual({ status: 'none' })
+    act(() => ep.conns[1].push(asking("Bob's question?")))
+    expect(result.current).toMatchObject({ status: 'pending', question: { questions: [{ text: "Bob's question?" }] } })
+    // And back: bob's question is not alice's.
+    rerender({ name: 'alice' })
+    expect(result.current).toEqual({ status: 'none' })
   })
 })

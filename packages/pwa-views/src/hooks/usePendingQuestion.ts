@@ -31,15 +31,18 @@ const UNSUPPORTED: PendingQuestionState = { status: 'unsupported' }
 const UNAVAILABLE: PendingQuestionState = { status: 'unavailable' }
 
 /**
- * The agent's pending question. Pauses while the tab is hidden (what was
- * shown stays) and stops on unmount or when disabled. A transient failure
- * keeps what was shown; an answer that means it no longer holds clears it.
+ * The agent's pending question. A question is reported only while the most
+ * recent contact with the control plane is a snapshot saying it is pending:
+ * an error line, a dropped or ended stream, a failed request and a newly
+ * opened stream (the tab shown again) all stop reporting it until the next
+ * snapshot. Stops on unmount or when disabled. What is held belongs to the
+ * agent it was read for and is never returned for another.
  */
 export function usePendingQuestion(agentName: string, enabled: boolean): PendingQuestionState {
   const cluster = useCluster()
   const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
   const visible = usePageVisible()
-  const [state, setState] = useState<PendingQuestionState>(NONE)
+  const [held, setHeld] = useState<{ agent: string; state: PendingQuestionState }>({ agent: agentName, state: NONE })
   // A terminal answer (denied, unsupported, no such route or agent) is not
   // asked again when the tab is hidden and shown: each ask is an audit record.
   const done = useRef(false)
@@ -47,32 +50,43 @@ export function usePendingQuestion(agentName: string, enabled: boolean): Pending
   // A different agent, or one that stopped, starts from nothing.
   useEffect(() => {
     done.current = false
-    setState(NONE)
+    setHeld({ agent: agentName, state: NONE })
   }, [agentName, enabled])
 
   useEffect(() => {
     if (!enabled || !visible || !agentName || done.current) return
+    const set = (state: PendingQuestionState) => setHeld({ agent: agentName, state })
+    // A question shown before this stream opened (the tab was hidden) is not
+    // known to be pending still.
+    setHeld((h) => (h.state.status === 'pending' ? { agent: agentName, state: NONE } : h))
     const stop = (s: PendingQuestionState): LoopDecision => {
       done.current = true
-      setState(s)
+      set(s)
       return { kind: 'stop' }
     }
     const retry = (delayMs: number): LoopDecision => {
-      setState(UNAVAILABLE)
+      set(UNAVAILABLE)
       return { kind: 'retry', delayMs }
     }
     return startSubagentLoop<PendingQuestionStreamLine>({
       open: (signal) => api.openPendingQuestionStream(agentName, signal),
       onLine: (line) => {
-        // error and heartbeat lines change nothing: the stream stays open.
-        if (line.type !== 'snapshot') return
-        const question = parsePendingQuestion(line)
-        setState(question ? { status: 'pending', question } : NONE)
+        if (line.type === 'snapshot') {
+          const question = parsePendingQuestion(line)
+          set(question ? { status: 'pending', question } : NONE)
+        } else if (line.type === 'error') {
+          // A read failed: what was shown may no longer hold. The stream
+          // stays open and sends a snapshot on its next good read.
+          set(UNAVAILABLE)
+        }
+        // A heartbeat changes nothing.
       },
       onUnsupported: () => void stop(UNSUPPORTED),
       onEnd: (line) => {
         switch (line.reason) {
           case 'max_duration':
+            // Reconnects at once; nothing is shown until its first snapshot.
+            set(NONE)
             return { kind: 'retry', delayMs: 0 }
           case 'agent_not_running':
           case 'pod_replaced':
@@ -94,15 +108,21 @@ export function usePendingQuestion(agentName: string, enabled: boolean): Pending
           case 'pending_question_stream_limit':
             return retry(err.retryAfterMs ?? 5_000)
         }
-        // A failed or timed-out read: keep what is shown and retry.
-        if (err.status >= 500 || err.status === 408 || err.status === 429) return { kind: 'backoff' }
+        // A failed or timed-out read: show nothing and retry with backoff.
+        if (err.status >= 500 || err.status === 408 || err.status === 429) {
+          set(UNAVAILABLE)
+          return { kind: 'backoff' }
+        }
         // 401/403 (no transcript access), 404 (no such agent, or a control
         // plane without this route) and anything else: show nothing, stop.
         return stop(UNAVAILABLE)
       },
-      onDrop: () => {},
+      // The connection dropped or went quiet (a network failure included).
+      onDrop: () => set(UNAVAILABLE),
     })
   }, [api, agentName, enabled, visible])
 
-  return state
+  // Held state is for the agent it was read for; until the effects above have
+  // run for a new agent (or a stopped one), there is nothing to report.
+  return enabled && held.agent === agentName ? held.state : NONE
 }

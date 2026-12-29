@@ -186,7 +186,9 @@ func (s *Server) streamSubagentList(w http.ResponseWriter, r *http.Request, targ
 // streamReaderSnapshots is the snapshot stream shared by the subagent list
 // and the pending question: it sends read's line on open and then only when
 // content (the document without its read time) changes, heartbeats in
-// between, and ends when the agent can no longer be read.
+// between, and ends when the agent can no longer be read. After an error
+// line the next good read is always sent, changed or not: a client drops
+// what it was showing when told a read failed, and must be told again.
 func (s *Server) streamReaderSnapshots(w http.ResponseWriter, r *http.Request, target *subagentTarget, reader *podReader, slot string,
 	read func(context.Context, *subagentTarget) (line, content any, problem *subagentProblem)) {
 	stream, release := s.openReaderStream(w, reader, slot)
@@ -213,6 +215,7 @@ func (s *Server) streamReaderSnapshots(w http.ResponseWriter, r *http.Request, t
 				return
 			}
 			if problem != nil {
+				last = nil
 				if stream.problem(problem) != nil {
 					return
 				}
@@ -244,6 +247,7 @@ func (s *Server) streamReaderSnapshots(w http.ResponseWriter, r *http.Request, t
 				stream.end(reason, nil)
 				return
 			case problem != nil:
+				last = nil
 				if stream.problem(problem) != nil {
 					return
 				}

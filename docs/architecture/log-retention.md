@@ -565,7 +565,7 @@ so proxies pass it through. Each line has a `type`:
 
 | Line | Shape | When |
 |---|---|---|
-| `snapshot` (list) | the plain list body plus `"type":"snapshot"` | on open, then only when the content changes (`observedAt` ignored) |
+| `snapshot` (list) | the plain list body plus `"type":"snapshot"` | on open, then only when the content changes (`observedAt` ignored), and on the first successful read after an `error` line |
 | `steps` (steps) | `{"type":"steps","records":[...],"nextCursor":N,"omitted":n}` | each batch of the catch-up from `after`, sent back to back; then only when there are new records |
 | `heartbeat` | `{"type":"heartbeat","observedAt":...}` | every 15 s |
 | `error` | `{"type":"error","error":{"code","message"}}` | a transient failure (read failed or timed out, tailer restarting); the stream stays open |
@@ -636,34 +636,63 @@ with `questions: []`) is reserved and not sent today.
 **How.** The program is `pkg/pendingquestion/question.py` appended to the
 subagent reader's library (`pkg/subagents/helper.py` up to its entry-point
 marker), so root resolution and the link refusals exist once. The argv is
-`python3 -I -B - question <claude-code|codex> <agent container start, ms>`:
+`python3 -I -B - question <reader> <agent container start, ms>`:
 the control plane derives both values from the Agent and its pod, and nothing
-the caller sends reaches the exec. A runtime with no reader (Hermes today)
-answers `200 {"supported": false, "reason": "not_reported_by_runtime"}`.
+the caller sends reaches the exec. A runtime with no reader answers
+`200 {"supported": false, "reason": "not_reported_by_runtime"}`.
+
+**Claude Code only today.** `readers` in `pkg/pendingquestion` holds
+`claude-code` alone, so Hermes and Codex both answer `supported: false`. The
+Codex reader below is written and tested against synthetic rollouts but not
+served: the lines Codex writes when the operator answers and when a turn ends
+have not been captured on a real agent. It is switched on by adding `codex` to
+`readers` after that verification.
 
 **What it reads, and when it says "pending".** The reader never guesses: every
 case in which it cannot be certain the harness is still waiting is
 `pending: false`.
 
-- *Claude Code.* The active session is the newest top-level `<session>.jsonl`.
-  `AskUserQuestion` is a tool call: the harness writes the assistant's
-  `tool_use` record when it shows the question, and a `user` record with the
-  matching `tool_result` when the operator picks an option, types an answer or
-  dismisses it (`is_error`). Reading backwards at most 16 MiB, the last
-  `AskUserQuestion` `tool_use` is pending when no later `tool_result` carries
-  its id, no later `user` record is anything but tool results, and no later
-  `assistant` record belongs to a different API response (another
-  `message.id`; records with the same id are the other blocks of the response
-  that asked). Subagent (sidechain) records are ignored. A later record the
-  reader cannot read (over 8 MiB, or not JSON) makes it not pending.
-- *Codex.* The active session is the newest
+- *Claude Code: which session.* The harness process records its session id
+  in Claude Code's per-process registry (`<claude home>/sessions/<pid>.json`).
+  Among the entries the subagent reader already trusts for the harness start
+  time (interactive, `cli`, tmux-hosted, with a usable `startedAt`), those of
+  a process started in this container (`startedAt` not before the container's
+  start; older files are leftovers of processes that are gone) name the
+  session: `<sessionId>.jsonl` in a project directory. If they name different
+  sessions the reader cannot tell which one the terminal shows, and answers
+  not pending; so does a named session with no file. Only when no such entry
+  carries a session id is the newest top-level `<session>.jsonl` used, as the
+  subagent reader does. This keeps another top-level session file (a nested or
+  headless harness the agent started) from hiding the live question or having
+  its own question reported as the agent's. The subagent reader's choice of
+  file is unchanged.
+- *Claude Code: which question.* `AskUserQuestion` is a tool call. The harness
+  writes each content block of an assistant response as its own record, so
+  the `tool_use` record appears when the question is asked, and a `user`
+  record with the matching `tool_result` when the operator picks an option,
+  types an answer or dismisses it (`is_error`). One response can make several
+  `AskUserQuestion` calls; the terminal shows them in order (verified on
+  2.1.358). Reading backwards at most 16 MiB, the reader takes the newest
+  assistant response that asked (the records sharing its `message.id`) and
+  reports its earliest `AskUserQuestion` `tool_use` that has no `tool_result`,
+  provided no later `user` record is anything but tool results and no later
+  `assistant` record belongs to a different API response (records with the
+  same id are the other blocks of the response that asked). Subagent
+  (sidechain) records are ignored. A record the reader cannot read (over
+  8 MiB, or not JSON) after the start of that response makes it not pending.
+- *Codex (not served yet).* The active session is the newest
   `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
   three root variables at `.codex/sessions` for a Codex agent. The last
   `event_msg` whose payload is an `item_completed` with `item.delivery`
   `"async"` and a non-empty `item.questions` is pending while no later
-  `event_msg` has payload type `user_message`. That last rule is an
-  assumption: the line Codex writes when the operator answers has not been
-  captured from a real agent. It is isolated in `codex_operator_replied`.
+  `event_msg` shows it closed: payload type `user_message` (the operator
+  answered, or submitted anything else), or a turn end (`task_complete`,
+  `turn_complete`, `turn_completed`, `turn_aborted`, `turn_failed`). Both
+  rules come from Codex's source, not from a real agent: the line written
+  when the operator answers and the spelling of the turn-end payloads have
+  not been captured, which is why every plausible turn-end name is listed (a
+  wrong extra name only says "not pending" sooner) and why Codex is not
+  served. They are isolated in `codex_operator_replied`.
 - *Both.* The question must have been asked after the current harness process
   started (the agent container's start time, raised for Claude Code by its
   process registry as for subagents). A question left behind by a process that
@@ -672,8 +701,10 @@ case in which it cannot be certain the harness is still waiting is
 
 At most 4 questions of at most 12 options each; a call outside those counts,
 or with any element of an unexpected type, is not shown in part: it is
-`pending: false`. Strings are cut to 2000 (question), 100 (header), 200
-(label) and 500 (description) characters. The control plane re-validates the
+`pending: false`. C0 and C1 control characters other than newline and tab,
+the Unicode bidi overrides and isolates (U+202A–202E, U+2066–2069) and lone
+surrogates are removed from every string, which is then cut to 2000
+(question), 100 (header), 200 (label) and 500 (description) characters. The control plane re-validates the
 reader's document against the same bounds and refuses anything else with
 `502 pending_question_read_failed`.
 
@@ -688,8 +719,11 @@ reader, its stderr), and writes nothing from it to the audit record, a
 Kubernetes Event or the Agent resource. Nothing is written in the pod.
 
 **Stream.** `stream=1` behaves exactly like the subagent list stream: a
-`snapshot` line (the plain body plus `"type":"snapshot"`) on open and when the
-content changes, `heartbeat`, transient `error`, and a final `end` with reason
+`snapshot` line (the plain body plus `"type":"snapshot"`) on open, when the
+content changes and on the first successful read after an `error` line (the
+console stops showing the question at an `error` line, a drop or an end, and
+shows it again only on a snapshot), `heartbeat`, transient `error`, and a
+final `end` with reason
 `max_duration`, `pod_replaced`, `agent_not_running`, `agent_not_found`,
 `pending_question_reader_absent` or `runtime_unsupported`; at most 8 per
 agent (`429 pending_question_stream_limit`), counted separately from the

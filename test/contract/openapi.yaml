@@ -2816,7 +2816,8 @@ paths:
         `logs?source=transcript`); authorization precedes any Kubernetes
         read. Responses are no-store. A runtime whose question format has
         not been qualified answers 200 with `supported: false`. Available
-        for Claude Code and Codex agents.
+        for Claude Code agents only. Codex answers `supported: false` until
+        its reader has been verified on a real agent.
 
         With `stream=1` the response is one long-lived NDJSON stream for a
         whole viewing session, authorized and audited once, exactly like
@@ -2824,9 +2825,11 @@ paths:
         `snapshot` line (the plain body plus `"type":"snapshot"`) on open
         and then only when the content changes, ignoring `observedAt`; a
         `heartbeat` at least every 15 s; an `error` line for a transient
-        failure (the stream stays open); and a final `end` line when the
-        agent stops running, its pod is replaced, the tailer is removed,
-        the runtime is no longer read, the agent is deleted, or the stream
+        failure (the stream stays open, and the next successful read is
+        sent as a `snapshot` whether or not it changed: a client must stop
+        showing the question at an `error` line); and a final `end` line
+        when the agent stops running, its pod is replaced, the tailer is
+        removed, the runtime is no longer read, the agent is deleted, or the stream
         reaches 15 minutes (`max_duration`; reconnect). Lines are
         `PendingQuestionStreamLine`. Every check before the stream starts
         answers exactly as without `stream`. At most 8 streams per agent
@@ -3761,7 +3764,7 @@ components:
         id:
           type: string
           pattern: '^[0-9A-Za-z_-]{1,128}$'
-          description: The harness's own id for the call (Claude Code's tool-use id, Codex's item id).
+          description: The harness's own id for the call (Claude Code's tool-use id).
         kind:
           type: string
           enum: [question, other]
@@ -3826,7 +3829,7 @@ components:
         id:
           type: string
           pattern: '^[0-9A-Za-z_-]{1,128}$'
-          description: The harness's own id for the call (Claude Code's tool-use id, Codex's item id).
+          description: The harness's own id for the call (Claude Code's tool-use id).
         kind:
           type: string
           enum: [question, other]

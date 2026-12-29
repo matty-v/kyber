@@ -36,11 +36,23 @@ CODEX_YEAR_RE = re.compile(r"\A[0-9]{4}\Z")
 CODEX_PART_RE = re.compile(r"\A[0-9]{2}\Z")
 CODEX_ROLLOUT_RE = re.compile(r"\Arollout-[0-9A-Za-z_.:-]{1,200}\.jsonl\Z")
 CLAUDE_QUESTION_TOOL = "AskUserQuestion"
+# Removed from every string before it is bounded: C0 and C1 control characters
+# other than newline and tab, the Unicode bidi overrides and isolates, and
+# lone surrogates.
+UNSAFE_TEXT_RE = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
 
 NOT_PENDING = {"pending": False}
 
 
 # ------------------------------------------------------------ question shape
+
+
+def display_text(value, limit):
+    """bounded_text of a string that will be shown to an operator: characters
+    that can hide or reorder what is displayed are removed first."""
+    if not isinstance(value, str):
+        return None
+    return bounded_text(UNSAFE_TEXT_RE.sub("", value), limit)
 
 
 def optional_text(value, limit):
@@ -50,7 +62,7 @@ def optional_text(value, limit):
         return True, None
     if not isinstance(value, str):
         return False, None
-    return True, bounded_text(value, limit)
+    return True, display_text(value, limit)
 
 
 def question_list(raw, text_key, convert_option, allow_header):
@@ -63,7 +75,7 @@ def question_list(raw, text_key, convert_option, allow_header):
     for item in raw:
         if not isinstance(item, dict):
             return None
-        text = bounded_text(item.get(text_key), QUESTION_TEXT_LIMIT)
+        text = display_text(item.get(text_key), QUESTION_TEXT_LIMIT)
         if text is None:
             return None
         question = {"text": text}
@@ -96,7 +108,7 @@ def question_list(raw, text_key, convert_option, allow_header):
 def claude_option(option):
     if not isinstance(option, dict):
         return None
-    label = bounded_text(option.get("label"), OPTION_LABEL_LIMIT)
+    label = display_text(option.get("label"), OPTION_LABEL_LIMIT)
     if label is None:
         return None
     ok, description = optional_text(option.get("description"), OPTION_DESCRIPTION_LIMIT)
@@ -109,7 +121,7 @@ def claude_option(option):
 
 
 def codex_option(option):
-    label = bounded_text(option, OPTION_LABEL_LIMIT)
+    label = display_text(option, OPTION_LABEL_LIMIT)
     return None if label is None else {"label": label}
 
 
@@ -146,14 +158,69 @@ def tool_result_ids(content):
     return ids or None
 
 
+def question_session(harness_arg_ms):
+    """(session file path, harness start ms) for the question reader, or None
+    when it cannot be told which session the operator's terminal is showing.
+
+    The newest file is not always the agent's own session: anything else that
+    writes a top-level session file (a nested or headless harness the agent
+    started) would hide the live question, or have its own question reported
+    as the agent's. So the session id recorded by the harness process in the
+    per-process registry is used when there is one: among the entries
+    registry_started_ms trusts, those of a process started in this container
+    (startedAt not before the container's start; older files are left behind
+    by processes that are gone). Entries naming different sessions cannot be
+    told apart (a relaunch's leftover, or a nested interactive harness in the
+    same tmux pane), so that is None. With no such entry, or none carrying a
+    session id, the newest session file is used as the subagent reader does.
+    """
+    started = 0
+    ids = set()
+    for root in roots():
+        for entry_ms, doc in registry_entries(root):
+            if entry_ms < harness_arg_ms:
+                continue
+            started = max(started, entry_ms)
+            session_id = doc.get("sessionId")
+            ids.add(session_id if isinstance(session_id, str) and QUESTION_ID_RE.match(session_id) else None)
+    if ids == {None} or not ids:
+        session = active_session()
+        if session is None:
+            return None
+        return session["path"], max(harness_arg_ms, registry_started_ms(session["root"]))
+    if len(ids) != 1:
+        return None
+    name = ids.pop() + ".jsonl"
+    best = None
+    for root in roots():
+        if not os.path.isdir(root):
+            continue
+        for project in scandir(root):
+            try:
+                if not project.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            path = os.path.join(project.path, name)
+            st = lstat_file(path)
+            if st is not None and (best is None or (st.st_mtime_ns, path) > best):
+                best = (st.st_mtime_ns, path)
+    return None if best is None else (best[1], started)
+
+
 def claude_pending(harness_arg_ms):
     """Claude Code (2.1.358): AskUserQuestion is a tool call. The harness
-    writes the assistant's tool_use record when it shows the question and a
-    user record holding the matching tool_result when the operator answers,
-    types their own answer, or dismisses it (is_error). So the question is
-    pending exactly while the LAST AskUserQuestion tool_use in the active
-    session has no later tool_result with its id and nothing after it shows
-    the conversation continuing:
+    writes each content block of an assistant response as its own record, so
+    an AskUserQuestion tool_use record appears when the question is asked, and
+    a user record holding the matching tool_result when the operator answers,
+    types their own answer, or dismisses it (is_error). A response can make
+    several AskUserQuestion calls; the terminal shows them in order, the
+    first unanswered one first.
+
+    So what is pending is the EARLIEST AskUserQuestion tool_use without a
+    tool_result among those of the newest assistant response that asked (the
+    records sharing its message id), provided nothing after that response
+    shows the conversation continuing:
 
       - a later user record that is not a tool result (a prompt, a meta line,
         a notification, a compaction summary);
@@ -163,18 +230,20 @@ def claude_pending(harness_arg_ms):
         answer the question.
 
     Subagent (sidechain) records are ignored. A record that cannot be read
-    (over the line ceiling, or not JSON) after the question makes the answer
-    uncertain, which is not pending.
+    (over the line ceiling, or not JSON) after the start of the response that
+    asked makes the answer uncertain, which is not pending.
     """
-    session = active_session()
-    if session is None:
+    found = question_session(harness_arg_ms)
+    if found is None:
         return NOT_PENDING
-    harness = max(harness_arg_ms, registry_started_ms(session["root"]))
-    f = open_regular(session["path"])
+    path, harness = found
+    f = open_regular(path)
     if f is None:
         return NOT_PENDING
     answered = set()
     later_messages = set()
+    ask_message = None
+    asks = []  # (tool_use block, its record), earliest first
     with f:
         size = os.fstat(f.fileno()).st_size
         for raw in lines_backwards(f, size, QUESTION_SCAN_BYTES, SCAN_LINE_BYTES, True):
@@ -192,29 +261,46 @@ def claude_pending(harness_arg_ms):
             if kind == "user":
                 ids = tool_result_ids(content)
                 if ids is None:
-                    return NOT_PENDING
+                    if ask_message is None:
+                        return NOT_PENDING
+                    break  # the prompt the response that asked replies to
                 answered.update(ids)
                 continue
             message_id = record["message"].get("id") if isinstance(content, list) else None
             if not isinstance(message_id, str) or not message_id:
                 return NOT_PENDING
-            ask = None
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == CLAUDE_QUESTION_TOOL:
-                    ask = block
-            if ask is None:
-                later_messages.add(message_id)
-                if len(later_messages) > 1:
+            blocks = [
+                block for block in content
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == CLAUDE_QUESTION_TOOL
+            ]
+            if ask_message is None:
+                if not blocks:
+                    later_messages.add(message_id)
+                    if len(later_messages) > 1:
+                        return NOT_PENDING
+                    continue
+                if later_messages - {message_id}:
                     return NOT_PENDING
-                continue
-            tool_id = ask.get("id")
-            if not isinstance(tool_id, str) or later_messages - {message_id} or tool_id in answered:
+                ask_message = message_id
+            elif message_id != ask_message:
+                break  # an earlier response: every block of the one that asked was seen
+            asks = [(block, record) for block in blocks] + asks
+        else:
+            # The scan ran out. Unless it reached the start of the file, an
+            # earlier question of the same response may lie beyond it.
+            if size > QUESTION_SCAN_BYTES:
                 return NOT_PENDING
-            tool_input = ask.get("input")
-            questions = None
-            if isinstance(tool_input, dict):
-                questions = question_list(tool_input.get("questions"), "question", claude_option, True)
-            return pending_document(tool_id, parse_ts(record.get("timestamp")), harness, questions)
+    for ask, record in asks:
+        tool_id = ask.get("id")
+        if not isinstance(tool_id, str):
+            return NOT_PENDING
+        if tool_id in answered:
+            continue
+        tool_input = ask.get("input")
+        questions = None
+        if isinstance(tool_input, dict):
+            questions = question_list(tool_input.get("questions"), "question", claude_option, True)
+        return pending_document(tool_id, parse_ts(record.get("timestamp")), harness, questions)
     return NOT_PENDING
 
 

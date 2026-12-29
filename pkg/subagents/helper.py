@@ -294,17 +294,17 @@ def subagents_dir(session):
     return None
 
 
-def registry_started_ms(root):
-    """Start time of the newest interactive harness process, from Claude Code's
-    per-process registry (<claude home>/sessions/<pid>.json), or 0.
+def registry_entries(root):
+    """The (startedAt, document) of every interactive, tmux-hosted harness
+    process in Claude Code's per-process registry
+    (<claude home>/sessions/<pid>.json) that carries a usable start time.
 
     Best effort: the registry is Claude Code's own bookkeeping, not a public
-    contract. Anything unexpected is ignored, which leaves the control plane's
-    container start time as the only signal.
+    contract. Anything unexpected is ignored.
     """
     registry = os.path.join(os.path.dirname(root.rstrip("/")), "sessions")
     if not lstat_dir(registry):
-        return 0
+        return []
     entries = []
     for entry in scandir(registry):
         if not REGISTRY_RE.match(entry.name):
@@ -316,7 +316,7 @@ def registry_started_ms(root):
         except OSError:
             continue
     entries.sort(reverse=True)
-    best = 0
+    out = []
     for _, path in entries[:REGISTRY_FILES]:
         doc = read_json_file(path, META_BYTES)
         if doc is None:
@@ -325,8 +325,15 @@ def registry_started_ms(root):
             continue
         started = doc.get("startedAt")
         if isinstance(started, int) and not isinstance(started, bool) and 10 ** 11 < started < 10 ** 14:
-            best = max(best, started)
-    return best
+            out.append((started, doc))
+    return out
+
+
+def registry_started_ms(root):
+    """Start time of the newest interactive harness process in the registry,
+    or 0, which leaves the control plane's container start time as the only
+    signal."""
+    return max([started for started, _ in registry_entries(root)], default=0)
 
 
 # ------------------------------------------------------------- parent scan

@@ -4,6 +4,7 @@ package contract
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -33,9 +34,9 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 		switch {
 		case pod == "agent-leia":
 			return []byte(`{"pending":false}`), nil, nil
-		case argv[5] == "codex":
-			return []byte(`{"pending":true,"id":"call_0123456789abcdef","kind":"question","askedAt":"2026-12-28T15:45:30.668Z","questions":[` +
-				`{"text":"Which synthetic shape?","options":[{"label":"Circle"},{"label":"Square"}],"multiSelect":false}]}`), nil, nil
+		case pod == "agent-rey":
+			// Codex is not served yet: its pod must never be read.
+			return nil, nil, errors.New("the reader was run for a Codex agent")
 		}
 		return []byte(`{"pending":true,"id":"toolu_01SyntheticAsk","kind":"question","askedAt":"2026-12-28T20:11:30.704Z","questions":[` +
 			`{"text":"Which synthetic colour?","header":"Colour","options":[{"label":"Teal","description":"Pick teal"},{"label":"Plum","description":"Pick plum"}],"multiSelect":false},` +
@@ -55,7 +56,7 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 		want int
 	}{
 		{"pending on Claude Code", "/api/v1/agents/vader/pending-question", http.StatusOK},
-		{"pending on Codex", "/api/v1/agents/rey/pending-question", http.StatusOK},
+		{"Codex is not reported yet", "/api/v1/agents/rey/pending-question", http.StatusOK},
 		{"nothing pending", "/api/v1/agents/leia/pending-question", http.StatusOK},
 		{"not reported by runtime", "/api/v1/agents/chewie/pending-question", http.StatusOK},
 		{"no running pod", "/api/v1/agents/finn/pending-question", http.StatusConflict},

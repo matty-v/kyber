@@ -1163,7 +1163,9 @@ it rather than polling. `GET …/pending-question` (the question the harness is
 asking its operator) is the same pattern on the same machinery, also
 `transcripts:read`: the fixed `pkg/pendingquestion` reader, an argv with no
 caller-derived value, `pending:false` whenever it is not certain, and no
-question text in logs, audit fields, Events or the Agent resource. Guards
+question text in logs, audit fields, Events or the Agent resource. Claude Code
+only: the Codex reader exists but is not in `readers` until it is verified on
+a real agent, so Codex answers `supported:false`. Guards
 precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.

@@ -67,9 +67,14 @@ const (
 // readers maps a runtime id to the reader that understands its session
 // files. A runtime is added only after its on-disk question format has been
 // qualified; every other runtime is answered "not reported by runtime".
+//
+// Codex is not served yet. Its parser (question.py, reader readerCodex) is
+// written from Codex's source and tested against synthetic rollouts, but the
+// lines Codex writes when the operator answers and when a turn ends have not
+// been captured on a real agent. Add "codex": readerCodex here once they
+// have been verified on one.
 var readers = map[string]string{
 	"claude-code": readerClaudeCode,
-	"codex":       readerCodex,
 }
 
 // ReaderFor returns the reader for a runtime id, and whether there is one.
@@ -110,8 +115,8 @@ type Question struct {
 // audited or stored by the control plane.
 type Document struct {
 	Pending bool `json:"pending"`
-	// ID is the harness's own id for the call: Claude Code's tool-use id,
-	// Codex's item id.
+	// ID is the harness's own id for the call: Claude Code's tool-use id
+	// (Codex's item id, once Codex is served).
 	ID string `json:"id,omitempty"`
 	// Kind is "question". "other" (the harness is waiting on something that
 	// is not a question) is reserved and not emitted.
