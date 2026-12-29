@@ -17,7 +17,7 @@ import type { PendingQuestion, PendingQuestionAnswer, PendingQuestionItem } from
 // PENDING_ANSWER_SUMMARY_MAX characters. It is for showing, never for storing.
 //
 // The phone agent screen docks the card at the bottom of the page
-// (`variant="docked"`: a grab-handle bar, the text box and Send on one row)
+// (`variant="docked"`: a grab-handle bar, the text box full width with Send beneath it)
 // and, because the card owns the only stream, hands it what to render while
 // nothing is being asked (`fallback`) and a control for the card's title row
 // (`headerAction`). None of the three changes what the card does.
@@ -38,7 +38,7 @@ export function PendingQuestionCard({ agentName, enabled, onSent, variant = 'car
   const { question } = state
   const docked = variant === 'docked'
   return (
-    <Card className={`min-w-0 [overflow-wrap:anywhere] ${docked ? 'rounded-2xl border-border-default pt-2 shadow-lg' : ''}`}>
+    <Card className={`min-w-0 [overflow-wrap:anywhere] ${docked ? 'max-h-[80dvh] overflow-y-auto rounded-2xl border-border-default pt-2 shadow-lg' : ''}`}>
       {/* Decoration only: nothing can be dragged. */}
       {docked && <div aria-hidden data-testid="question-handle" className="mx-auto mb-3 h-1 w-10 rounded-full bg-border-strong" />}
       <div className="flex items-center gap-2">
@@ -211,7 +211,7 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
                   </ul>
                 </div>
               )}
-              <div className={`mt-3 flex gap-2 ${docked ? 'flex-row items-end' : 'flex-col sm:flex-row sm:items-end'}`}>
+              <div className={`mt-3 flex gap-2 ${docked ? 'flex-col' : 'flex-col sm:flex-row sm:items-end'}`}>
                 <textarea
                   rows={2}
                   value={draft.text}
@@ -220,11 +220,17 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
                   aria-describedby={textId}
                   placeholder={q.options.length === 0 ? 'Type an answer' : q.multiSelect ? 'Add your own answer' : 'Or type an answer'}
                   // Typing an answer to a single-select question replaces a chosen option.
+                  // Grows with the answer so all of it can be read, then scrolls.
+                  onInput={(e) => {
+                    const el = e.currentTarget
+                    el.style.height = 'auto'
+                    el.style.height = `${el.scrollHeight + 2}px`
+                  }}
                   onChange={(e) => update(q, q.multiSelect ? { text: e.target.value } : { text: e.target.value, option: e.target.value.trim() === '' ? draft.option : null })}
-                  className="min-h-[44px] w-full min-w-0 flex-1 resize-y rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-base text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
+                  className="max-h-[40dvh] min-h-[44px] w-full min-w-0 resize-y overflow-y-auto rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-base text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
                 />
                 {single && (
-                  <Button type="submit" variant="primary" size="lg" className={docked ? 'shrink-0' : 'w-full sm:w-auto'} disabled={locked || !complete}>
+                  <Button type="submit" variant="primary" size="lg" className={docked ? 'w-full' : 'w-full sm:w-auto'} disabled={locked || !complete}>
                     Send
                   </Button>
                 )}

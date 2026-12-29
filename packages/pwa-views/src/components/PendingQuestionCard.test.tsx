@@ -529,7 +529,7 @@ describe('docked on the phone agent screen', () => {
     expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
   })
 
-  it('replaces the fallback with the question, under a decorative grab handle, with Send beside the text box', () => {
+  it('replaces the fallback with the question, under a decorative grab handle, with Send beneath a full-width text box', () => {
     state = pending([one])
     render(<PendingQuestionCard agentName="alice" enabled variant="docked" fallback={<button type="button">Actions</button>} headerAction={<button type="button">More</button>} />)
     expect(screen.queryByRole('button', { name: 'Actions' })).not.toBeInTheDocument()
@@ -537,7 +537,8 @@ describe('docked on the phone agent screen', () => {
     expect(screen.getByRole('button', { name: 'More' })).toBeInTheDocument()
     expect(screen.getByTestId('question-handle')).toHaveAttribute('aria-hidden', 'true')
     expect(send().parentElement).toBe(boxes()[0].parentElement)
-    expect(send().parentElement?.className).toContain('flex-row')
+    expect(send().parentElement?.className).toContain('flex-col')
+    expect(send().className).toContain('w-full')
     expect(option(/Postgres/).className).toContain('w-full')
   })
 
