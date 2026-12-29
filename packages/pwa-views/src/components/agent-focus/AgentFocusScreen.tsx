@@ -71,7 +71,15 @@ export function AgentFocusScreen({
       </div>
       {notices}
       {terminal}
-      <div data-testid="agent-focus-dock" className="space-y-2 pb-[env(safe-area-inset-bottom)]">{dock}</div>
+      {/* Pinned to the bottom of the screen and drawn over the terminal's last
+          lines, so a question is in reach without scrolling. The terminal
+          keeps its height: resizing it would resize the agent's real window. */}
+      <div
+        data-testid="agent-focus-dock"
+        className={`sticky z-10 -mx-4 space-y-2 bg-surface-base px-4 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2 ${onBack ? 'bottom-[calc(4rem+env(safe-area-inset-bottom))]' : 'bottom-0'}`}
+      >
+        {dock}
+      </div>
     </div>
   )
 }
