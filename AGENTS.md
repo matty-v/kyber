@@ -1125,10 +1125,10 @@ administrator compatibility reader. See `docs/operator/operator-credentials.md`.
    real tmux window, so never make it follow the layout.
 5. `from=telegram` is read once at boot by `apps/embedded-pwa/src/chromeless.ts`
    into `sessionStorage` and passed down as `App`/`Layout`'s `chromeless` prop
-   (pages read `useChromeless()`); in-app navigation drops the parameter, so
+   (pages read `useChromeless()`; `Layout` applies it only on `agents/:name` pages so other pages keep their navigation); in-app navigation drops the parameter, so
    never read it per route. Modal panels use `components/Sheet.tsx` (Radix
    Dialog: bottom sheet below `sm`, centred dialog above).
-4. **Shared UI delivery includes Holocron (`matty-v/holocron`).** A cluster
+6. **Shared UI delivery includes Holocron (`matty-v/holocron`).** A cluster
    upgrade updates its embedded UI; it does not update Holocron's independently
    built frontend. Before calling a shared UI feature/fix delivered, verify the
    package publication, update Holocron's pinned dependency and lockfile through

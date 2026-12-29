@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, NavLink } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 import {
   ArrowLeft,
   LayoutDashboard,
@@ -60,7 +60,11 @@ function NavItem({
   )
 }
 
-export function Layout({ children, chromeless = false }: Props) {
+export function Layout({ children, chromeless: chromelessTab = false }: Props) {
+  // Chromeless only on one agent's pages: anywhere else (Logs, Settings, the
+  // agent list) the bars come back, or a Telegram open would have no way out.
+  const { pathname } = useLocation()
+  const chromeless = chromelessTab && /\/agents\/[^/]+/.test(pathname)
   const cluster = useCluster()
   const prefixed = usePrefixedPath()
   const backTo = useBackTo()

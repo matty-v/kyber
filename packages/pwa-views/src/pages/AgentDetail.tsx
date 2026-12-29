@@ -996,7 +996,7 @@ export function AgentDetail() {
           variant="docked"
           onSent={(summary) => setAnswered({ summary })}
           headerAction={
-            <Button variant="ghost" size="sm" aria-label="Actions" disabled={isActing} onClick={() => setActionsOpen(true)}>
+            <Button variant="ghost" size="sm" aria-label="Actions" disabled={isActing || pending !== null} onClick={() => setActionsOpen(true)}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           }
@@ -1011,7 +1011,7 @@ export function AgentDetail() {
                 variant="secondary"
                 size="lg"
                 className="w-full border border-border-default"
-                disabled={isActing}
+                disabled={isActing || pending !== null}
                 onClick={() => setActionsOpen(true)}
               >
                 Actions

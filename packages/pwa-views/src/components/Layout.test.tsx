@@ -189,6 +189,13 @@ describe('Layout — chromeless', () => {
     expect(screen.getByRole('main').className).not.toContain('pb-20')
   })
 
+  it('brings the bars back off the agent pages, so a Telegram open is never stranded', () => {
+    renderLayout('/settings/logs', undefined, mockCluster, true)
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.getAllByRole('navigation').length).toBe(2)
+    expect(screen.getByTestId('chromeless')).toHaveTextContent('false')
+  })
+
   it('still sets the document title', () => {
     const { unmount } = renderLayout('/agents/han', undefined, mockCluster, true)
     expect(document.title).toBe('Kyber: kyber-test')
