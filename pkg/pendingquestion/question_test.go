@@ -706,6 +706,14 @@ func TestCodexAnsweredAndEdgeCases(t *testing.T) {
 			))
 		}
 	})
+	t.Run("answered: a message typed while the question was open", func(t *testing.T) {
+		tr := newTree(t, ".codex/sessions")
+		wantNotPending(t, tr.codex(
+			codexUserMessage(t, ts(time.Minute), "synthetic prompt"),
+			codexAsk(t, 2*time.Minute, "call_a", codexQuestions()),
+			codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic"}}),
+		))
+	})
 	t.Run("the last question counts", func(t *testing.T) {
 		tr := newTree(t, ".codex/sessions")
 		doc := tr.codex(

@@ -287,26 +287,33 @@ def newest_rollout():
 # Payload types that end a Codex turn. Their exact spelling in the rollout was
 # not captured on a real agent, so every plausible name is listed: a wrong
 # extra name only makes the reader say "not pending" sooner.
+# Payload types that end a Codex turn. "task_complete" and "turn_aborted"
+# (operator pressed Esc) were captured on a real Codex 0.179.0 agent; the rest
+# are other spellings kept so a rename only makes the reader say "not pending"
+# sooner.
 CODEX_TURN_ENDED = ("task_complete", "turn_complete", "turn_completed", "turn_aborted", "turn_failed")
 
 
 def codex_operator_replied(payload):
     """Whether this event_msg payload shows the question is no longer open.
 
-    From Codex's source (rust-v0.179.0): the harness keeps no core state for
-    an async question; its TUI drops a pending question when the operator
-    answers it (an ordinary user message whose text wraps the answer in
-    <send_user_message_question_reply>), when the operator submits anything
-    else, and when the turn completes, is interrupted or fails
-    (tui/src/chatwidget/questions.rs, input_submission.rs, protocol.rs).
+    Codex keeps no core state for an async question; its TUI drops a pending
+    question when the operator answers it, when the operator submits anything
+    else, and when the turn completes, is interrupted or fails (Codex source,
+    rust-v0.179.0: tui/src/chatwidget/questions.rs, input_submission.rs,
+    protocol.rs).
 
-    NEEDS CONFIRMATION ON A REAL AGENT: that the reply lands in the rollout as
-    an event_msg of type "user_message" (as an ordinary prompt does, see
-    TranscriptExchange in pkg/runtimes/codex/contract.go) and the turn-end
-    payload names above. If either is wrong a question can stay reported after
-    it was closed. Change only this function when the real shapes are known.
+    Captured on a real Codex 0.179.0 agent: an operator message typed while
+    the question is open is recorded as an item_completed event whose item
+    type is "UserMessage" (not as the "user_message" event an ordinary prompt
+    produces, which is still accepted); Esc is "turn_aborted"; the end of the
+    turn is "task_complete".
     """
-    return payload.get("type") == "user_message" or payload.get("type") in CODEX_TURN_ENDED
+    kind = payload.get("type")
+    if kind == "user_message" or kind in CODEX_TURN_ENDED:
+        return True
+    item = payload.get("item")
+    return kind == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage"
 
 
 def codex_pending(harness_ms):
