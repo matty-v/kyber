@@ -110,8 +110,18 @@ instruction, so basic replies do not depend on skill discovery.
 
 Every agent with a Telegram bot gets a menu button labelled **Console** beside
 the message box, in the bot's private chat with each allowed user. Tapping it
-opens that agent's page in the Kyber console (`<public URL>/agents/<name>`)
-inside Telegram. There is no setting for it.
+opens that agent's page in the Kyber console
+(`<public URL>/agents/<name>?from=telegram`) inside Telegram. There is no
+setting for it.
+
+Opened this way, the console shows the agent without its own navigation bars
+(the `from=telegram` parameter asks for that, for that tab only; it grants
+nothing). On a phone the page is the agent's focused screen: its state, the
+model it is on, the live terminal, and one **Actions** button; while the agent
+is asking a question, the question and its choices take the button's place.
+"Full console" in Actions opens every other section. Existing bots are
+re-pointed at the new address at the next button sync (control-plane start and
+every five minutes).
 
 The button is only a link. Sign-in is the console's normal API-key sign-in, once
 per device; permissions and security history are unchanged. On a phone, the

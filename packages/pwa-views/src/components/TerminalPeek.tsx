@@ -15,25 +15,40 @@ function TerminalPeekFrame({
   name,
   selector,
   heightClassName,
+  heightPx,
+  bare = false,
   goal,
 }: {
   name: string
   selector?: ReactNode
   heightClassName: string
+  /** A fixed height in pixels; overrides `heightClassName`. */
+  heightPx?: number
+  /** No card around the terminal: the phone screen gives it the full width. */
+  bare?: boolean
   goal?: AgentGoalStatus
 }) {
   const visible = usePageVisible()
 
-  return (
-    <PeekFrame label="Terminal peek" header={selector} badge={<PeekBadge>LIVE · read-only</PeekBadge>}>
+  const body = (
+    <>
       <AgentGoalLine goal={goal} className="mb-2" />
       {visible ? (
-        <ExecTerminal key={name} kind="agent" name={name} mode="attach" heightClassName={heightClassName} />
+        <ExecTerminal key={name} kind="agent" name={name} mode="attach" heightClassName={heightClassName} heightPx={heightPx} />
       ) : (
-        <div className={`flex ${heightClassName} items-center justify-center rounded-lg border border-border-subtle bg-surface-sunken text-xs text-text-muted`}>
+        <div
+          style={heightPx ? { height: heightPx } : undefined}
+          className={`flex ${heightPx ? '' : heightClassName} items-center justify-center rounded-lg border border-border-subtle bg-surface-sunken text-xs text-text-muted`}
+        >
           Paused — return to this tab to resume the live view.
         </div>
       )}
+    </>
+  )
+  if (bare) return <section aria-label="Live terminal, read-only" data-testid="terminal-frame">{body}</section>
+  return (
+    <PeekFrame label="Terminal peek" header={selector} badge={<PeekBadge>LIVE · read-only</PeekBadge>}>
+      {body}
     </PeekFrame>
   )
 }
@@ -81,7 +96,20 @@ export function TerminalPeek({ agents }: { agents: Agent[] }) {
   return <TerminalPeekFrame name={name} selector={selector} heightClassName="h-64" goal={goal} />
 }
 
-export function AgentTerminalPeek({ agentName, hasPod, goal }: { agentName: string; hasPod: boolean; goal?: AgentGoalStatus }) {
+export function AgentTerminalPeek({
+  agentName,
+  hasPod,
+  goal,
+  heightPx,
+  bare,
+}: {
+  agentName: string
+  hasPod: boolean
+  goal?: AgentGoalStatus
+  /** A fixed terminal height in pixels (the phone agent screen). */
+  heightPx?: number
+  bare?: boolean
+}) {
   if (!agentName || !hasPod) {
     return (
       <Card>
@@ -91,5 +119,5 @@ export function AgentTerminalPeek({ agentName, hasPod, goal }: { agentName: stri
     )
   }
 
-  return <TerminalPeekFrame name={agentName} heightClassName="h-56 sm:h-80" goal={goal} />
+  return <TerminalPeekFrame name={agentName} heightClassName="h-56 sm:h-80" heightPx={heightPx} bare={bare} goal={goal} />
 }

@@ -108,7 +108,9 @@ type Syncer struct {
 }
 
 // PageURL is the console page the button opens for agentName, or "" when this
-// installation has no public HTTPS address to open.
+// installation has no public HTTPS address to open. The from=telegram
+// parameter tells the console it was opened inside Telegram, so it leaves out
+// its own navigation bars; it is display-only and carries no authority.
 func (s *Syncer) PageURL(agentName string) string {
 	if s == nil {
 		return ""
@@ -118,7 +120,7 @@ func (s *Syncer) PageURL(agentName string) string {
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return ""
 	}
-	return base + "/agents/" + url.PathEscape(agentName)
+	return base + "/agents/" + url.PathEscape(agentName) + "?from=telegram"
 }
 
 // Sync brings the buttons for one agent in line with its stored Telegram

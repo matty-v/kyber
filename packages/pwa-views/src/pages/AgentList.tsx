@@ -416,7 +416,7 @@ export function AgentActionsMenu({
 }) {
   // Same gating as the detail page: a section with no applicable items renders
   // nothing rather than an empty separator. Delete is always available.
-  const hasSessionActions = sessionItemsInMore(agent.phase).length > 0
+  const hasSessionActions = sessionItemsInMore(agent.phase, agent.runtimeCapabilities).length > 0
   const hasPodActions = lifecycleItemsInMore(agent.phase).length > 0
   return (
     <div
@@ -433,6 +433,7 @@ export function AgentActionsMenu({
           {hasSessionActions && (
             <SessionMenuItems
               phase={agent.phase}
+              capabilities={agent.runtimeCapabilities}
               onSelect={(k) => onAction(k, agent)}
             />
           )}

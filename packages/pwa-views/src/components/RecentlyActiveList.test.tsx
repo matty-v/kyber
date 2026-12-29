@@ -55,7 +55,7 @@ describe('Agent activity groups',()=>{
  })
  it('shows a verified pending reply alongside other work',()=>{
   render(view([agent('mando',{needsInput:true,backgroundCount:1})]))
-  expect(screen.getByText('Needs your reply')).toBeVisible()
+  expect(screen.getByText('Waiting on you')).toBeVisible()
   expect(screen.getByText(/Working · \+1 background jobs/)).toBeVisible()
  })
 
@@ -112,9 +112,9 @@ describe('subagent counts',()=>{
   expect(row('jobs')).toHaveTextContent('1 background job running')
   expect(screen.getAllByRole('link',{name:/subagents? running, view/})).toHaveLength(2)
  })
- it('keeps the count beside Needs your reply',()=>{
+ it('keeps the count beside Waiting on you',()=>{
   render(view([agent('mando',{state:'background',foregroundCount:0,backgroundCount:1,subagentCount:1,backgroundSubagentCount:1,needsInput:true})]))
-  expect(screen.getByText('Needs your reply')).toBeVisible()
+  expect(screen.getByText('Waiting on you')).toBeVisible()
   expect(screen.getByRole('link',{name:'1 subagent running, view'})).toBeVisible()
  })
  it('renders exactly as before when counts are unknown or inconsistent',()=>{

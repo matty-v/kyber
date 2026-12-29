@@ -17,11 +17,18 @@ interface Props {
   name: string
   mode?: 'attach' | 'shell' | 'history' | 'device-auth'
   heightClassName?: string
+  /**
+   * A fixed terminal height in pixels, in place of `heightClassName`. For a
+   * caller that measures once and must not let the terminal resize afterwards:
+   * every size change is sent to the session, and an attach drives the agent's
+   * real tmux window.
+   */
+  heightPx?: number
 }
 
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed'
 
-export function ExecTerminal({ kind, name, mode, heightClassName }: Props) {
+export function ExecTerminal({ kind, name, mode, heightClassName, heightPx }: Props) {
   const cluster = useCluster()
   const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
   const containerRef = useRef<HTMLDivElement>(null)
@@ -187,7 +194,7 @@ export function ExecTerminal({ kind, name, mode, heightClassName }: Props) {
         <button type="submit" aria-label="Next match" className="rounded px-2 hover:bg-surface-hover">↓</button>
         <button type="button" aria-label="Close search" onClick={() => { setSearchOpen(false); searchRef.current?.clearDecorations(); termRef.current?.focus() }} className="rounded p-1 hover:bg-surface-hover"><X size={15} /></button>
       </form>}
-      <div ref={containerRef} className={`${heightClassName ?? 'h-[min(60vh,42rem)] min-h-80'} w-full overflow-hidden`} />
+      <div ref={containerRef} style={heightPx ? { height: heightPx } : undefined} className={`${heightPx ? '' : heightClassName ?? 'h-[min(60vh,42rem)] min-h-80'} w-full overflow-hidden`} />
       {interactive && <div className="flex gap-1 overflow-x-auto border-t border-border-subtle p-2 sm:hidden" aria-label="Terminal keys">
         {terminalExtraKeys.map((key) => <button key={key.label} type="button" title={key.title} onClick={() => send(key.data)} className="min-h-11 shrink-0 rounded border border-border-subtle bg-surface px-3 font-mono text-xs active:bg-surface-hover">{key.label}</button>)}
       </div>}

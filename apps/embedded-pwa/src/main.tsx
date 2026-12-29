@@ -14,6 +14,7 @@ import {
 // package's @theme block + this app's @source directives in one pass.
 import './index.css'
 import { EmbeddedClusterProvider } from './EmbeddedClusterProvider'
+import { bootChromeless } from './chromeless'
 
 type MutationMeta = {
   successMessage?: string | ((data: unknown, variables: unknown) => string)
@@ -65,6 +66,9 @@ if (import.meta.env.VITE_ENABLE_MOCKS === '1') {
   ;(window as unknown as { __kyberQueryClient: typeof queryClient }).__kyberQueryClient = queryClient
 }
 
+// Decided once, before the first render (see ./chromeless).
+const chromeless = bootChromeless()
+
 void enableMocks().then(() => {
   createRoot(rootEl).render(
     <StrictMode>
@@ -72,7 +76,7 @@ void enableMocks().then(() => {
         <TooltipProvider delayDuration={200}>
           <BrowserRouter>
             <EmbeddedClusterProvider>
-              <App />
+              <App chromeless={chromeless} />
             </EmbeddedClusterProvider>
           </BrowserRouter>
           <Toaster />

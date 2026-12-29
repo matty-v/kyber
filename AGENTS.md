@@ -772,8 +772,9 @@ debug/replay/rotation surfaces are `pkg/api/routes_inbound_{debug,replay,...}.go
 `pkg/telegrammenu` is the ONLY control-plane code that calls Telegram; message
 traffic stays in the sidecar. It sets a per-chat "Console" menu button
 (`setChatMenuButton`, `chat_id` = allowed user ID) opening
-`KYBER_PUBLIC_URL/agents/<name>` (HTTPS only, else no button), and records what
-it set in the `kyber.io/telegram-console-button` annotation on the
+`KYBER_PUBLIC_URL/agents/<name>?from=telegram` (HTTPS only, else no button;
+`PageURL` owns the address, and a changed address re-points existing buttons at
+the next sync), and records what it set in the `kyber.io/telegram-console-button` annotation on the
 `<agent>-telegram` Secret, so a steady state makes no calls. Call sites: comms
 PUT/DELETE (`pkg/api/routes_agent_comms.go`), agent creation
 (`pkg/api/routes_agents.go`), the delete finalizer
@@ -1114,6 +1115,19 @@ administrator compatibility reader. See `docs/operator/operator-credentials.md`.
    both auto-publish and tag-publish runs before using the recovery dispatch.
    See `CONTRIBUTING.md` and the publish-boundary architecture document.
 3. Verify in a browser (`make pwa-dev` or devenv), not just type-check.
+4. The agent page has two layouts. Below `sm`, `agents/:name` is the focused
+   phone screen (a branch inside `AgentDetail`, state included; presentation in
+   `components/agent-focus/`) and every `agents/:name/:section` route,
+   `overview` included, is the full console. From `sm` up nothing differs.
+   `usePhoneLayout` decides once per mount and is false without `matchMedia`,
+   so jsdom tests see the desktop page unless they stub it. The phone
+   terminal's height is measured once at mount: an attach resizes the agent's
+   real tmux window, so never make it follow the layout.
+5. `from=telegram` is read once at boot by `apps/embedded-pwa/src/chromeless.ts`
+   into `sessionStorage` and passed down as `App`/`Layout`'s `chromeless` prop
+   (pages read `useChromeless()`); in-app navigation drops the parameter, so
+   never read it per route. Modal panels use `components/Sheet.tsx` (Radix
+   Dialog: bottom sheet below `sm`, centred dialog above).
 4. **Shared UI delivery includes Holocron (`matty-v/holocron`).** A cluster
    upgrade updates its embedded UI; it does not update Holocron's independently
    built frontend. Before calling a shared UI feature/fix delivered, verify the

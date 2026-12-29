@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { Button } from './Button'
 import { Card } from './Card'
 import { useAnswerPendingQuestion, usePendingQuestion } from '../hooks/usePendingQuestion'
@@ -11,21 +11,61 @@ import type { PendingQuestion, PendingQuestionAnswer, PendingQuestionItem } from
 // could not be read (kind `other`), the card says only where to look and
 // offers nothing to press: typing blind into an unknown dialog is not safe.
 // The stream is open only while `enabled` and the tab is visible.
-export function PendingQuestionCard({ agentName, enabled }: { agentName: string; enabled: boolean }) {
+//
+// `onSent` is told, once per answer that went through (the agent is no longer
+// asking), what was answered: the chosen label(s) or the typed text, cut to
+// PENDING_ANSWER_SUMMARY_MAX characters. It is for showing, never for storing.
+//
+// The phone agent screen docks the card at the bottom of the page
+// (`variant="docked"`: a grab-handle bar, the text box and Send on one row)
+// and, because the card owns the only stream, hands it what to render while
+// nothing is being asked (`fallback`) and a control for the card's title row
+// (`headerAction`). None of the three changes what the card does.
+export const PENDING_ANSWER_SUMMARY_MAX = 80
+
+interface Props {
+  agentName: string
+  enabled: boolean
+  onSent?: (summary: string) => void
+  variant?: 'card' | 'docked'
+  fallback?: ReactNode
+  headerAction?: ReactNode
+}
+
+export function PendingQuestionCard({ agentName, enabled, onSent, variant = 'card', fallback = null, headerAction }: Props) {
   const state = usePendingQuestion(agentName, enabled)
-  if (state.status !== 'pending') return null
+  if (state.status !== 'pending') return <>{fallback}</>
   const { question } = state
+  const docked = variant === 'docked'
   return (
-    <Card className="min-w-0 [overflow-wrap:anywhere]">
-      <h2 className="text-sm font-semibold text-text-primary">{agentName} is asking</h2>
+    <Card className={`min-w-0 [overflow-wrap:anywhere] ${docked ? 'rounded-2xl border-border-default pt-2 shadow-lg' : ''}`}>
+      {/* Decoration only: nothing can be dragged. */}
+      {docked && <div aria-hidden data-testid="question-handle" className="mx-auto mb-3 h-1 w-10 rounded-full bg-border-strong" />}
+      <div className="flex items-center gap-2">
+        <h2 className="min-w-0 flex-1 text-sm font-semibold text-text-primary">{agentName} is asking</h2>
+        {headerAction}
+      </div>
       {question.kind === 'other' && <p className="mt-2 text-sm text-text-muted">Open the terminal to see it.</p>}
       {question.kind === 'question' && question.questions.length > 0 && (
         // Keyed by the question: what was chosen or typed for one question
         // never carries over to the next.
-        <AnswerForm key={`${agentName}\n${question.id}`} agentName={agentName} question={question} />
+        <AnswerForm key={`${agentName}\n${question.id}`} agentName={agentName} question={question} onSent={onSent} docked={docked} />
       )}
     </Card>
   )
+}
+
+// What an answer said, for showing back to the operator: each question's
+// chosen label(s) and typed text, in the order asked.
+function answerSummary(question: PendingQuestion, answers: PendingQuestionAnswer[]): string {
+  const parts = answers.map((a) => {
+    const options = question.questions.find((q) => q.index === a.index)?.options ?? []
+    const chosen = 'options' in a ? a.options : 'option' in a ? [a.option] : []
+    const text = 'text' in a ? a.text ?? '' : ''
+    return [...chosen.map((o) => options[o]?.label ?? ''), text].filter(Boolean).join(', ')
+  })
+  const summary = parts.filter(Boolean).join('; ').replace(/\s+/g, ' ').trim()
+  return summary.length > PENDING_ANSWER_SUMMARY_MAX ? `${summary.slice(0, PENDING_ANSWER_SUMMARY_MAX - 1)}…` : summary
 }
 
 // What the operator has chosen or typed for one question, by its index.
@@ -68,7 +108,7 @@ const outcomeColor: Record<PendingAnswerOutcome['kind'], string> = {
   too_old: 'text-warning',
 }
 
-function AnswerForm({ agentName, question }: { agentName: string; question: PendingQuestion }) {
+function AnswerForm({ agentName, question, onSent, docked }: { agentName: string; question: PendingQuestion; onSent?: (summary: string) => void; docked: boolean }) {
   const answer = useAnswerPendingQuestion(agentName)
   const [drafts, setDrafts] = useState<Record<number, Draft>>({})
   const [sending, setSending] = useState(false)
@@ -105,6 +145,7 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
     busy.current = false
     setSending(false)
     setOutcome({ listed, value })
+    if (value.kind === 'sent') onSent?.(answerSummary(question, answers))
   }
 
   const answers = question.questions.map((q) => answerFor(q, draftOf(q)))
@@ -170,7 +211,7 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
                   </ul>
                 </div>
               )}
-              <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+              <div className={`mt-3 flex gap-2 ${docked ? 'flex-row items-end' : 'flex-col sm:flex-row sm:items-end'}`}>
                 <textarea
                   rows={2}
                   value={draft.text}
@@ -183,7 +224,7 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
                   className="min-h-[44px] w-full min-w-0 flex-1 resize-y rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-base text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
                 />
                 {single && (
-                  <Button type="submit" variant="primary" size="lg" className="w-full sm:w-auto" disabled={locked || !complete}>
+                  <Button type="submit" variant="primary" size="lg" className={docked ? 'shrink-0' : 'w-full sm:w-auto'} disabled={locked || !complete}>
                     Send
                   </Button>
                 )}

@@ -4,8 +4,8 @@ import { render, screen } from '@testing-library/react'
 import type { Agent } from '../lib/types'
 
 vi.mock('./ExecTerminal', () => ({
-  ExecTerminal: ({ name, mode }: { name: string; mode?: string }) => (
-    <div data-testid="exec" data-name={name} data-mode={mode} />
+  ExecTerminal: ({ name, mode, heightPx, heightClassName }: { name: string; mode?: string; heightPx?: number; heightClassName?: string }) => (
+    <div data-testid="exec" data-name={name} data-mode={mode} data-height-px={heightPx === undefined ? '' : String(heightPx)} data-height-class={heightClassName} />
   ),
 }))
 vi.mock('../hooks/usePageVisible', () => ({ usePageVisible: () => true }))
@@ -58,6 +58,24 @@ describe('TerminalPeek', () => {
     expect(exec).toHaveAttribute('data-mode', 'attach')
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
     expect(screen.getByText(/live · read-only/i)).toBeInTheDocument()
+  })
+
+  it('keeps its class-based height and its frame unless told otherwise', () => {
+    render(<AgentTerminalPeek agentName="alice" hasPod />)
+    expect(screen.getByTestId('exec')).toHaveAttribute('data-height-px', '')
+    expect(screen.getByTestId('exec')).toHaveAttribute('data-height-class', 'h-56 sm:h-80')
+    expect(screen.queryByTestId('terminal-frame')).not.toBeInTheDocument()
+  })
+
+  it('gives the phone screen a bare terminal at a fixed pixel height', () => {
+    render(<AgentTerminalPeek agentName="alice" hasPod heightPx={512} bare />)
+    const exec = screen.getByTestId('exec')
+    expect(exec).toHaveAttribute('data-mode', 'attach')
+    expect(exec).toHaveAttribute('data-height-px', '512')
+    expect(screen.getByTestId('terminal-frame')).toContainElement(exec)
+    // No card and no label around it: the terminal gets the full width.
+    expect(screen.queryByText(/terminal peek/i)).not.toBeInTheDocument()
+    expect(exec.closest('.kyber-card')).toBeNull()
   })
 
   it('renders a clear unavailable state without an agent name', () => {

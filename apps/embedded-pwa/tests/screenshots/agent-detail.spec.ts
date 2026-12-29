@@ -21,7 +21,9 @@ test.beforeAll(() => {
 })
 
 test.beforeEach(async ({ page }) => {
-  // Go to the agent detail directly; MSW handlers key on /alice.
+  // Go to the agent detail directly; MSW handlers key on /alice. Below `sm`
+  // (the mobile project) this route is the focused phone screen; the full
+  // console's Overview is agents/alice/overview on every width.
   await page.goto(`/agents/${AGENT}`)
   // Wait for MSW to be booted (init.ts sets this after worker.start()).
   await page.waitForFunction(
@@ -51,6 +53,7 @@ async function openSection(
 }
 
 test('overview tab', async ({ page }) => {
+  await openSection(page, 'overview')
   await shot(page, '01-overview')
 })
 
@@ -117,6 +120,7 @@ test('settings tab - general', async ({ page }) => {
 })
 
 test('agent navigation', async ({ page }) => {
+  await openSection(page, 'overview')
   const navigationButton = page.getByRole('button', { name: /Overview: Health and live resources/i })
   if (await navigationButton.isVisible()) await navigationButton.click()
   await expect(page.getByRole('navigation', { name: 'Section pages' })).toBeVisible()
@@ -155,20 +159,94 @@ test('shell tab with help popover open', async ({ page }) => {
 
 test('header actions - single-row layout, More dropdown closed', async ({ page }) => {
   // Single-row header (#262): back arrow + title + status/scheduling/activity badges + ⋯
-  // Restart session moved into the dropdown's Lifecycle section.
+  // Restart session moved into the dropdown's Lifecycle section. The header
+  // also carries the model chip.
+  await openSection(page, 'overview')
+  await expect(page.getByTestId('model-chip')).toBeVisible()
   await shot(page, '08-header-actions')
 })
 
 test('header actions - More dropdown open shows Restart session at top', async ({ page }) => {
+  await openSection(page, 'overview')
   await page.getByRole('button', { name: /more actions/i }).click()
   await page.waitForTimeout(200)
   await shot(page, '09-header-more-open')
 })
 
 test('restart session confirmation dialog', async ({ page }) => {
+  await openSection(page, 'overview')
   await page.getByRole('button', { name: /more actions/i }).click()
   await page.waitForTimeout(200)
   await page.getByRole('menuitem', { name: /restart session/i }).click()
   await page.waitForTimeout(200)
   await shot(page, '10-restart-session-confirm')
+})
+
+test('model sheet from the header chip', async ({ page }) => {
+  await openSection(page, 'overview')
+  await page.getByTestId('model-chip').click()
+  await expect(page.getByRole('dialog', { name: `Model for ${AGENT}` })).toBeVisible()
+  await page.waitForTimeout(200)
+  await shot(page, '16-model-sheet')
+})
+
+// The focused phone screen (agents/:name below `sm`): header with state pill
+// and model chip, the live terminal at a fixed height, one Actions button.
+// Pinned to 390x844 in both projects so the pair of PNGs is the same screen;
+// phone-or-not is decided once per mount, hence the reload after resizing.
+test.describe('focused phone screen (390x844)', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  async function openFocused(page: import('@playwright/test').Page, query = '') {
+    await page.goto(`/agents/${AGENT}${query}`)
+    await page.waitForFunction(
+      () => document.documentElement.getAttribute('data-mocks') === 'ready',
+    )
+    await expect(page.getByTestId('agent-focus')).toBeVisible({ timeout: 10_000 })
+  }
+
+  test('focused screen', async ({ page }) => {
+    await openFocused(page)
+    await expect(page.getByTestId('model-chip')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Actions', exact: true })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Section pages' })).toHaveCount(0)
+    await page.waitForTimeout(800) // let the terminal attach and paint
+    await shot(page, '17-focus')
+  })
+
+  test('focused screen - Actions sheet', async ({ page }) => {
+    await openFocused(page)
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: `Actions for ${AGENT}` })).toBeVisible()
+    await page.waitForTimeout(200)
+    await shot(page, '18-focus-actions-sheet')
+  })
+
+  test('focused screen - model sheet and confirm step', async ({ page }) => {
+    await openFocused(page)
+    await page.getByTestId('model-chip').click()
+    const sheet = page.getByRole('dialog', { name: `Model for ${AGENT}` })
+    await expect(sheet).toBeVisible()
+    await page.waitForTimeout(200)
+    await shot(page, '19-focus-model-sheet')
+    // The first model that is not the running one, if the mock catalog has one.
+    const other = sheet.getByRole('listitem').getByRole('button', { disabled: false }).first()
+    if (await other.isVisible().catch(() => false)) {
+      await other.click()
+      await expect(sheet.getByRole('button', { name: 'Switch' })).toBeVisible()
+      await shot(page, '20-focus-model-confirm')
+    }
+  })
+
+  test('focused screen - opened from Telegram has no app bars', async ({ page }) => {
+    await openFocused(page, '?from=telegram')
+    await expect(page.getByRole('banner')).toHaveCount(0)
+    await expect(page.getByRole('link', { name: /dashboard/i })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Back to agents' })).toHaveCount(0)
+    await page.waitForTimeout(800)
+    await shot(page, '21-focus-from-telegram')
+    // The tab stays chromeless after the parameter is gone; clear it so later
+    // tests in this worker start from an ordinary tab.
+    await page.evaluate(() => sessionStorage.clear())
+  })
 })

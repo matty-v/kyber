@@ -188,10 +188,14 @@ export const handlers = [
       jobs: undefined,
       lastJobRuns: undefined,
     } : mockAgent
-    // Only Claude Code reports native subagents (MAT-231).
+    // Only Claude Code reports native subagents (MAT-231). Every mock runtime
+    // reports its session controls, so the header menu and the phone Actions
+    // sheet show "Restart session" as they do on a real running agent.
     const withCapabilities = {
       ...agent,
       runtimeCapabilities: {
+        compaction: { supported: true, state: 'available' as const, reason: 'supported' },
+        'session-restart': { supported: true, state: 'available' as const, reason: 'supported' },
         ...agent.runtimeCapabilities,
         'subagent-visibility': agent.runtime === 'claude-code'
           ? { supported: true, state: 'available' as const, reason: 'supported' }
@@ -200,6 +204,16 @@ export const handlers = [
     }
     return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
   }),
+  // The agent's own authenticated model catalog, for the model sheet.
+  http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/models`, () =>
+    HttpResponse.json({
+      models: [
+        { id: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6', contextWindow: 200_000, contextWindowKnown: true },
+        { id: 'claude-opus-4-7', displayName: 'Opus 4.7', contextWindow: 1_000_000, contextWindowKnown: true },
+        { id: 'claude-haiku-4-5', displayName: 'Haiku 4.5', contextWindow: 200_000, contextWindowKnown: true },
+      ],
+    }),
+  ),
   http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/token-usage`, () => {
     const hermes = (window as unknown as { __mockAgentRuntime?: string }).__mockAgentRuntime === 'hermes'
     return HttpResponse.json(hermes ? { ...mockTokenUsage, model: 'openai/gpt-6', provider: 'openrouter' } : mockTokenUsage)

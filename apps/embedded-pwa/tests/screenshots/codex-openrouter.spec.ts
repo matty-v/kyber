@@ -39,7 +39,7 @@ test('Codex OpenRouter agent detail shows evidence and model change stays concis
   await page.screenshot({ path: path.join(output, `${test.info().project.name}-codex-openrouter-agent-detail.png`), fullPage: true })
   await page.getByRole('button', { name: 'Model', exact: true }).click()
   await expect(page.getByLabel('Endpoint model ID')).toHaveValue('cohere/north-mini-code:free')
-  const modelDialog = page.getByRole('heading', { name: 'Change model' }).locator('..')
+  const modelDialog = page.getByRole('dialog', { name: 'Model for alice' })
   await expect(modelDialog.getByText(/task receipt|task cancel|dev pilot/i)).toHaveCount(0)
   await page.screenshot({ path: path.join(output, `${test.info().project.name}-codex-openrouter-model-change.png`), fullPage: true })
 })

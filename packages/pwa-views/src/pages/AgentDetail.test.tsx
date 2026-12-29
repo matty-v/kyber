@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DropdownMenu, DropdownMenuContent } from '../components/ui/dropdown-menu'
 import { LifecycleMenuItems, MismatchBadges, RequestReplyCard, SessionResumeCard, StatusCardBody } from './AgentDetail'
+import { SessionMenuItems } from '../components/AgentActionMenuItems'
 import type { Agent, AgentPhase, AgentStatus } from '../lib/types'
 
 // AgentDetail.test.tsx — kyber#355 regression coverage for the Status
@@ -378,6 +379,37 @@ function renderLifecycleMenu(phase: AgentPhase) {
   )
   return onSelect
 }
+
+// The header menu's session items follow the agent's runtime capabilities, as
+// the section's own label already did: an item the runtime does not offer is
+// not rendered under a label that says it is.
+describe('SessionMenuItems', () => {
+  const available = { supported: true, state: 'available' as const, reason: 'supported' }
+  const unknown = { supported: true, state: 'unknown' as const, reason: 'evidence_missing_or_stale' }
+  function renderSessionMenu(capabilities?: Record<string, typeof available | typeof unknown>, phase: AgentPhase = 'Running') {
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <SessionMenuItems phase={phase} capabilities={capabilities} onSelect={vi.fn()} />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    )
+    return screen.queryAllByRole('menuitem').map((item) => item.textContent)
+  }
+
+  it('offers both on a control plane without capability discovery', () => {
+    expect(renderSessionMenu()).toEqual(['Compact session', 'Restart session'])
+  })
+  it('leaves out an action the runtime does not report available', () => {
+    expect(renderSessionMenu({ compaction: unknown, 'session-restart': available })).toEqual(['Restart session'])
+  })
+  it('offers nothing when the runtime reports neither', () => {
+    expect(renderSessionMenu({})).toEqual([])
+  })
+  it('offers nothing off a running agent', () => {
+    expect(renderSessionMenu({ compaction: available, 'session-restart': available }, 'Stopped')).toEqual([])
+  })
+})
 
 describe('AgentDetail LifecycleMenuItems (kyber#599)', () => {
   it('BrokenRuntime: offers Repair runtime and Stop without unrelated actions', async () => {

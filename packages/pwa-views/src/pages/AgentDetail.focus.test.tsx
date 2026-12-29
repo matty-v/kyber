@@ -1,0 +1,463 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The phone agent screen: agents/:name below `sm` is one focused screen (who,
+// live terminal, one Actions button, or the question being asked), and every
+// section route is the full console. These mount the real page with a phone
+// `matchMedia`; without one (every other page test) the page is unchanged.
+
+vi.mock('../components/ReasoningEffort', () => ({ AgentEffortSettings: () => null, CreateEffortSelect: () => null }))
+import { useEffect } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import type { Agent } from '../lib/types'
+import type { PendingQuestionState } from '../hooks/usePendingQuestion'
+import type { PendingAnswerOutcome } from '../lib/pendingQuestion'
+
+const { forceAuth, startAgent, restartAgent, restartSession, setAgentModel, idleMutation, agentModels, terminal, question } = vi.hoisted(() => ({
+  forceAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
+  startAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
+  restartAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
+  restartSession: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
+  setAgentModel: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
+  idleMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  agentModels: vi.fn(),
+  terminal: { mounts: 0 },
+  question: {
+    state: { status: 'none' } as unknown,
+    calls: [] as [string, boolean][],
+    settle: undefined as ((outcome: unknown) => void) | undefined,
+  },
+}))
+
+vi.mock('../hooks/useAPI', () => ({
+  useAgent: vi.fn(),
+  useStartAgent: () => startAgent,
+  useRestartAgent: () => restartAgent,
+  useStopAgent: idleMutation,
+  useRestartAgentSession: () => restartSession,
+  useCompactAgentSession: idleMutation,
+  useForceNeedsAuthAgent: () => forceAuth,
+  useRepairAgentRuntime: idleMutation,
+  useSwitchAgentRuntime: idleMutation,
+  useAgentExports: () => ({ data: [], isLoading: false }),
+  useStartAgentExport: idleMutation,
+  useCancelAgentExport: idleMutation,
+  useExportDownloadLink: idleMutation,
+  useDeleteArchive: idleMutation,
+  useAgentImports: () => ({ data: [], isLoading: false }),
+  useCancelAgentImport: idleMutation,
+  useSetAgentModel: () => setAgentModel,
+  useAgentModels: agentModels,
+  useSetAgentRuntimeVersion: idleMutation,
+  useSetAgentResources: idleMutation,
+  useAgentResourceOptions: () => ({ data: undefined, isLoading: false, isError: false }),
+  useAgentDiskOptions: () => ({ data: { supported: false, reason: 'Test storage', currentTargetGiB: 50, stepGiB: 1, suggestedTargetsGiB: [] }, isLoading: false, isError: false }),
+  useIncreaseAgentDisk: idleMutation,
+  usePatchAgent: idleMutation,
+  useUpdateAgentProfile: idleMutation,
+  useUploadAgentAvatar: idleMutation,
+  useDeleteAgentAvatar: idleMutation,
+  useSetSessionResume: idleMutation,
+  useSetRequestReplyEnabled: idleMutation,
+  useSetSubscriptionUsage: idleMutation,
+  useSetPublicCapabilities: idleMutation,
+  useAgentSkills: () => ({ data: null, isLoading: false, isError: false }),
+  useDeleteAgent: idleMutation,
+  useReauthorizeAgent: idleMutation,
+  useReauthorizeAPIKey: idleMutation,
+  useStartCodexDeviceAuth: idleMutation,
+  useCodexDeviceAuthStatus: () => ({ data: { state: 'absent' }, isLoading: false }),
+  useTokenUsage: () => ({ data: undefined }),
+  useComputeConfig: () => ({ data: undefined }),
+}))
+vi.mock('../lib/models', () => ({
+  useEffectiveModelList: () => ({ models: [], claudeCodeVersions: [], codexVersions: [], hermesVersions: [], source: 'empty', isLoading: false }),
+}))
+// The terminal itself needs a pod; the page tests record how it is asked for.
+vi.mock('../components/TerminalPeek', () => ({
+  AgentTerminalPeek: function MockPeek({ agentName, hasPod, heightPx, bare }: { agentName: string; hasPod: boolean; heightPx?: number; bare?: boolean }) {
+    useEffect(() => { terminal.mounts += 1 }, [])
+    return <div data-testid="agent-terminal-peek" data-agent-name={agentName} data-has-pod={String(hasPod)} data-height={String(heightPx)} data-bare={String(Boolean(bare))} />
+  },
+}))
+// The Secrets section has its own tests; here it is only a destination.
+vi.mock('../components/SecretsTab', () => ({ SecretsTab: () => <div data-testid="secrets-tab" /> }))
+vi.mock('../hooks/usePendingQuestion', () => ({
+  usePendingQuestion: (name: string, enabled: boolean) => {
+    question.calls.push([name, enabled])
+    return enabled ? question.state : { status: 'none' }
+  },
+  useAnswerPendingQuestion: () => () => new Promise((settle) => { question.settle = settle }),
+}))
+
+import * as useAPIModule from '../hooks/useAPI'
+import { AgentDetail } from './AgentDetail'
+import { ChromelessContext } from '../lib/chromeless'
+import { focusTerminalHeight } from '../components/agent-focus/AgentFocusScreen'
+import { recordActivityReceipt } from '../lib/activity'
+
+if (typeof Element !== 'undefined') {
+  if (typeof Element.prototype.scrollIntoView !== 'function') Element.prototype.scrollIntoView = function () {}
+  if (typeof Element.prototype.hasPointerCapture !== 'function') Element.prototype.hasPointerCapture = function () { return false }
+  if (typeof Element.prototype.releasePointerCapture !== 'function') Element.prototype.releasePointerCapture = function () {}
+}
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+}
+
+const running: Agent = {
+  id: 'lando',
+  phase: 'Running',
+  machine: 'falcon',
+  runtime: 'claude-code',
+  authType: 'oauth',
+  model: 'claude-fable-5-2',
+  resources: { cpu: '1', memory: '1Gi', disk: '10Gi' },
+  status: { podName: 'lando-0', startTime: '2026-12-29T10:00:00Z' } as Agent['status'],
+  createdAt: '2026-08-09T11:37:00Z',
+  runtimeContract: {
+    id: 'claude-code', name: 'Claude Code', contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only',
+    features: ['model-catalog'], authModes: [{ id: 'oauth', name: 'Claude subscription', flow: 'authorization-code' }],
+  },
+} as Agent
+
+const asking: PendingQuestionState = {
+  status: 'pending',
+  question: { id: 'toolu_1', kind: 'question', askedAt: '2026-12-29T10:00:00Z', questions: [{ index: 0, text: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }], multiSelect: false }] },
+}
+const SENT: PendingAnswerOutcome = { kind: 'sent', message: 'Sent' }
+
+function useAgentReturns(agent: Agent) {
+  vi.mocked(useAPIModule.useAgent).mockReturnValue({ data: agent, isLoading: false, error: null } as ReturnType<typeof useAPIModule.useAgent>)
+}
+
+function phoneViewport(phone: boolean) {
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: phone && query === '(max-width: 639px)', addEventListener() {}, removeEventListener() {} })))
+}
+
+function Location() {
+  return <output data-testid="location">{useLocation().pathname}</output>
+}
+
+function Page({ url, chromeless = false }: { url: string; chromeless?: boolean }) {
+  return (
+    <ChromelessContext.Provider value={chromeless}>
+      <MemoryRouter initialEntries={[url]}>
+        <Routes>
+          <Route path="/agents" element={<><p>agent list</p><Location /></>} />
+          <Route path="/agents/:name" element={<><AgentDetail /><Location /></>} />
+          <Route path="/agents/:name/:section" element={<><AgentDetail /><Location /></>} />
+        </Routes>
+      </MemoryRouter>
+    </ChromelessContext.Provider>
+  )
+}
+
+const focus = () => screen.getByTestId('agent-focus')
+const actionsButton = () => screen.getByRole('button', { name: 'Actions' })
+const location = () => screen.getByTestId('location').textContent
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  terminal.mounts = 0
+  question.state = { status: 'none' }
+  question.calls.length = 0
+  question.settle = undefined
+  agentModels.mockReturnValue({ data: undefined, isLoading: false, isError: false })
+  restartSession.mutateAsync.mockResolvedValue(undefined)
+  forceAuth.mutateAsync.mockResolvedValue(undefined)
+  setAgentModel.mutateAsync.mockResolvedValue(undefined)
+  useAgentReturns(running)
+  phoneViewport(true)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('phone agent screen', () => {
+  it('shows the header, the model chip, the terminal and one Actions button, and none of the console', () => {
+    render(<Page url="/agents/lando" />)
+    const screenEl = focus()
+    expect(within(screenEl).getByRole('heading', { level: 1, name: 'lando' })).toBeInTheDocument()
+    expect(within(screenEl).getByRole('button', { name: 'Back to agents' })).toBeInTheDocument()
+    expect(within(screenEl).getByTestId('model-chip')).toHaveTextContent('claude-fable-5-2')
+    const peek = within(screenEl).getByTestId('agent-terminal-peek')
+    expect(peek).toHaveAttribute('data-agent-name', 'lando')
+    expect(peek).toHaveAttribute('data-has-pod', 'true')
+    expect(peek).toHaveAttribute('data-bare', 'true')
+    const actions = actionsButton()
+    expect(actions.className).toContain('w-full')
+    expect(actions.className).toContain('min-h-[44px]')
+    // Terminal first, then the dock with the button.
+    expect(peek.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // The full console is not on this screen.
+    expect(screen.queryByRole('navigation', { name: 'Section pages' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Live pod resources')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('names the agent\'s state in the pill: what it is doing, or its phase when it is not running', () => {
+    const now = Date.now()
+    const work = { state: 'working', needsInput: true, serverTime: new Date(now).toISOString(), observedAt: new Date(now).toISOString(), expiresAt: new Date(now + 60000).toISOString(), foregroundCount: 1, backgroundCount: 0 }
+    const [waiting] = recordActivityReceipt([{ ...running, activity: { work } } as Agent])
+    useAgentReturns(waiting)
+    const { unmount } = render(<Page url="/agents/lando" />)
+    expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you')
+    unmount()
+
+    useAgentReturns({ ...running, phase: 'Stopped', status: {} as Agent['status'] })
+    render(<Page url="/agents/lando" />)
+    expect(within(focus()).queryByTestId('agent-activity-badge')).not.toBeInTheDocument()
+    expect(within(focus()).getByText('Stopped')).toBeInTheDocument()
+  })
+
+  it('gives the terminal a height measured once at mount', () => {
+    vi.stubGlobal('innerHeight', 844)
+    const { rerender } = render(<Page url="/agents/lando" />)
+    const expected = String(focusTerminalHeight(844, false))
+    expect(screen.getByTestId('agent-terminal-peek')).toHaveAttribute('data-height', expected)
+    // The keyboard opens, the URL bar hides, the phone rotates: nothing moves.
+    vi.stubGlobal('innerHeight', 420)
+    phoneViewport(false)
+    rerender(<Page url="/agents/lando" />)
+    expect(screen.getByTestId('agent-terminal-peek')).toHaveAttribute('data-height', expected)
+    expect(focus()).toBeInTheDocument()
+    expect(terminal.mounts).toBe(1)
+  })
+
+  it('goes back to the agent list', async () => {
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando" />)
+    await user.click(screen.getByRole('button', { name: 'Back to agents' }))
+    expect(location()).toBe('/agents')
+  })
+
+  it('has no back arrow, and a taller terminal, when opened from Telegram', () => {
+    vi.stubGlobal('innerHeight', 844)
+    render(<Page url="/agents/lando" chromeless />)
+    expect(within(focus()).queryByRole('button', { name: /Back/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-terminal-peek')).toHaveAttribute('data-height', String(focusTerminalHeight(844, true)))
+    expect(focusTerminalHeight(844, true)).toBeGreaterThan(focusTerminalHeight(844, false))
+    expect(actionsButton()).toBeInTheDocument()
+  })
+
+  it('keeps today\'s page from sm up', () => {
+    phoneViewport(false)
+    render(<Page url="/agents/lando" />)
+    expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Section pages' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'More actions' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to agents' })).toBeInTheDocument()
+    // The header gains the model chip.
+    expect(screen.getByTestId('model-chip')).toHaveTextContent('claude-fable-5-2')
+    expect(screen.getByTestId('agent-terminal-peek')).toHaveAttribute('data-bare', 'false')
+    expect(screen.queryByRole('button', { name: 'Actions' })).not.toBeInTheDocument()
+  })
+})
+
+describe('phone agent screen — the question', () => {
+  it('puts the question in place of the Actions button, under the terminal', () => {
+    question.state = asking
+    render(<Page url="/agents/lando" />)
+    expect(question.calls.every(([name, enabled]) => name === 'lando' && enabled)).toBe(true)
+    const dock = screen.getByTestId('agent-focus-dock')
+    expect(within(dock).getByRole('heading', { name: 'lando is asking' })).toBeInTheDocument()
+    expect(within(dock).getByText('Which database?')).toBeInTheDocument()
+    expect(within(dock).getByTestId('question-handle')).toBeInTheDocument()
+    expect(within(dock).getByRole('button', { name: 'Postgres' }).className).toContain('w-full')
+    expect(within(dock).getByRole('button', { name: 'Send' })).toBeInTheDocument()
+    // The full-width button is gone; the sheet stays reachable from the card.
+    expect(screen.queryByText('Actions')).not.toBeInTheDocument()
+    expect(within(dock).getByRole('button', { name: 'Actions' }).className).not.toContain('w-full')
+    expect(screen.getByTestId('agent-terminal-peek')).toBeInTheDocument()
+  })
+
+  it('says what was answered for about eight seconds once the answer went through, with Actions back', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    question.state = asking
+    const { rerender } = render(<Page url="/agents/lando" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Postgres' }))
+    expect(screen.queryByTestId('answered-line')).not.toBeInTheDocument()
+    await act(async () => question.settle?.(SENT))
+    // The stream then reports that nothing is being asked.
+    question.state = { status: 'none' }
+    rerender(<Page url="/agents/lando" />)
+    const line = screen.getByTestId('answered-line')
+    expect(line).toHaveTextContent('✓ Answered: Postgres')
+    expect(line.className).toContain('text-success')
+    expect(line).toHaveAttribute('role', 'status')
+    expect(screen.getByText('Actions')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'lando is asking' })).not.toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(7900) })
+    expect(screen.getByTestId('answered-line')).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(screen.queryByTestId('answered-line')).not.toBeInTheDocument()
+    expect(screen.getByText('Actions')).toBeInTheDocument()
+  })
+
+  it('says nothing was answered when the answer did not go through', async () => {
+    question.state = asking
+    render(<Page url="/agents/lando" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Postgres' }))
+    await act(async () => question.settle?.({ kind: 'failed', message: 'That did not go through. Open the terminal.' }))
+    expect(screen.getByText('That did not go through. Open the terminal.')).toBeInTheDocument()
+    expect(screen.queryByTestId('answered-line')).not.toBeInTheDocument()
+  })
+
+  it('does not open the question stream for an agent that is not running', () => {
+    question.state = asking
+    useAgentReturns({ ...running, phase: 'Stopped', status: {} as Agent['status'] })
+    render(<Page url="/agents/lando" />)
+    expect(question.calls.length).toBeGreaterThan(0)
+    expect(question.calls.every(([, enabled]) => !enabled)).toBe(true)
+    expect(screen.getByText('Actions')).toBeInTheDocument()
+  })
+})
+
+describe('phone agent screen — a blocked agent', () => {
+  it('shows the sign-in card above the terminal, and still offers Actions', () => {
+    useAgentReturns({ ...running, phase: 'NeedsAuth', status: {} as Agent['status'], blockedReason: 'The OAuth credential expired.' })
+    render(<Page url="/agents/lando" />)
+    const screenEl = focus()
+    const card = within(screenEl).getByRole('heading', { name: 'Re-authorization required' })
+    expect(within(screenEl).getByText('The OAuth credential expired.')).toBeInTheDocument()
+    const peek = within(screenEl).getByTestId('agent-terminal-peek')
+    expect(peek).toHaveAttribute('data-has-pod', 'false')
+    expect(card.compareDocumentPosition(peek) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(screenEl).getByText('NeedsAuth')).toBeInTheDocument()
+    expect(actionsButton()).toBeInTheDocument()
+  })
+
+  it('shows the scheduling failure and the mismatch cards', () => {
+    useAgentReturns({
+      ...running,
+      modelUnresolved: true,
+      scheduling: { category: 'Capacity', lastError: '0/1 nodes are available', firstObservedAt: new Date(Date.now() - 7 * 60_000).toISOString() },
+    } as Agent)
+    render(<Page url="/agents/lando" />)
+    expect(within(focus()).getByRole('heading', { name: 'No model resolved' })).toBeInTheDocument()
+    expect(within(focus()).getByTestId('scheduling-failure-banner')).toBeInTheDocument()
+  })
+})
+
+describe('phone agent screen — sheets', () => {
+  it('opens the model sheet from the chip and switches through the confirm step', async () => {
+    const user = userEvent.setup()
+    agentModels.mockReturnValue({ data: { models: [
+      { id: 'claude-fable-5-2', displayName: 'Fable 5.2', contextWindow: 1_000_000, contextWindowKnown: true },
+      { id: 'claude-opus-5-6', displayName: 'Opus 5.6', contextWindow: 200_000, contextWindowKnown: true },
+    ] }, isLoading: false, isError: false })
+    render(<Page url="/agents/lando" />)
+    expect(screen.getByTestId('model-chip')).toHaveTextContent('Fable 5.2')
+    expect(agentModels).toHaveBeenLastCalledWith('lando', false)
+    await user.click(screen.getByTestId('model-chip'))
+    expect(agentModels).toHaveBeenLastCalledWith('lando', true)
+    const sheet = screen.getByRole('dialog', { name: 'Model for lando' })
+    expect(within(sheet).getByRole('button', { name: /Fable 5\.2/ })).toBeDisabled()
+    await user.click(within(sheet).getByRole('button', { name: /Opus 5\.6/ }))
+    expect(within(sheet).getByText('Switch lando to Opus 5.6?')).toBeInTheDocument()
+    await user.click(within(sheet).getByRole('button', { name: 'Switch' }))
+    expect(setAgentModel.mutateAsync).toHaveBeenCalledWith({ name: 'lando', model: 'claude-opus-5-6' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('closes the Actions sheet before the confirm opens, then restarts the session and re-attaches the terminal', async () => {
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando" />)
+    expect(terminal.mounts).toBe(1)
+    await user.click(actionsButton())
+    const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
+    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Sign in again', 'Secrets', 'Restart session', 'Full console — everything else', 'Restart pod'])
+    await user.click(within(sheet).getByRole('button', { name: 'Restart session' }))
+    const dialogs = await screen.findAllByRole('dialog')
+    expect(dialogs).toHaveLength(1)
+    expect(dialogs[0]).toHaveTextContent('Restart session?')
+    expect(restartSession.mutateAsync).not.toHaveBeenCalled()
+    await user.click(within(dialogs[0]).getByRole('button', { name: 'Confirm' }))
+    expect(restartSession.mutateAsync).toHaveBeenCalledWith('lando')
+    await waitFor(() => expect(terminal.mounts).toBe(2))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('pauses for sign-in from the sheet and stays on the screen, where the sign-in card appears', async () => {
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    await user.click(screen.getByRole('button', { name: 'Sign in again' }))
+    expect(forceAuth.mutateAsync).not.toHaveBeenCalled()
+    expect(await screen.findByRole('dialog')).toHaveTextContent('interrupts current work')
+    await user.click(screen.getByRole('button', { name: 'Pause and continue' }))
+    expect(forceAuth.mutateAsync).toHaveBeenCalledWith('lando')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(location()).toBe('/agents/lando')
+    expect(focus()).toBeInTheDocument()
+  })
+
+  it('restarts the pod of a NeedsAuth agent through start, never restart', async () => {
+    const user = userEvent.setup()
+    useAgentReturns({ ...running, phase: 'NeedsAuth', status: {} as Agent['status'] })
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    await user.click(screen.getByRole('button', { name: 'Restart pod' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+    expect(startAgent.mutateAsync).toHaveBeenCalledWith('lando')
+    expect(restartAgent.mutateAsync).not.toHaveBeenCalled()
+  })
+
+  it('opens Secrets and the full console from the sheet', async () => {
+    const user = userEvent.setup()
+    const { unmount } = render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    await user.click(screen.getByRole('button', { name: 'Secrets' }))
+    expect(location()).toBe('/agents/lando/secrets')
+    expect(screen.getByTestId('secrets-tab')).toBeInTheDocument()
+    expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
+    unmount()
+
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    await user.click(screen.getByRole('button', { name: /Full console/ }))
+    expect(location()).toBe('/agents/lando/overview')
+    expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Section pages' })).toBeInTheDocument()
+    expect(screen.getByText('Live pod resources')).toBeInTheDocument()
+  })
+})
+
+describe('the full console on a phone', () => {
+  it('goes to agents/:name/overview from the section menu, not back to the focused screen', async () => {
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando/general" />)
+    expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
+    const navigation = screen.getByRole('navigation', { name: 'Section pages' })
+    await user.click(within(navigation).getByRole('button', { name: /^Overview/ }))
+    expect(location()).toBe('/agents/lando/overview')
+    expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
+    expect(screen.getByText('Live pod resources')).toBeInTheDocument()
+  })
+
+  it('goes back to the focused screen from the header arrow', async () => {
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando/overview" />)
+    await user.click(screen.getByRole('button', { name: 'Back to agent' }))
+    expect(location()).toBe('/agents/lando')
+    expect(focus()).toBeInTheDocument()
+  })
+
+  it('keeps Overview at agents/:name from sm up', async () => {
+    phoneViewport(false)
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando/general" />)
+    await user.click(within(screen.getByRole('navigation', { name: 'Section pages' })).getByRole('button', { name: /^Overview/ }))
+    expect(location()).toBe('/agents/lando')
+    expect(screen.getByText('Live pod resources')).toBeInTheDocument()
+  })
+})

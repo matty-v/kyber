@@ -6,7 +6,7 @@ import { Card } from './Card'
 import { AgentAvatar } from './AgentAvatar'
 import { usePrefixedPath } from '../lib/route-prefix'
 import { ClusterContext } from '../lib/cluster-context'
-import { ACTIVITY_GROUPS, activityServerNow, activityGroups, backgroundJobCount, backgroundJobsText, projectWork, subagentText, workReasons, type ActivityGroup, type WorkView } from '../lib/activity'
+import { ACTIVITY_GROUPS, NEEDS_INPUT_LABEL, activityServerNow, activityGroups, backgroundJobCount, backgroundJobsText, projectWork, subagentText, workReasons, type ActivityGroup, type WorkView } from '../lib/activity'
 import { useActivityClock } from '../hooks/useActivityClock'
 import { formatAgo, DEFAULT_LIST_LIMIT } from '../lib/dashboard'
 
@@ -27,7 +27,7 @@ function Status({ work, agentId }: { work: WorkView; agentId: string }) {
     return <>{count(`${subagentText(subagents)} running`)}{jobs > 0 && ` · ${backgroundJobsText(jobs)}`}</>
   }
   if (work.state === 'working') return <>Working{subagents > 0 && <> · {count(subagentText(subagents))}</>}{jobs > 0 && ` · +${jobs} background jobs`}</>
-  return <>{work.needsInput ? 'Needs your reply' : work.state === 'waiting' ? 'Ready for a request' : workReasons[work.reason ?? ''] ?? 'Activity unavailable'}</>
+  return <>{work.needsInput ? NEEDS_INPUT_LABEL : work.state === 'waiting' ? 'Ready for a request' : workReasons[work.reason ?? ''] ?? 'Activity unavailable'}</>
 }
 
 function Group({ group, agents, limit, storageKey, now }: { group: ActivityGroup; agents: Agent[]; limit: number; storageKey: string; now?: number }) {
@@ -69,7 +69,7 @@ function Group({ group, agents, limit, storageKey, now }: { group: ActivityGroup
                 <Link data-activity-agent={agent.id} data-activity-group={group} to={prefixed(`/agents/${agent.id}`)} aria-describedby={detailsId} className="block truncate rounded text-sm font-medium text-text-primary after:absolute after:inset-0 after:rounded focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-accent-ring">{agent.profile?.alias || agent.id}</Link>
                 <div id={detailsId}>
                   <span className={`block text-xs ${colors[group]}`}><Status work={work} agentId={agent.id} /></span>
-                  {work.needsInput && work.state !== 'waiting' && <span className="block text-xs text-warn">Needs your reply</span>}
+                  {work.needsInput && work.state !== 'waiting' && <span className="block text-xs text-warn">{NEEDS_INPUT_LABEL}</span>}
                   <span className="mt-1 block text-[10px] text-text-muted">{at ? `${timeLabel} ${formatAgo(at, now ?? activityServerNow(agent))}` : group === 'unavailable' ? 'Last contact not recorded' : 'No work time recorded'}</span>
                 </div>
               </div>

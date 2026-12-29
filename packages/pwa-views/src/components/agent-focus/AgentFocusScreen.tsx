@@ -1,0 +1,75 @@
+import type { ReactNode } from 'react'
+import { ArrowLeft } from 'lucide-react'
+import { AgentActivityBadge } from '../AgentActivityBadge'
+import { AgentAvatar } from '../AgentAvatar'
+import { StatusBadge } from '../StatusBadge'
+import { activityEligible } from '../../lib/activity'
+import type { Agent } from '../../lib/types'
+
+// Space the phone screen needs around the terminal, in CSS pixels: the page
+// padding, the header row, the terminal's own toolbar, the Actions button and
+// some slack for the goal line. With the app shell shown, its top bar and
+// bottom tabs come on top.
+const RESERVED_BARE = 204
+const RESERVED_WITH_SHELL = 332
+const MIN_TERMINAL = 200
+const MAX_TERMINAL = 720
+
+/**
+ * The terminal's height on the phone screen. The caller computes it ONCE at
+ * mount and never again: every terminal size change is sent to the agent's
+ * real tmux window, so a height that followed the question card, the keyboard
+ * or the browser's URL bar would reflow the agent's own screen.
+ */
+export function focusTerminalHeight(viewportHeight: number, chromeless: boolean): number {
+  const room = viewportHeight - (chromeless ? RESERVED_BARE : RESERVED_WITH_SHELL)
+  return Math.max(MIN_TERMINAL, Math.min(MAX_TERMINAL, Math.round(room)))
+}
+
+/**
+ * One agent on a phone: who it is and what it is doing, its live terminal,
+ * and one thing to press. Presentation only; AgentDetail owns every piece of
+ * state and hands in the parts.
+ */
+export function AgentFocusScreen({
+  agent,
+  onBack,
+  modelChip,
+  notices,
+  terminal,
+  dock,
+}: {
+  agent: Agent
+  /** Absent when the console was opened from Telegram: there is no list to go back to. */
+  onBack?: () => void
+  modelChip?: ReactNode
+  /** Why the agent is blocked: scheduling failure, sign-in cards, mismatch cards. */
+  notices?: ReactNode
+  terminal: ReactNode
+  /** The question card while the agent is asking, else the Actions button. */
+  dock: ReactNode
+}) {
+  return (
+    <div data-testid="agent-focus" className="-my-2 flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 items-center gap-2">
+        {onBack && (
+          <button
+            type="button"
+            aria-label="Back to agents"
+            onClick={onBack}
+            className="-ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+        )}
+        <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} size="sm" />
+        <h1 className="min-w-0 truncate text-base font-bold text-text-primary">{agent.id}</h1>
+        {activityEligible(agent) ? <AgentActivityBadge agent={agent} /> : <StatusBadge phase={agent.phase} className="shrink-0" />}
+        {modelChip && <span className="ml-auto flex min-w-0 shrink-0">{modelChip}</span>}
+      </div>
+      {notices}
+      {terminal}
+      <div data-testid="agent-focus-dock" className="space-y-2 pb-[env(safe-area-inset-bottom)]">{dock}</div>
+    </div>
+  )
+}

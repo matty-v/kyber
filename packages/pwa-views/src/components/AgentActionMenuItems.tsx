@@ -26,22 +26,25 @@ import { Play, Square, RotateCcw, KeyRound, Wrench, Minimize2 } from 'lucide-rea
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { lifecycleItemsInMore, sessionItemsInMore } from '../lib/design/agent-actions'
 import type { AgentLifecycleKind, AgentSessionKind } from '../lib/design/agent-actions'
-import type { AgentPhase } from '../lib/types'
+import type { AgentPhase, RuntimeFeatureAvailability } from '../lib/types'
 
 /**
  * SessionMenuItems renders the actions that operate on the agent's live
  * session and leave the pod alone. Running-only — sessionItemsInMore returns
  * nothing on any other phase, so this renders nothing rather than an empty
- * section.
+ * section. Pass the agent's `runtimeCapabilities` so an action its runtime
+ * does not offer is left out, exactly as the section's own label is.
  */
 export function SessionMenuItems({
   phase,
+  capabilities,
   onSelect,
 }: {
   phase: AgentPhase
+  capabilities?: Record<string, RuntimeFeatureAvailability>
   onSelect: (kind: AgentSessionKind) => void
 }) {
-  const items = sessionItemsInMore(phase)
+  const items = sessionItemsInMore(phase, capabilities)
   return (
     <>
       {items.includes('compact-session') && (
