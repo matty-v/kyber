@@ -254,18 +254,29 @@ def newest_rollout():
     return None if best is None else best[1]
 
 
-def codex_operator_replied(payload):
-    """Whether this event_msg payload records the operator's reply.
+# Payload types that end a Codex turn. Their exact spelling in the rollout was
+# not captured on a real agent, so every plausible name is listed: a wrong
+# extra name only makes the reader say "not pending" sooner.
+CODEX_TURN_ENDED = ("task_complete", "turn_complete", "turn_completed", "turn_aborted", "turn_failed")
 
-    NEEDS CONFIRMATION ON A REAL AGENT. The rollout line Codex writes when the
-    operator answers an async question was not captured. This assumes it is
-    the same event an ordinary operator prompt produces (payload type
-    "user_message", as in TranscriptExchange in pkg/runtimes/codex/
-    contract.go). If Codex records the answer differently, a question stays
-    reported as pending after it was answered, until the next operator
-    prompt. Change only this function when the real shape is known.
+
+def codex_operator_replied(payload):
+    """Whether this event_msg payload shows the question is no longer open.
+
+    From Codex's source (rust-v0.179.0): the harness keeps no core state for
+    an async question; its TUI drops a pending question when the operator
+    answers it (an ordinary user message whose text wraps the answer in
+    <send_user_message_question_reply>), when the operator submits anything
+    else, and when the turn completes, is interrupted or fails
+    (tui/src/chatwidget/questions.rs, input_submission.rs, protocol.rs).
+
+    NEEDS CONFIRMATION ON A REAL AGENT: that the reply lands in the rollout as
+    an event_msg of type "user_message" (as an ordinary prompt does, see
+    TranscriptExchange in pkg/runtimes/codex/contract.go) and the turn-end
+    payload names above. If either is wrong a question can stay reported after
+    it was closed. Change only this function when the real shapes are known.
     """
-    return payload.get("type") == "user_message"
+    return payload.get("type") == "user_message" or payload.get("type") in CODEX_TURN_ENDED
 
 
 def codex_pending(harness_ms):

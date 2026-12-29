@@ -610,6 +610,16 @@ func TestCodexAnsweredAndEdgeCases(t *testing.T) {
 			codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "agent_message", "message": "synthetic reply"}),
 		))
 	})
+	t.Run("closed: the turn ended after the question", func(t *testing.T) {
+		for _, kind := range []string{"task_complete", "turn_aborted"} {
+			tr := newTree(t, ".codex/sessions")
+			wantNotPending(t, tr.codex(
+				codexUserMessage(t, ts(time.Minute), "synthetic prompt"),
+				codexAsk(t, 2*time.Minute, "call_a", codexQuestions()),
+				codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": kind}),
+			))
+		}
+	})
 	t.Run("the last question counts", func(t *testing.T) {
 		tr := newTree(t, ".codex/sessions")
 		doc := tr.codex(
