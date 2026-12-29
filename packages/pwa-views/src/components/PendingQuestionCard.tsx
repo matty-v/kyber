@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Button } from './Button'
 import { Card } from './Card'
 import { useAnswerPendingQuestion, usePendingQuestion } from '../hooks/usePendingQuestion'
@@ -59,6 +59,9 @@ function answerFor(q: PendingQuestionItem, draft: Draft): PendingQuestionAnswer 
 const outcomeColor: Record<PendingAnswerOutcome['kind'], string> = {
   sent: 'text-success',
   failed: 'text-danger',
+  partial: 'text-danger',
+  busy: 'text-warning',
+  unsupported: 'text-warning',
   unconfirmed: 'text-warning',
   changed: 'text-warning',
   denied: 'text-danger',
@@ -70,18 +73,25 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
   const [drafts, setDrafts] = useState<Record<number, Draft>>({})
   const [sending, setSending] = useState(false)
   const busy = useRef(false)
-  // An outcome belongs to the questions that were listed when it was sent.
   // Codex lists only the questions still unanswered under one id, so the
-  // list can change without the id changing.
+  // list can change without the id changing. "Sent" belongs to the questions
+  // that were listed when it was sent: once the list has changed it is said
+  // no longer, and the questions left can be answered. Anything else (it
+  // failed, it went through in part, it could not be confirmed) stays until
+  // the next send: a shorter list does not make it untrue.
   const listed = question.questions.map((q) => q.index).join(',')
   const [outcome, setOutcome] = useState<{ listed: string; value: PendingAnswerOutcome } | null>(null)
-  const shown = outcome && outcome.listed === listed ? outcome.value : null
-  // Sent: the card clears when the stream reports no question. Denied or too
-  // old: trying again cannot work.
-  const locked = sending || shown?.kind === 'sent' || shown?.kind === 'denied' || shown?.kind === 'too_old'
+  const shown = outcome && (outcome.value.kind !== 'sent' || outcome.listed === listed) ? outcome.value : null
+  // Sent: the card clears when the stream reports no question. Denied, too
+  // old or a kind of question that cannot be answered here: trying again
+  // cannot work.
+  const locked = sending || shown?.kind === 'sent' || shown?.kind === 'denied' || shown?.kind === 'too_old' || shown?.kind === 'unsupported'
+  const formId = useId()
 
-  // One single-select question is answered by one tap. Anything else is
-  // chosen per question and sent together.
+  // One single-select question is answered by one tap, or by Send: for text,
+  // and for an option that is already chosen (one chosen while this was one
+  // of several questions, or one whose send did not go through). Anything
+  // else is chosen per question and sent together.
   const single = question.questions.length === 1 && !question.questions[0].multiSelect
   const draftOf = (q: PendingQuestionItem) => drafts[q.index] ?? EMPTY
   const update = (q: PendingQuestionItem, change: Partial<Draft>) => setDrafts((d) => ({ ...d, [q.index]: { ...(d[q.index] ?? EMPTY), ...change } }))
@@ -126,13 +136,18 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
         {question.questions.map((q, i) => {
           const draft = draftOf(q)
           const name = question.questions.length > 1 ? ` to question ${i + 1}` : ''
+          const textId = `${formId}-q${q.index}`
           return (
             <div key={q.index}>
               {q.header && <p className="mb-1 text-xs font-medium text-text-secondary">{q.header}</p>}
-              <p className="whitespace-pre-wrap text-sm leading-relaxed text-text-primary">{q.text}</p>
+              <p id={textId} className="whitespace-pre-wrap text-sm leading-relaxed text-text-primary">
+                {q.text}
+              </p>
               {q.multiSelect && q.options.length > 0 && <p className="mt-1 text-xs text-text-muted">Choose any that apply.</p>}
               {q.options.length > 0 && (
-                <ul className="mt-3 space-y-2">
+                // The group says which question these buttons answer.
+                <div role="group" aria-label={q.header || q.text} className="mt-3">
+                  <ul className="space-y-2">
                   {q.options.map((o, j) => {
                     const chosen = q.multiSelect ? draft.options.includes(j) : draft.option === j
                     return (
@@ -152,7 +167,8 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
                       </li>
                     )
                   })}
-                </ul>
+                  </ul>
+                </div>
               )}
               <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
                 <textarea
@@ -160,13 +176,14 @@ function AnswerForm({ agentName, question }: { agentName: string; question: Pend
                   value={draft.text}
                   disabled={locked}
                   aria-label={`Type an answer${name}`}
+                  aria-describedby={textId}
                   placeholder={q.options.length === 0 ? 'Type an answer' : q.multiSelect ? 'Add your own answer' : 'Or type an answer'}
                   // Typing an answer to a single-select question replaces a chosen option.
                   onChange={(e) => update(q, q.multiSelect ? { text: e.target.value } : { text: e.target.value, option: e.target.value.trim() === '' ? draft.option : null })}
                   className="min-h-[44px] w-full min-w-0 flex-1 resize-y rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-base text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
                 />
                 {single && (
-                  <Button type="submit" variant="primary" size="lg" className="w-full sm:w-auto" disabled={locked || !complete || draft.text.trim() === ''}>
+                  <Button type="submit" variant="primary" size="lg" className="w-full sm:w-auto" disabled={locked || !complete}>
                     Send
                   </Button>
                 )}

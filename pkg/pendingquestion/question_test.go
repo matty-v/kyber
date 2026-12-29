@@ -913,14 +913,22 @@ func codexReplyItem(t *testing.T, at time.Duration, text string) string {
 }
 
 // codexTyped is the event Codex writes for a message submitted while a
-// question is open, and for an answer given through the answer screen.
-func codexTyped(t *testing.T, at time.Duration) string {
-	return codexLine(t, ts(at), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic"}})
+// question is open, and for an answer given through the answer screen: the
+// item carries the submitted text (shape captured on a real 0.179.0 agent).
+func codexTyped(t *testing.T, at time.Duration, text string) string {
+	return codexLine(t, ts(at), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage",
+		"client_id": "synthetic-client", "id": "synthetic", "content": []any{obj{"type": "text", "text": text}}}})
+}
+
+// codexSubmitted is the two lines of anything submitted while a question is
+// open: the response item and the event, both with the text.
+func codexSubmitted(t *testing.T, at time.Duration, text string) string {
+	return codexReplyItem(t, at, text) + codexTyped(t, at, text)
 }
 
 // codexReply is the two lines of one answer through the answer screen.
 func codexReply(t *testing.T, at time.Duration, callID string, index int, question string) string {
-	return codexReplyItem(t, at, codexReplyText(t, callID, index, question)) + codexTyped(t, at)
+	return codexSubmitted(t, at, codexReplyText(t, callID, index, question))
 }
 
 func codexTwoQuestions() []any {
@@ -1087,16 +1095,14 @@ func TestCodexAnsweredOneAtATime(t *testing.T) {
 			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 1, "Which synthetic drink?")}
 		}, []Question{pet}},
 		{"the event before its response item", func(t *testing.T) []string {
-			return []string{ask(t), codexTyped(t, 3*time.Minute), codexReplyItem(t, 3*time.Minute, codexReplyText(t, "call_two", 0, "Which synthetic pet?"))}
-		}, []Question{drink}},
-		{"the event's item carries the reply text too", func(t *testing.T) []string {
 			text := codexReplyText(t, "call_two", 0, "Which synthetic pet?")
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, text),
-				codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic", "content": []any{obj{"type": "text", "text": text}}}})}
+			return []string{ask(t), codexTyped(t, 3*time.Minute, text), codexReplyItem(t, 3*time.Minute, text)}
 		}, []Question{drink}},
-		{"only the event's item carries the reply text", func(t *testing.T) []string {
-			text := codexReplyText(t, "call_two", 0, "Which synthetic pet?")
-			return []string{ask(t), codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic", "content": []any{obj{"type": "text", "text": text}}}})}
+		{"only the event is written yet", func(t *testing.T) []string {
+			return []string{ask(t), codexTyped(t, 3*time.Minute, codexReplyText(t, "call_two", 0, "Which synthetic pet?"))}
+		}, []Question{drink}},
+		{"only the response item is written yet", func(t *testing.T) []string {
+			return []string{ask(t), codexReplyItem(t, 3*time.Minute, codexReplyText(t, "call_two", 0, "Which synthetic pet?"))}
 		}, []Question{drink}},
 		{"both answered", func(t *testing.T) []string {
 			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), working(t), codexReply(t, 4*time.Minute, "call_two", 1, "Which synthetic drink?")}
@@ -1107,15 +1113,28 @@ func TestCodexAnsweredOneAtATime(t *testing.T) {
 				return string(b)
 			}
 			body, _ := json.Marshal([]any{obj{"answer": answerCanary, "questionItemId": ref(0)}, obj{"answer": answerCanary, "questionItemId": ref(1)}})
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "<send_user_message_question_reply>\n"+string(body)+"\n</send_user_message_question_reply>"), codexTyped(t, 3*time.Minute)}
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, "<send_user_message_question_reply>\n"+string(body)+"\n</send_user_message_question_reply>")}
 		}, nil},
+		// The scenario the reader got wrong: the reply's own event carries
+		// the reply text, so nothing is left over to account for the typed
+		// message with.
 		{"one answered, then a typed message", func(t *testing.T) []string {
-			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"),
-				codexReplyItem(t, 4*time.Minute, "never mind"), codexTyped(t, 4*time.Minute)}
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), working(t),
+				codexSubmitted(t, 4*time.Minute, "never mind")}
 		}, nil},
 		{"a typed message, then one answered", func(t *testing.T) []string {
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "never mind"), codexTyped(t, 3*time.Minute),
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, "never mind"),
 				codexReply(t, 4*time.Minute, "call_two", 0, "Which synthetic pet?")}
+		}, nil},
+		{"a typed message alone", func(t *testing.T) []string {
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, "never mind")}
+		}, nil},
+		{"a typed message whose event has no text", func(t *testing.T) []string {
+			return []string{ask(t), codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic", "content": []any{obj{"type": "image"}}}})}
+		}, nil},
+		{"a reply with a second text part that is not one", func(t *testing.T) []string {
+			return []string{ask(t), codexLine(t, ts(3*time.Minute), "event_msg", obj{"type": "item_completed", "item": obj{"type": "UserMessage", "id": "synthetic",
+				"content": []any{obj{"type": "text", "text": codexReplyText(t, "call_two", 0, "Which synthetic pet?")}, obj{"type": "text", "text": "and another thing"}}}})}
 		}, nil},
 		{"one answered, then an ordinary prompt event", func(t *testing.T) []string {
 			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), codexUserMessage(t, ts(4*time.Minute), "never mind")}
@@ -1124,20 +1143,28 @@ func TestCodexAnsweredOneAtATime(t *testing.T) {
 			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), codexLine(t, ts(4*time.Minute), "event_msg", obj{"type": "task_complete"})}
 		}, nil},
 		{"a reply that cannot be read", func(t *testing.T) []string {
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "<send_user_message_question_reply>\n[{\"answer\": \"x\"\n</send_user_message_question_reply>"), codexTyped(t, 3*time.Minute)}
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, "<send_user_message_question_reply>\n[{\"answer\": \"x\"\n</send_user_message_question_reply>")}
+		}, nil},
+		{"a reply that cannot be read, in the event only", func(t *testing.T) []string {
+			return []string{ask(t), codexTyped(t, 3*time.Minute, "<send_user_message_question_reply>\n[{\"answer\": \"x\"\n</send_user_message_question_reply>")}
 		}, nil},
 		{"a reply with no closing tag", func(t *testing.T) []string {
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "<send_user_message_question_reply>\n[]"), codexTyped(t, 3*time.Minute)}
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, "<send_user_message_question_reply>\n[]")}
 		}, nil},
 		{"a reply naming another tool", func(t *testing.T) []string {
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, `<send_user_message_question_reply>[{"questionItemId":"[\"other_tool\",\"call_two\",0]"}]</send_user_message_question_reply>`), codexTyped(t, 3*time.Minute)}
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, `<send_user_message_question_reply>[{"questionItemId":"[\"other_tool\",\"call_two\",0]"}]</send_user_message_question_reply>`)}
 		}, nil},
 		{"a reply with an index that is not a number", func(t *testing.T) []string {
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, `<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"call_two\",\"0\"]"}]</send_user_message_question_reply>`), codexTyped(t, 3*time.Minute)}
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, `<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"call_two\",\"0\"]"}]</send_user_message_question_reply>`)}
 		}, nil},
-		{"a reply to an earlier call leaves this one whole", func(t *testing.T) []string {
+		// What it answered is not this question: the operator submitted
+		// something else, which is what closes a question.
+		{"a reply to another call closes it", func(t *testing.T) []string {
 			return []string{ask(t), codexReply(t, 3*time.Minute, "call_earlier", 0, "Which synthetic pet?")}
-		}, []Question{pet, drink}},
+		}, nil},
+		{"one answered, then a reply to another call", func(t *testing.T) []string {
+			return []string{ask(t), codexReply(t, 3*time.Minute, "call_two", 0, "Which synthetic pet?"), codexReply(t, 4*time.Minute, "call_earlier", 1, "Which synthetic drink?")}
+		}, nil},
 		{"a reply before the question does not answer it", func(t *testing.T) []string {
 			return []string{codexReply(t, time.Minute, "call_two", 0, "Which synthetic pet?"), ask(t)}
 		}, []Question{pet, drink}},
@@ -1148,7 +1175,7 @@ func TestCodexAnsweredOneAtATime(t *testing.T) {
 			return []string{ask(t), codexLine(t, ts(3*time.Minute), "response_item", obj{"type": "message", "role": "assistant", "content": []any{obj{"type": "output_text", "text": codexReplyText(t, "call_two", 0, "Which synthetic pet?")}}})}
 		}, []Question{pet, drink}},
 		{"a typed message that quotes the tag closes it", func(t *testing.T) []string {
-			return []string{ask(t), codexReplyItem(t, 3*time.Minute, "what is <send_user_message_question_reply>?"), codexTyped(t, 3*time.Minute)}
+			return []string{ask(t), codexSubmitted(t, 3*time.Minute, "what is <send_user_message_question_reply>?")}
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

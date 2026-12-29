@@ -732,16 +732,24 @@ case in which it cannot be certain the harness is still waiting is
   `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
   three root variables at `.codex/sessions` for a Codex agent. The last
   `event_msg` whose payload is an `item_completed` with `item.delivery`
-  `"async"` and a non-empty `item.questions` is pending while no later
-  `event_msg` shows it closed: an operator message (the operator answered,
-  or submitted anything else), or a turn end. Captured on Codex 0.179.0: the
-  question's item is an `AgentMessage` whose id is the call id; a message
-  typed while it is open is an `item_completed` whose item type is
-  `UserMessage` (the `user_message` payload of an ordinary prompt is accepted
-  too); Esc is `turn_aborted`; the end of the turn is `task_complete`. The
-  other turn-end spellings (`turn_complete`, `turn_completed`, `turn_failed`)
-  are kept so a rename only says "not pending" sooner. The rules are isolated
-  in `codex_operator_replied`.
+  `"async"` and a non-empty `item.questions` is pending while one of its
+  questions is unanswered and no later `event_msg` shows it closed: the
+  operator submitted something else, or a turn end. Captured on Codex
+  0.179.0: the question's item is an `AgentMessage` whose id is the call id;
+  anything submitted while it is open is an `item_completed` whose item type
+  is `UserMessage` and whose `content` holds the submitted text (the
+  `user_message` payload of an ordinary prompt closes the question too); Esc
+  is `turn_aborted`; the end of the turn is `task_complete`. An answer given
+  through Codex's answer screen is such a `UserMessage` whose text is a
+  `<send_user_message_question_reply>` list naming `[tool, call id, index]`
+  per answer: each `UserMessage` is judged by its own text, a reply that
+  names this call answers those indexes (only the unanswered questions are
+  listed), and anything else (a typed message, a reply to another call, a
+  reply that cannot be read) closes the question. The answer strings are
+  never kept. The other turn-end spellings (`turn_complete`,
+  `turn_completed`, `turn_failed`) are kept so a rename only says "not
+  pending" sooner. The rules are isolated in `codex_user_message_refs` and
+  `codex_operator_replied`.
 - *Both.* The question must have been asked after the current harness process
   started (the agent container's start time, raised for Claude Code by its
   process registry as for subagents). A question left behind by a process that
@@ -837,16 +845,25 @@ Both output streams are bounded (stdout 256 bytes, stderr 4 KiB).
 
 **Results.** The script prints one token. `sent`: the control plane re-reads
 the question every 700 ms for up to 10 s and answers `200 {"result": …}`:
-`closed` (not pending any more, another id, or none of the answered indexes
-still listed), `still_open`, or `unconfirmed` (the last re-read failed).
-`busy`, `not_on_screen`, `question_changed`, `session_restart_in_progress`
-and `agent_session_absent` are `409` with that code; `unsupported` is `422`;
-`failed`, any other output and any other exec failure are `500 failed`. An
-exec that could not launch the script (exit 126 or 127, or the launcher's own
-"not found" line naming the script) is `501 runtime_image_too_old`; a runtime
-without an answerer is `501 not_implemented`. The security-history outcome is
-`success` when the script reported `sent`, and `unknown` for every other exec
-(keys may have been sent before it stopped).
+`closed` as soon as a read shows it (nothing pending, a readable question
+with another id, or none of the answered indexes still listed); otherwise,
+at the deadline, what the last read showed: `still_open`, or `unconfirmed`
+when it could not tell (the read failed, the document was not valid, or the
+harness is in a wait that cannot be read, kind `other`). `partly_sent`: the
+script stopped after a key that changes the dialog had gone out (a digit, a
+toggle, a paste, Enter), so part of the answer may have been taken; the
+control plane answers `200 {"result": "partly_sent"}` without re-reading.
+A token stands even when the exec stream then reports an error: the script
+writes it last. `busy`, `not_on_screen`, `question_changed`,
+`session_restart_in_progress` and `agent_session_absent` are `409` with that
+code and `unsupported` is `422`; all of these mean no key that changes a
+dialog was sent. `failed`, any other output and an exec failure with no token
+are `500 failed`. An exec that could not launch the script (exit 126 or 127,
+or the launcher's own "not found" line naming the script) is `501
+runtime_image_too_old`; a runtime without an answerer is `501
+not_implemented`. The security-history outcome is `success` when the script
+reported `sent` or `partly_sent`, and `unknown` for every other exec (a run
+cut off by the 40 s timeout may have sent keys).
 
 **What is never stored.** The answer is the operator's own words. It leaves
 the control plane only on the script's stdin: it is not in the argv, a log

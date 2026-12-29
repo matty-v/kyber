@@ -270,6 +270,7 @@ describe('what the console says after an answer', () => {
     ['closed', 'sent', 'Sent'],
     ['still_open', 'failed', 'That did not go through. Open the terminal.'],
     ['unconfirmed', 'unconfirmed', 'Could not confirm. Check the terminal.'],
+    ['partly_sent', 'partial', 'Only part of the answer went through. Open the terminal.'],
     // A result this console does not know is not claimed as sent.
     ['delivered', 'unconfirmed', 'Could not confirm. Check the terminal.'],
   ])('a 200 with result %s is %s', (result, kind, message) => {
@@ -283,12 +284,15 @@ describe('what the console says after an answer', () => {
   it.each([
     [409, 'question_changed', 'changed', 'The question changed.'],
     [409, 'not_on_screen', 'failed', 'That did not go through. Open the terminal.'],
-    [409, 'busy', 'failed', 'That did not go through. Open the terminal.'],
-    [409, 'session_restart_in_progress', 'failed', 'That did not go through. Open the terminal.'],
+    [409, 'busy', 'busy', 'The agent is busy. Try again in a moment.'],
+    [409, 'session_restart_in_progress', 'busy', 'The agent is busy. Try again in a moment.'],
     [409, 'agent_session_absent', 'failed', 'That did not go through. Open the terminal.'],
     [409, 'agent_not_running', 'failed', 'That did not go through. Open the terminal.'],
     [500, 'failed', 'failed', 'That did not go through. Open the terminal.'],
-    [422, 'unsupported', 'failed', 'That did not go through. Open the terminal.'],
+    [422, 'unsupported', 'unsupported', 'This kind of question can only be answered in the terminal.'],
+    [422, '', 'unsupported', 'This kind of question can only be answered in the terminal.'],
+    // busy is a 409: the same code under another status is not it.
+    [500, 'busy', 'failed', 'That did not go through. Open the terminal.'],
     [400, 'bad_request', 'failed', 'That did not go through. Open the terminal.'],
     [404, 'not_found', 'failed', 'That did not go through. Open the terminal.'],
     [502, 'pending_question_read_failed', 'failed', 'That did not go through. Open the terminal.'],

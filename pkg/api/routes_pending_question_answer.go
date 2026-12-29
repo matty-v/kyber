@@ -39,13 +39,21 @@ import (
 // resource, an audit field, an error message or a response. The script's
 // stdout is read as one result token and its stderr is counted, not read.
 //
-// Results. 200 {"result": "closed" | "still_open" | "unconfirmed"} after the
-// script reported the keys sent: the question is no longer open, is still
-// open after pendingAnswerConfirmTimeout, or could not be re-read. 400 for a
-// malformed body; 409 agent_not_running, question_changed, busy,
-// not_on_screen, session_restart_in_progress, agent_session_absent; 422
-// unsupported; 500 failed; 501 not_implemented (the runtime has no answerer)
-// or runtime_image_too_old (the script is not in the agent's image).
+// Results. 200 {"result": "closed" | "still_open" | "unconfirmed" |
+// "partly_sent"}. The first three follow the script's `sent` and a re-read of
+// the question for up to pendingAnswerConfirmTimeout: a read showed it is no
+// longer open; the last read showed it still open; no read could tell.
+// partly_sent is the script's own token: it stopped after some of the keys
+// had gone out, so part of the answer may have been taken; nothing is
+// re-read. 400 bad_request for a malformed body; 404 not_found; 409
+// agent_not_running, question_changed, busy, not_on_screen,
+// session_restart_in_progress, agent_session_absent; 422 unsupported; 500
+// failed (or internal_error); 501 not_implemented (the runtime has no
+// answerer) or runtime_image_too_old (the script is not in the agent's
+// image); 502 pending_question_read_failed and 504 pending_question_timeout
+// when the question could not be read before anything was typed; 503
+// service_unavailable. Every 4xx and 5xx but a timed-out or broken exec
+// (500 failed) means no key that changes the dialog was sent.
 
 const (
 	pendingAnswerScript = "kyber-answer-question"
@@ -63,8 +71,10 @@ const (
 
 // Variables only so tests can shorten them.
 var (
-	// pendingAnswerExecTimeout bounds the script: its own waits for the
-	// dialog to redraw between key groups add up to seconds, not minutes.
+	// pendingAnswerExecTimeout bounds the script. The script waits up to 2 s
+	// for the pane's input lock and then gives its whole key sequence 22 s
+	// (LOCK_WAIT and TOTAL in kyber-answer-question), so this is only
+	// reached when the exec itself hangs.
 	pendingAnswerExecTimeout = 40 * time.Second
 	// How long, and how often, the question is re-read after the keys went
 	// out before the answer is reported as still open.
@@ -80,6 +90,7 @@ var pendingAnswerRuntimes = map[string]bool{"claude-code": true, "codex": true}
 // The script's whole vocabulary. Anything else on its stdout is a failure.
 const (
 	answerSent              = "sent"
+	answerPartlySent        = "partly_sent"
 	answerBusy              = "busy"
 	answerNotOnScreen       = "not_on_screen"
 	answerQuestionChanged   = "question_changed"
@@ -94,6 +105,8 @@ const (
 	answerResultClosed      = "closed"
 	answerResultStillOpen   = "still_open"
 	answerResultUnconfirmed = "unconfirmed"
+	// The script's partly_sent token, passed on as it is.
+	answerResultPartlySent = answerPartlySent
 )
 
 // PendingAnswerExecFunc runs kyber-answer-question for runtimeID in the agent
@@ -230,17 +243,21 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 	exitCode := -1
 	if err != nil {
 		exitCode = execExitCode(err)
-		if token == answerSent {
-			// "sent" and then a failure is not a result the script has.
-			token = ""
-		}
 	}
 	// Byte counts and stable codes only: both streams can quote the screen,
 	// which shows the question and the answer.
-	if err != nil || token == "" {
+	switch {
+	case token == "":
 		slog.Warn("pending-question answer exec did not report a result", "agent", name, "runtime", target.runtime,
 			"exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stdout_bytes", len(stdout), "stderr_bytes", len(stderr))
-	} else {
+	case err != nil:
+		// The script writes its token once, as the last thing it does, so
+		// the token stands whatever happened to the stream afterwards. That
+		// matters most for `sent`: the keys went out, and saying "failed"
+		// would invite a second answer.
+		slog.Warn("pending-question answer exec reported a result and an error", "agent", name, "runtime", target.runtime,
+			"result", token, "exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stderr_bytes", len(stderr))
+	default:
 		slog.Info("pending-question answer", "agent", name, "runtime", target.runtime, "result", token)
 	}
 
@@ -252,6 +269,12 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 			return
 		}
 		writeJSON(w, http.StatusOK, pendingAnswerResponse{Result: result})
+	case answerPartlySent:
+		// Keys reached the terminal: the mutation happened. What the dialog
+		// made of them is not known, and a re-read would not say (a question
+		// left open is the expected state), so the result is the token.
+		completeManagementMutation(r, string(ScopeAgentExec))
+		writeJSON(w, http.StatusOK, pendingAnswerResponse{Result: answerResultPartlySent})
 	case answerBusy:
 		writeJSONError(w, http.StatusConflict, token, "another answer or message is being typed into this agent; retry shortly")
 	case answerNotOnScreen:
@@ -278,7 +301,7 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 
 func knownAnswerToken(token string) bool {
 	switch token {
-	case answerSent, answerBusy, answerNotOnScreen, answerQuestionChanged, answerRestartInProgress, answerSessionAbsent, answerUnsupported, answerFailed:
+	case answerSent, answerPartlySent, answerBusy, answerNotOnScreen, answerQuestionChanged, answerRestartInProgress, answerSessionAbsent, answerUnsupported, answerFailed:
 		return true
 	}
 	return false
@@ -411,9 +434,12 @@ func fitPendingAnswer(doc pendingquestion.Document, in pendingAnswerRequest) (pe
 }
 
 // confirmPendingAnswer re-reads the question after the keys went out, until
-// it closed or pendingAnswerConfirmTimeout passed. It reports what the last
-// read showed: closed, still open, or (the read failed) unconfirmed. gone
-// means the caller left and there is nobody to tell.
+// a read shows it closed or pendingAnswerConfirmTimeout passed. closed is
+// returned only for a read that shows it; otherwise the result is what the
+// last read showed: still open, or unconfirmed when that read could not tell
+// (it failed, its document was not valid, or the harness is in a wait whose
+// question cannot be read). gone means the caller left and there is nobody
+// to tell.
 func (s *Server) confirmPendingAnswer(request, ctx context.Context, t *subagentTarget, sent pendingAnswerScriptInput) (result string, gone bool) {
 	ctx, cancel := context.WithTimeout(ctx, pendingAnswerConfirmTimeout)
 	defer cancel()
@@ -429,35 +455,48 @@ func (s *Server) confirmPendingAnswer(request, ctx context.Context, t *subagentT
 		case <-tick.C:
 		}
 		doc, _, problem := s.readPendingQuestionFresh(ctx, t)
-		switch {
-		case problem != nil && ctx.Err() != nil:
-			// Cut off by the deadline: the read before it stands.
-		case problem != nil:
-			result = answerResultUnconfirmed
-		case pendingAnswerStillOpen(doc, sent):
-			result = answerResultStillOpen
-		default:
-			return answerResultClosed, false
+		if problem != nil {
+			if ctx.Err() == nil {
+				result = answerResultUnconfirmed
+			}
+			// Else cut off by the deadline: the read before it stands.
+			continue
+		}
+		result = pendingAnswerState(doc, sent)
+		if result == answerResultClosed {
+			return result, false
 		}
 	}
 }
 
-// pendingAnswerStillOpen reports whether doc still asks something that was
-// answered. Claude Code closes the whole call at once; Codex takes answers
-// one at a time and lists only what is unanswered, so an answered index that
-// is still listed is still open.
-func pendingAnswerStillOpen(doc pendingquestion.Document, sent pendingAnswerScriptInput) bool {
-	if !doc.Pending || doc.ID != sent.ID {
-		return false
+// pendingAnswerState is what one valid read says about the questions that
+// were answered.
+//
+//   - closed: nothing is pending, or a readable question is pending that no
+//     longer lists any answered index (another question, or the rest of this
+//     one: Claude Code closes the whole call at once, Codex takes answers
+//     one at a time and lists only what is unanswered).
+//   - still open: an answered index is still listed under the same id.
+//   - unconfirmed: the harness is waiting on something that cannot be read
+//     (kind other). The answered question may be behind it or gone.
+func pendingAnswerState(doc pendingquestion.Document, sent pendingAnswerScriptInput) string {
+	if !doc.Pending {
+		return answerResultClosed
+	}
+	if doc.Kind != pendingquestion.KindQuestion {
+		return answerResultUnconfirmed
+	}
+	if doc.ID != sent.ID {
+		return answerResultClosed
 	}
 	for _, q := range doc.Questions {
 		for _, a := range sent.Questions {
 			if q.Index == a.Index {
-				return true
+				return answerResultStillOpen
 			}
 		}
 	}
-	return false
+	return answerResultClosed
 }
 
 // execAnswerQuestion is the Kubernetes implementation of

@@ -2935,10 +2935,17 @@ paths:
         and is stored nowhere by Kyber: not in a log line, an Event, the
         Agent resource, the security history or any response.
 
-        200 means the keys were sent, and `result` says what a re-read of
-        the question then showed (every 700 ms for up to 10 s). The key
-        sequence is not cut short when the caller disconnects. Responses
-        are no-store.
+        The answer text is not stored by the control plane. It does become
+        part of the agent's own session and transcript, like anything typed
+        in its terminal.
+
+        200 means keys were sent. When all of them were, `result` says what
+        re-reading the question then showed (every 700 ms for up to 10 s):
+        `closed`, `still_open` or `unconfirmed`. When typing stopped
+        part-way, `result` is `partly_sent` and nothing is re-read. Every
+        other status but 500 means no key that changes the dialog was sent.
+        The key sequence is not cut short when the caller disconnects.
+        Responses are no-store.
       tags: [agents]
       requestBody:
         required: true
@@ -2948,7 +2955,10 @@ paths:
               $ref: '#/components/schemas/PendingQuestionAnswerRequest'
       responses:
         '200':
-          description: The keys were sent; result says whether the question then closed.
+          description: >
+            Keys were sent. `closed`, `still_open`, `unconfirmed`: all of
+            them, and what re-reading the question then showed.
+            `partly_sent`: only some of them.
           content:
             application/json:
               schema:
@@ -2971,7 +2981,7 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: >
-            Nothing was typed, or typing stopped. `agent_not_running`;
+            Nothing of the answer was typed. `agent_not_running`;
             `question_changed` (the agent is not asking this question any
             more, or the answers do not fit it); `not_on_screen` (the dialog
             is not what the agent's terminal shows); `busy` (another answer
@@ -2984,15 +2994,19 @@ paths:
         '422':
           description: >
             `unsupported`: the question cannot be answered from here (for
-            example more than 8 options). Answer it in the terminal.
+            example more than 8 options). Nothing was typed. Answer it in
+            the terminal.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: >
-            `failed`: the in-pod script failed or did not report a result.
-            Keys may have been sent; check the terminal.
+            `failed`: the in-pod script reported a failure before typing
+            anything, or did not report a result at all (it was cut off or
+            could not run); in the second case keys may have been sent, so
+            check the terminal. `internal_error`: the Agent could not be
+            read; nothing was typed.
           content:
             application/json:
               schema:
@@ -4000,12 +4014,16 @@ components:
       properties:
         result:
           type: string
-          enum: [closed, still_open, unconfirmed]
+          enum: [closed, still_open, unconfirmed, partly_sent]
           description: >
-            `closed`: the agent is no longer asking the answered question.
-            `still_open`: the keys were sent and it is still asking after
-            10 s. `unconfirmed`: the keys were sent and the question could
-            not be re-read.
+            `closed`: every key was sent and a re-read showed the agent is
+            no longer asking the answered question. `still_open`: every key
+            was sent and the last re-read, after 10 s, showed it still
+            asking. `unconfirmed`: every key was sent and no re-read could
+            tell (the read failed, or the agent is waiting on something that
+            cannot be read). `partly_sent`: typing stopped after some of the
+            keys had been sent, so part of the answer may have been taken;
+            nothing was re-read. Check the terminal.
     PendingQuestionStreamLine:
       description: One line of the pending-question stream (stream=1).
       oneOf:

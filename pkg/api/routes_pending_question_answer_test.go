@@ -259,6 +259,7 @@ func TestPendingQuestionAnswerResults(t *testing.T) {
 		wantStatus  int
 		wantCode    string // error code, or the result of a 200
 		wantRuns    int    // script runs
+		wantReads   int    // when not 0: reads of the question, the one before the script included
 		wantOutcome string // the audit completion's outcome
 	}{
 		// Before the pod is touched.
@@ -285,7 +286,15 @@ func TestPendingQuestionAnswerResults(t *testing.T) {
 		// The script's tokens.
 		{name: "sent and closed", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{answerQuestionDoc, noQuestionDoc}, stdout: "sent\n", wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
 		{name: "sent and another question follows", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{renamed}, stdout: "sent", wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
-		{name: "sent and a wait follows", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{other}, stdout: "sent", wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
+		// closed is only what a read showed: a wait that cannot be read, a
+		// failed read and a document that is not valid do not show it.
+		{name: "sent and a wait that cannot be read follows", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{other}, stdout: "sent", wantStatus: 200, wantCode: "unconfirmed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent, a wait that cannot be read, then nothing pending", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{other, other, noQuestionDoc}, stdout: "sent", wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent, unreadable, then nothing pending", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{`{"error":"internal"}`, noQuestionDoc}, stdout: "sent", wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent and an invalid document", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{`{"pending":true,"kind":"question"}`}, stdout: "sent", wantStatus: 200, wantCode: "unconfirmed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent and an oversized document", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{`{"pending":false,"pad":"` + strings.Repeat("x", 1<<20) + `"}`}, stdout: "sent", wantStatus: 200, wantCode: "unconfirmed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent and not JSON", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{"not a document"}, stdout: "sent", wantStatus: 200, wantCode: "unconfirmed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent, still open, then unreadable", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{answerQuestionDoc, `{"error":"internal"}`}, stdout: "sent", wantStatus: 200, wantCode: "unconfirmed", wantRuns: 1, wantOutcome: "success"},
 		{name: "sent and the answered index is no longer listed", objs: running, body: `{"id":"toolu_01SyntheticAsk","answers":[{"index":0,"text":"plum"}]}`, before: answerSingleDoc, after: []string{answerSecondOnlyDoc}, stdout: "sent", wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
 		{name: "sent and still open", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{answerQuestionDoc}, stdout: " sent \n", wantStatus: 200, wantCode: "still_open", wantRuns: 1, wantOutcome: "success"},
 		{name: "sent and one answered index still listed", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{answerSecondOnlyDoc}, stdout: "sent", wantStatus: 200, wantCode: "still_open", wantRuns: 1, wantOutcome: "success"},
@@ -298,7 +307,14 @@ func TestPendingQuestionAnswerResults(t *testing.T) {
 		{name: "unsupported by the script", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "unsupported\n", wantStatus: 422, wantCode: "unsupported", wantRuns: 1, wantOutcome: "unknown"},
 		{name: "failed", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "failed\n", wantStatus: 500, wantCode: "failed", wantRuns: 1, wantOutcome: "unknown"},
 		{name: "a token with a non-zero exit", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "not_on_screen\n", err: exit(1), wantStatus: 409, wantCode: "not_on_screen", wantRuns: 1, wantOutcome: "unknown"},
-		{name: "sent with a non-zero exit is not sent", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "sent\n", err: exit(1), wantStatus: 500, wantCode: "failed", wantRuns: 1, wantOutcome: "unknown"},
+		// The token is the last thing the script writes: an exec error after
+		// it does not unsend the keys.
+		{name: "sent and the exec stream errors: sent, then polled", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{answerQuestionDoc, noQuestionDoc}, stdout: "sent\n", err: errors.New("stream reset"), wantStatus: 200, wantCode: "closed", wantRuns: 1, wantOutcome: "success"},
+		{name: "sent with a non-zero exit: sent, then polled", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{answerQuestionDoc}, stdout: "sent\n", err: exit(1), wantStatus: 200, wantCode: "still_open", wantRuns: 1, wantOutcome: "success"},
+		// Part of the key sequence went out: said as it is, audited as done,
+		// and not polled (the reads would say "still open", which is expected).
+		{name: "partly sent", objs: running, body: answerBothBody, before: answerQuestionDoc, after: []string{noQuestionDoc}, stdout: "partly_sent\n", wantStatus: 200, wantCode: "partly_sent", wantRuns: 1, wantReads: 1, wantOutcome: "success"},
+		{name: "partly sent and the exec stream errors", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "partly_sent\n", err: errors.New("stream reset"), wantStatus: 200, wantCode: "partly_sent", wantRuns: 1, wantReads: 1, wantOutcome: "success"},
 		{name: "no output", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "", wantStatus: 500, wantCode: "failed", wantRuns: 1, wantOutcome: "unknown"},
 		{name: "an unknown token", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "delivered\n", wantStatus: 500, wantCode: "failed", wantRuns: 1, wantOutcome: "unknown"},
 		{name: "two tokens", objs: running, body: answerBothBody, before: answerQuestionDoc, stdout: "sent\nsent\n", wantStatus: 500, wantCode: "failed", wantRuns: 1, wantOutcome: "unknown"},
@@ -332,6 +348,9 @@ func TestPendingQuestionAnswerResults(t *testing.T) {
 			}
 			if script.count() != tc.wantRuns {
 				t.Fatalf("script runs = %d, want %d", script.count(), tc.wantRuns)
+			}
+			if tc.wantReads != 0 && reader.count() != tc.wantReads {
+				t.Errorf("question reads = %d, want %d", reader.count(), tc.wantReads)
 			}
 			if got := answerOutcome(s); got != tc.wantOutcome {
 				t.Errorf("audit outcome = %q, want %q", got, tc.wantOutcome)

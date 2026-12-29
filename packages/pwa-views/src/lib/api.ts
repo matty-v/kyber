@@ -503,8 +503,9 @@ export function createApiClient(cluster: Cluster) {
       ),
 
     // answerPendingQuestion answers the question the agent's harness is
-    // asking (POST /pending-question/answer). A 200 means the keys were sent
-    // and says whether the question then closed; everything else throws
+    // asking (POST /pending-question/answer). A 200 means keys were sent:
+    // all of them, and then whether the question closed, or only some
+    // (`partly_sent`). Everything else throws
     // KyberAPIError with the route's code (question_changed, not_on_screen,
     // busy, runtime_image_too_old, ...). Needs agents:exec. The request can
     // take up to about a minute: the server types, then watches the question

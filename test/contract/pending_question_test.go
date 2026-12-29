@@ -122,7 +122,7 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 	codex.Spec.Runtime = "codex"
 	hermes.Status.Phase, codex.Status.Phase = kyberv1.AgentPhaseRunning, kyberv1.AgentPhaseRunning
 	objs := []client.Object{hermes, subagentContractPod("chewie"), codex, subagentContractPod("rey"), sampleAgentObj("finn")}
-	for _, name := range []string{"vader", "leia", "lando", "luke", "han"} {
+	for _, name := range []string{"vader", "leia", "lando", "luke", "han", "poe"} {
 		agent := sampleAgentObj(name)
 		agent.Status.Phase = kyberv1.AgentPhaseRunning
 		objs = append(objs, agent, subagentContractPod(name))
@@ -150,6 +150,8 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 			return []byte("not_on_screen\n"), nil, nil
 		case "agent-luke":
 			return []byte("unsupported\n"), nil, nil
+		case "agent-poe":
+			return []byte("partly_sent\n"), nil, nil
 		case "agent-han":
 			return nil, []byte("runuser: failed to execute /usr/local/bin/kyber-answer-question: No such file or directory\n"), errors.New("command terminated with exit code 127")
 		}
@@ -177,6 +179,7 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 	}{
 		{"sent and closed", "vader", both, http.StatusOK, "closed"},
 		{"text answers on Codex", "rey", text, http.StatusOK, "closed"},
+		{"typing stopped part-way", "poe", both, http.StatusOK, "partly_sent"},
 		{"nothing pending", "leia", both, http.StatusConflict, "question_changed"},
 		{"not on screen", "lando", both, http.StatusConflict, "not_on_screen"},
 		{"agent not running", "finn", both, http.StatusConflict, "agent_not_running"},

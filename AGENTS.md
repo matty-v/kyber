@@ -1191,7 +1191,10 @@ Code version; `input needed` observed on 2.1.353 and 2.1.358 only), and
 is served too (`readers`; verified on a real Codex 0.179.0 agent): the last
 async question in the newest rollout is pending until a later operator message
 (`item_completed` with a `UserMessage` item, or `user_message`) or a turn end
-(`task_complete`, `turn_aborted`). Hermes answers `supported:false`.
+(`task_complete`, `turn_aborted`). A `UserMessage` whose own `content` text is
+an answer-screen reply naming that call (`questionItemId`) answers only the
+indexes it names; the unanswered questions stay listed. Hermes answers
+`supported:false`.
 `POST …/pending-question/answer` (MAT-260) answers that question and is NOT
 `transcripts:read`: it types into the agent's terminal, so it is
 `agents:exec` on the exact Agent (`agentSensitiveScope` classifies exactly
@@ -1207,7 +1210,9 @@ Agent resource, an audit field, an error message or a response. That
 script's stdout is one result token and its stderr is counted, never read or
 logged. The exec runs under `context.WithoutCancel` with its own 40 s
 timeout, so a dropped request cannot cut a key sequence in half; the audit
-outcome is `success` only when the script reports `sent`. Everything that
+outcome is `success` only when the script reports `sent` or `partly_sent`
+(keys reached the dialog and then the run stopped: `200
+{"result":"partly_sent"}`, not re-read). Everything that
 types into the agent's tmux pane shares one input lock,
 `${KYBER_JOBS_LOCK_DIR:-/persist/var/lock}/tmux-input.lock`: it is taken
 inside `kyber_tmux_paste` (`kyber-tmux-paste.sh`, used by the job dispatcher

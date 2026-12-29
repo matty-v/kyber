@@ -2071,10 +2071,13 @@ export interface PendingQuestionAnswerRequest {
 }
 
 /**
- * What a re-read showed after the keys were sent: the question is no longer
- * open, is still open after 10 s, or could not be re-read.
+ * closed, still_open, unconfirmed: what re-reading the question for up to
+ * 10 s showed after every key was sent. closed: a read showed it is no longer
+ * open. still_open: the last read showed it still open. unconfirmed: no read
+ * could tell. partly_sent: the keys stopped part-way, so part of the answer
+ * may have been taken; nothing was re-read.
  */
-export type PendingQuestionAnswerResult = 'closed' | 'still_open' | 'unconfirmed'
+export type PendingQuestionAnswerResult = 'closed' | 'still_open' | 'unconfirmed' | 'partly_sent'
 
 export interface PendingQuestionAnswerResponse {
   result: PendingQuestionAnswerResult

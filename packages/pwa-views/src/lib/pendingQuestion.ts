@@ -93,18 +93,24 @@ export function parsePendingQuestion(value: unknown): PendingQuestion | null {
  * What became of an answer, as the console says it.
  * - sent: the keys were sent and the agent is no longer asking
  * - failed: it did not go through (or the agent is still asking)
+ * - partial: some of the keys were sent and then it stopped
+ * - busy: something else is typing into the agent, or it is restarting
+ * - unsupported: a question of a kind that cannot be answered from here
  * - unconfirmed: the keys may have been sent; what the agent did is not known
  * - changed: the agent is no longer asking that question
  * - denied: this key may see the question but not answer it
  * - too_old: the agent or its runtime cannot be answered from here
  */
 export interface PendingAnswerOutcome {
-  kind: 'sent' | 'failed' | 'unconfirmed' | 'changed' | 'denied' | 'too_old'
+  kind: 'sent' | 'failed' | 'partial' | 'busy' | 'unsupported' | 'unconfirmed' | 'changed' | 'denied' | 'too_old'
   message: string
 }
 
 const SENT: PendingAnswerOutcome = { kind: 'sent', message: 'Sent' }
 const FAILED: PendingAnswerOutcome = { kind: 'failed', message: 'That did not go through. Open the terminal.' }
+const PARTIAL: PendingAnswerOutcome = { kind: 'partial', message: 'Only part of the answer went through. Open the terminal.' }
+const BUSY: PendingAnswerOutcome = { kind: 'busy', message: 'The agent is busy. Try again in a moment.' }
+const UNSUPPORTED: PendingAnswerOutcome = { kind: 'unsupported', message: 'This kind of question can only be answered in the terminal.' }
 const UNCONFIRMED: PendingAnswerOutcome = { kind: 'unconfirmed', message: 'Could not confirm. Check the terminal.' }
 const CHANGED: PendingAnswerOutcome = { kind: 'changed', message: 'The question changed.' }
 const DENIED: PendingAnswerOutcome = { kind: 'denied', message: 'This key cannot answer.' }
@@ -114,6 +120,7 @@ const TOO_OLD: PendingAnswerOutcome = { kind: 'too_old', message: 'This agent ne
 export function pendingAnswerSucceeded(response: PendingQuestionAnswerResponse | undefined): PendingAnswerOutcome {
   if (response?.result === 'closed') return SENT
   if (response?.result === 'still_open') return FAILED
+  if (response?.result === 'partly_sent') return PARTIAL
   return UNCONFIRMED
 }
 
@@ -129,6 +136,8 @@ export function pendingAnswerFailed(error: unknown): PendingAnswerOutcome {
   if (status === 403) return DENIED
   if (status === 501) return TOO_OLD
   if (status === 409 && code === 'question_changed') return CHANGED
+  if (status === 409 && (code === 'busy' || code === 'session_restart_in_progress')) return BUSY
+  if (status === 422) return UNSUPPORTED
   return FAILED
 }
 

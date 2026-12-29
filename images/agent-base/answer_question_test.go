@@ -77,6 +77,20 @@ const ccToppings = `  Ask · Toppings
   ↑/↓ to navigate · space to toggle · esc to cancel
 `
 
+// Right after the digit of "Type something else" in a multiSelect dialog: the
+// row is ticked and the cursor has NOT moved to it. (The descriptions here
+// carry no full stop.)
+const ccSaucesFreeTicked = `  Ask · Sauces
+  Pick sauces?
+  ❯ 1. [ ] Pesto
+           Pesto
+    2. [ ] Tomato
+           Tomato
+    3. [✔] Type something else
+       Submit
+  ↑/↓ to navigate · space to toggle · esc to cancel
+`
+
 const ccSurvey = `● How is Claude doing this session? (optional)
   1: Bad    2: Fine   3: Good   0: Dismiss
 `
@@ -511,7 +525,7 @@ func TestAnswerClaude_MultiSelect(t *testing.T) {
 		h := setupAnswerHarness(t,
 			ccToppings,
 			toppings(1, "1000", freeRow),
-			toppings(4, "1001", freeRow),
+			toppings(1, "1001", freeRow), // the free row's digit ticks it; the cursor stays
 			toppings(4, "1001", "extra olives"),
 			toppings(0, "1001", "extra olives"),
 			ccIdle).hookFile(answerID)
@@ -545,23 +559,67 @@ func TestAnswerClaude_MultiSelect(t *testing.T) {
 	t.Run("text only", func(t *testing.T) {
 		h := setupAnswerHarness(t,
 			ccToppings,
-			toppings(4, "0001", freeRow),
+			toppings(1, "0001", freeRow),
 			toppings(4, "0001", "anchovies"),
 			toppings(0, "0001", "anchovies"),
 			ccIdle).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(typed("anchovies"))))
 		h.want(out, "sent", "key 4", "paste", "key Down", "key Enter")
 	})
+	// The screens of a real agent, options and text: the capture taken right
+	// after the free row's digit, and the layout captured after the paste.
+	t.Run("real captures: options and text", func(t *testing.T) {
+		sauces := func(cursor int, pesto, free, hint string) string {
+			out := ccSaucesFreeTicked
+			if cursor != 1 {
+				out = strings.Replace(out, "  ❯ 1. [", "    1. [", 1)
+			}
+			out = strings.Replace(out, "1. [ ] Pesto", "1. ["+pesto+"] Pesto", 1)
+			if free == "" {
+				out = strings.Replace(out, "3. [✔] Type something else", "3. [ ] Type something else", 1)
+			} else {
+				out = strings.Replace(out, "Type something else", free, 1)
+			}
+			if cursor == 3 {
+				out = strings.Replace(out, "    3. [", "  ❯ 3. [", 1)
+			}
+			if cursor == 0 {
+				out = strings.Replace(out, "       Submit", "  ❯    Submit", 1)
+			}
+			return strings.Replace(out, "space to toggle", hint, 1)
+		}
+		if got := sauces(1, " ", freeRow, "space to toggle"); got != ccSaucesFreeTicked {
+			t.Fatalf("the built screen differs from the real capture:\n%s", got)
+		}
+		q := aq{0, "Pick sauces?", []string{"Pesto", "Tomato"}, true, map[string]any{"options": []int{0}, "text": "extra olives"}}
+		h := setupAnswerHarness(t,
+			sauces(1, " ", "", "space to toggle"),
+			sauces(1, "✔", "", "space to toggle"),
+			sauces(1, "✔", freeRow, "space to toggle"),
+			sauces(3, "✔", "extra olives", "enter to confirm"),
+			sauces(0, "✔", "extra olives", "enter to confirm"),
+			ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, q))
+		h.want(out, "sent", "key 1", "key 3", "paste", "key Down", "key Enter")
+		if got := h.pasted(2); got != "extra olives" {
+			t.Errorf("pasted %q", got)
+		}
+	})
+	t.Run("the free row's digit does not tick it: no paste", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccToppings, ccToppings).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(typed("anchovies"))))
+		h.want(out, "partly_sent", "key 4")
+	})
 	t.Run("a toggle that does not show: stop before Enter", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccToppings, ccToppings).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(picks(0))))
-		h.want(out, "not_on_screen", "key 1")
+		h.want(out, "partly_sent", "key 1")
 	})
 	t.Run("the cursor never reaches Submit: no Enter", func(t *testing.T) {
 		stuck := toppings(1, "1000", freeRow)
 		h := setupAnswerHarness(t, ccToppings, stuck, stuck).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(picks(0))))
-		h.want(out, "not_on_screen", "key 1", "key Down")
+		h.want(out, "partly_sent", "key 1", "key Down")
 	})
 	t.Run("text already typed into the free row: not a state to edit", func(t *testing.T) {
 		h := setupAnswerHarness(t, toppings(1, "0001", "something typed")).hookFile(answerID)
@@ -632,9 +690,35 @@ func TestAnswerCodex_SecondQuestionOnly(t *testing.T) {
 	h.want(out, "sent", "key 2") // the answer screen is already open: no Shift+Left
 }
 
+// Shift+Left only switches views: when the answer screen does not come up,
+// nothing of the answer was sent, and Shift+Right is not sent to a screen
+// that is not an answer screen.
 func TestAnswerCodex_AnswerScreenDoesNotOpen(t *testing.T) {
 	main := cxMain("Pick a fruit?", "Apple", "Banana", "Cherry")
 	h := setupAnswerHarness(t, main, main, main)
+	out, _ := h.run("codex", answerRequest(t, "call_fruit", fruit(pick(1))))
+	h.want(out, "not_on_screen", "key S-Left")
+}
+
+// The question scrolled out of the main view as the turn went on. The control
+// plane has just read it as pending, so the answer screen is opened anyway.
+func TestAnswerCodex_QuestionScrolledOutOfTheMainView(t *testing.T) {
+	for name, main := range map[string]string{
+		"working":             "• Ran a long command\n  └ plenty of output\n" + strings.SplitN(cxMainNative, "\n", 4)[3],
+		"composer and footer": "• Ran a long command\n  └ plenty of output\n" + cxIdle,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setupAnswerHarness(t, main, cxFruit, cxIdle)
+			out, _ := h.run("codex", answerRequest(t, "call_fruit", fruit(pick(1))))
+			h.want(out, "sent", "key S-Left", "key 2")
+		})
+	}
+}
+
+// The answer screen opened on a question that is not the one being answered:
+// back to the main view, nothing else.
+func TestAnswerCodex_AnswerScreenShowsAnotherQuestion(t *testing.T) {
+	h := setupAnswerHarness(t, cxIdle, cxPet, cxIdle)
 	out, _ := h.run("codex", answerRequest(t, "call_fruit", fruit(pick(1))))
 	h.want(out, "not_on_screen", "key S-Left", "key S-Right")
 }
@@ -642,7 +726,80 @@ func TestAnswerCodex_AnswerScreenDoesNotOpen(t *testing.T) {
 func TestAnswerCodex_NextQuestionIsNotTheExpectedOne(t *testing.T) {
 	h := setupAnswerHarness(t, cxMain("Pick a pet?", "Cat", "Dog"), cxPet, cxFruit)
 	out, _ := h.run("codex", answerRequest(t, "call_two", pet(pick(1)), drink(pick(0))))
-	h.want(out, "not_on_screen", "key S-Left", "key 2")
+	h.want(out, "partly_sent", "key S-Left", "key 2")
+}
+
+// "1 of 2" stands on its own line; the question under it may start with a digit.
+func TestAnswerCodex_CounterBeforeAQuestionThatStartsWithADigit(t *testing.T) {
+	screen := "• Queued follow-up inputs\n  1 of 2\n  3 or 4 replicas?\n  › 1. 3\n    2. 4\n    3. Other\n" +
+		"  enter submit   ^] skip   shift+→ main prompt   shift+← next question\n"
+	h := setupAnswerHarness(t, screen, cxIdle)
+	out, _ := h.run("codex", answerRequest(t, "call_replicas", aq{0, "3 or 4 replicas?", []string{"3", "4"}, false, pick(1)}))
+	h.want(out, "sent", "key 2")
+	t.Run("a question that only looks like the counter's tail is another question", func(t *testing.T) {
+		h := setupAnswerHarness(t, screen)
+		out, _ := h.run("codex", answerRequest(t, "call_replicas", aq{0, "23 or 4 replicas?", []string{"3", "4"}, false, pick(1)}))
+		h.want(out, "not_on_screen")
+	})
+}
+
+// An option's description sits under its row, indented further than the row
+// numbers (real captures: numbers in column 4, descriptions in column 7, or
+// 11 with checkboxes). One that starts like a numbered row is still a
+// description.
+func TestAnswerClaude_DescriptionThatLooksLikeARow(t *testing.T) {
+	screen := "  Ask · Order\n  Pick?\n  ❯ 1. A\n       2. is the second-best choice\n    2. B\n       3. Type something else\n" +
+		"    3. Type something else\n  ↑/↓ to navigate · enter to select · esc to cancel\n"
+	h := setupAnswerHarness(t, screen, ccIdle).hookFile(answerID)
+	out, _ := h.run("claude-code", answerRequest(t, answerID, aq{0, "Pick?", []string{"A", "B"}, false, pick(1)}))
+	h.want(out, "sent", "key 2")
+	t.Run("multiSelect", func(t *testing.T) {
+		screen := strings.Replace(ccToppings, "           Cheese.\n", "           2. [✔] Ham is not this row\n", 1)
+		h := setupAnswerHarness(t, screen, toppings(1, "0100", freeRow), toppings(2, "0100", freeRow), toppings(3, "0100", freeRow),
+			toppings(4, "0100", freeRow), toppings(0, "0100", freeRow), ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(picks(1))))
+		h.want(out, "sent", "key 2", "key Down", "key Down", "key Down", "key Down", "key Enter")
+	})
+}
+
+// Enter follows a paste only when the free row shows the pasted text.
+func TestAnswer_EnterOnlyWhenTheFreeRowShowsTheAnswer(t *testing.T) {
+	const long = "a rather long answer that the row cannot show in full on one line"
+	for _, tc := range []struct {
+		name, answer, row string
+		enter             bool
+	}{
+		{"the answer", "teal", "  ❯ 3. teal\n", true},
+		{"other text", "teal", "  ❯ 3. line one\n       line two\n", false},
+		{"other text that starts alike", "teal green", "  ❯ 3. teal blue\n", false},
+		{"the answer after text that was already there", "teal", "  ❯ 3. old teal\n", false},
+		{"an empty row", "teal", "  ❯ 3.\n", false},
+		{"only the first line of several", "line one\nline two", "  ❯ 3. line one\n", true},
+		{"another first line", "line one\nline two", "  ❯ 3. line two\n", false},
+		{"a long answer cut short", long, "  ❯ 3. a rather long answer that the…\n", true},
+		{"a long answer wrapped", long, "  ❯ 3. a rather long answer that the row\n       cannot show in full on one line\n", true},
+		{"a long answer cut too short to tell", long, "  ❯ 3. a rather\n", false},
+	} {
+		t.Run("claude: "+tc.name, func(t *testing.T) {
+			h := setupAnswerHarness(t, ccColour, ccColourFocused, ccColourTyped(tc.row), ccIdle).hookFile(answerID)
+			out, _ := h.run("claude-code", answerRequest(t, answerID, colour(typed(tc.answer))))
+			if tc.enter {
+				h.want(out, "sent", "key 3", "paste", "key Enter")
+			} else {
+				h.want(out, "partly_sent", "key 3", "paste")
+			}
+		})
+	}
+	t.Run("codex: other text", func(t *testing.T) {
+		h := setupAnswerHarness(t, cxColour(cxColourAsked), cxColour(cxColourFocused), cxColourPasted, cxIdle)
+		out, _ := h.run("codex", answerRequest(t, "call_colour", colour(typed("teal"))))
+		h.want(out, "partly_sent", "key 3", "paste")
+	})
+	t.Run("claude multiSelect: other text", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccToppings, toppings(1, "0001", freeRow), toppings(4, "0001", "pineapple"), ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(typed("anchovies"))))
+		h.want(out, "partly_sent", "key 4", "paste")
+	})
 }
 
 // --- refusals: nothing may be typed ----------------------------------------------
@@ -666,12 +823,21 @@ func TestAnswer_NothingTypedUnlessTheQuestionIsOnScreen(t *testing.T) {
 		{"claude: the review screen instead of the question", "claude-code", ccSubmit, pet(pick(0))},
 		{"claude: a Codex screen", "claude-code", cxFruit, apple},
 		{"claude: blank pane", "claude-code", "", apple},
-		{"codex: idle", "codex", cxIdle, apple},
-		{"codex: main view shows another question", "codex", cxMainNative, apple},
+		// Old dialog text is not a dialog: a dialog is the last thing on the
+		// screen. Trailing blank lines (a pane taller than its content) are.
+		{"claude: dialog text over the idle prompt", "claude-code", ccFruit + ccIdle, apple},
+		{"claude: dialog text over the survey", "claude-code", ccFruit + ccSurvey, apple},
+		{"claude: dialog text over a blank line and the idle prompt", "claude-code", ccFruit + "\n" + ccIdle, apple},
+		{"claude: dialog text over one more line", "claude-code", ccFruit + "  1: Bad\n", apple},
+		{"claude: multiSelect dialog text over the idle prompt", "claude-code", ccToppings + ccIdle, toppingsQ(picks(0))},
 		{"codex: answer screen for another question", "codex", cxPet, apple},
 		{"codex: a label differs on the answer screen", "codex", cxFruit, aq{0, "Pick a fruit?", []string{"Apple", "Banana", "Mango"}, false, pick(0)}},
-		{"codex: the question only in old transcript text", "codex", "  Pick a fruit?\n    1. Apple\n    2. Banana\n    3. Cherry\n    4. Other\n" + cxIdle, apple},
+		{"codex: answer screen text over the composer", "codex", cxFruit + cxIdle, apple},
+		{"codex: answer screen text over the working main view", "codex", cxFruit + cxMainNative, apple},
 		{"codex: a Claude Code screen", "codex", ccFruit, apple},
+		{"codex: an unknown screen", "codex", "  Update available! 0.179.0 -> 0.180.0\n  1. Update now\n  2. Skip\n  Press enter to continue\n", apple},
+		{"codex: a shell prompt", "codex", "kyber@agent:~$ \n", apple},
+		{"codex: blank pane", "codex", "", apple},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setupAnswerHarness(t, tc.screen).hookFile(answerID)
@@ -679,28 +845,76 @@ func TestAnswer_NothingTypedUnlessTheQuestionIsOnScreen(t *testing.T) {
 			h.want(out, "not_on_screen")
 		})
 	}
+	t.Run("claude: trailing blank lines under the dialog are fine", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccFruit+"\n   \n\n", ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, apple))
+		h.want(out, "sent", "key 1")
+	})
+	// Codex's ordinary view: Shift+Left is tried once (it only switches
+	// views); when the answer screen does not then show the question,
+	// nothing else is sent.
+	for name, screen := range map[string]string{
+		"codex: idle": cxIdle,
+		"codex: main view shows another question":         cxMainNative,
+		"codex: the question only in old transcript text": "  Pick a fruit?\n    1. Apple\n    2. Banana\n    3. Cherry\n    4. Other\n" + cxIdle,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setupAnswerHarness(t, screen, screen)
+			out, _ := h.run("codex", answerRequest(t, "call_fruit", apple))
+			h.want(out, "not_on_screen", "key S-Left")
+		})
+	}
 }
 
+// Once a key that changes the dialog has gone out, a run that stops is
+// reported as partly_sent, whatever stopped it, and sends nothing more.
 func TestAnswer_QuestionDisappearsBetweenKeyGroups(t *testing.T) {
 	t.Run("claude: second question gone", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccPet, ccIdle).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, pet(pick(1)), drink(pick(0))))
-		h.want(out, "not_on_screen", "key 2")
+		h.want(out, "partly_sent", "key 2")
 	})
 	t.Run("claude: dialog gone before the paste", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccColour, ccSurvey).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, colour(typed("teal"))))
-		h.want(out, "not_on_screen", "key 3")
+		h.want(out, "partly_sent", "key 3")
 	})
 	t.Run("claude: paste did not land, no Enter", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccColour, ccColourFocused, ccColourFocused).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, colour(typed("teal"))))
-		h.want(out, "not_on_screen", "key 3", "paste")
+		h.want(out, "partly_sent", "key 3", "paste")
 	})
 	t.Run("claude: the review screen never comes", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccPet, ccDrink, ccIdle).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, pet(pick(1)), drink(pick(0))))
-		h.want(out, "not_on_screen", "key 2", "key 1")
+		h.want(out, "partly_sent", "key 2", "key 1")
+	})
+	t.Run("codex: first of two delivered, the second never shows", func(t *testing.T) {
+		h := setupAnswerHarness(t, cxPet, cxIdle)
+		out, _ := h.run("codex", answerRequest(t, "call_two", pet(pick(1)), drink(pick(0))))
+		h.want(out, "partly_sent", "key 2")
+	})
+	t.Run("codex: first of two delivered, the second's paste does not land", func(t *testing.T) {
+		drinkFocused := strings.Replace(strings.Replace(cxDrink, "  › 1. Tea", "    1. Tea", 1), "    3. Other", "  › 3. Other", 1)
+		h := setupAnswerHarness(t, cxPet, cxDrink, drinkFocused, drinkFocused)
+		out, _ := h.run("codex", answerRequest(t, "call_two", pet(pick(1)), drink(typed("mate"))))
+		h.want(out, "partly_sent", "key 2", "key 3", "paste")
+	})
+	t.Run("claude multiSelect: one box toggled, then the dialog goes", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccToppings, toppings(1, "1000", freeRow), ccIdle).hookFile(answerID)
+		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(picks(0, 2))))
+		h.want(out, "partly_sent", "key 1", "key 3")
+	})
+	t.Run("claude multiSelect: toggled, then the hook file goes", func(t *testing.T) {
+		h := setupAnswerHarness(t, ccToppings, toppings(1, "1000", freeRow), ccIdle).hookFile(answerID)
+		h.write("remove-on-key", filepath.Join(h.home, ".claude", "kyber-pending-question"))
+		out, _ := h.run("claude-code", answerRequest(t, answerID, toppingsQ(picks(0, 2))))
+		h.want(out, "partly_sent", "key 1")
+	})
+	t.Run("codex: only Shift+Left went out: nothing of the answer was sent", func(t *testing.T) {
+		h := setupAnswerHarness(t, cxIdle, cxIdle)
+		out, _ := h.run("codex", answerRequest(t, "call_fruit", fruit(pick(0))))
+		h.want(out, "not_on_screen", "key S-Left")
 	})
 	t.Run("claude: the hook file goes mid-sequence", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccPet, ccDrink, ccSubmit, ccIdle).hookFile(answerID)
@@ -708,18 +922,18 @@ func TestAnswer_QuestionDisappearsBetweenKeyGroups(t *testing.T) {
 		// way the hook does once the call is answered in the terminal.
 		h.write("remove-on-key", filepath.Join(h.home, ".claude", "kyber-pending-question"))
 		out, _ := h.run("claude-code", answerRequest(t, answerID, pet(pick(1)), drink(pick(0))))
-		h.want(out, "question_changed", "key 2")
+		h.want(out, "partly_sent", "key 2")
 	})
 	t.Run("the pane goes away (a restart)", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccPet, ccDrink, ccSubmit, ccIdle).hookFile(answerID)
 		h.write("pane-gone-at-1", "")
 		out, _ := h.run("claude-code", answerRequest(t, answerID, pet(pick(1)), drink(pick(0))))
-		h.want(out, "not_on_screen", "key 2")
+		h.want(out, "partly_sent", "key 2")
 	})
 	t.Run("the paste fails", func(t *testing.T) {
 		h := setupAnswerHarness(t, ccColour, ccColourFocused).hookFile(answerID)
 		out, _ := h.run("claude-code", answerRequest(t, answerID, colour(typed("teal"))), "TMUX_STUB_MODE=paste-fail")
-		h.want(out, "failed", "key 3")
+		h.want(out, "partly_sent", "key 3")
 		if _, err := os.Stat(filepath.Join(h.stub, "buffer")); !os.IsNotExist(err) {
 			t.Error("the paste buffer was left behind")
 		}

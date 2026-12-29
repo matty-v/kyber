@@ -20,15 +20,23 @@ call. Codex: the ones still unanswered, which is what its reader lists.
 It prints exactly one token and a newline on stdout and exits 0:
 
     sent                         every key was sent (not: "it was accepted")
+    partly_sent                  the run stopped, for whatever reason, after
+                                 a key that changes the dialog had gone out
+                                 (a digit, a toggle, Down, a paste, Enter);
+                                 no more keys were sent. Part of the answer
+                                 may have been taken
     busy                         something else is typing into the pane
     not_on_screen                the dialog for this question is not what the
-                                 pane shows; if keys had already been sent,
-                                 no more were
+                                 pane shows
     question_changed             Claude Code: no hook file for this id
     session_restart_in_progress  session.lock is held
     agent_session_absent         no tmux session
     unsupported                  an answer these key sequences cannot express
     failed                       malformed input, tmux failure, out of time
+
+Every token but `sent` and `partly_sent` means no key that changes a dialog
+reached the pane. (Codex's Shift+Left/Right, which only switch between its
+main view and its answer screen, and leaving tmux copy-mode do not count.)
 
 PRIVACY. Question and answer text is prompt-derived. This program never
 writes any of it to stdout, stderr, an argv, the environment or a file. The
@@ -47,8 +55,12 @@ So:
   - before EVERY key group the session lock is probed, the pane re-checked,
     the screen re-captured and the dialog re-verified: its marker, the
     question text, each option label on its numbered row and the free-text
-    row at options+1. Matching ignores whitespace, so the TUI's own
-    wrapping and its "│ " prefix on wrapped lines do not matter.
+    row at options+1, with nothing but blank lines under the dialog's
+    footer (old dialog text over an idle prompt is not a dialog). Matching
+    ignores whitespace, so the TUI's own wrapping and its "│ " prefix on
+    wrapped lines do not matter;
+  - Enter after a paste is pressed only when the free-text row shows the
+    start of the pasted text.
 
 The key sequences are the ones proven on Claude Code 2.1.353 and Codex
 0.179.0. What was not proven is refused as `unsupported`: more than 8
@@ -68,7 +80,7 @@ import subprocess
 import sys
 import time
 
-TOKENS = ("sent", "busy", "not_on_screen", "question_changed", "session_restart_in_progress",
+TOKENS = ("sent", "partly_sent", "busy", "not_on_screen", "question_changed", "session_restart_in_progress",
           "agent_session_absent", "unsupported", "failed")
 
 LOCK_DIR = os.environ.get("KYBER_JOBS_LOCK_DIR") or "/persist/var/lock"
@@ -79,11 +91,11 @@ PASTE_HELPER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kyber-
 
 # The foreground command tmux reports for the pane (#{pane_current_command}).
 # Claude Code: "claude" was observed on 2.1.353; "node" is the npm-installed
-# CLI. Codex: NOT yet observed on a real agent. @openai/codex is a node
-# launcher that starts a native binary, so "node" and "codex" are the
-# expected names, and a name starting "codex-" covers the native binary's
-# platform-suffixed file name. Adjust here, or per pod with
-# KYBER_ANSWER_HARNESS_COMMANDS (comma-separated exact names), once observed.
+# CLI. Codex: "codex" was observed on a real agent (0.179.0). @openai/codex
+# is a node launcher that starts a native binary, so "node" is accepted too,
+# and a name starting "codex-" covers the native binary's platform-suffixed
+# file name. Adjust here, or per pod with KYBER_ANSWER_HARNESS_COMMANDS
+# (comma-separated exact names).
 HARNESS_COMMANDS = {
     "claude-code": ("claude", "node"),
     "codex": ("codex", "node"),
@@ -113,22 +125,30 @@ SETTLE = 0.3 * SCALE          # after a key group, before the first re-capture
 POLL = 0.15 * SCALE           # between captures while waiting for a redraw
 FIRST_LOOK = 1.0 * SCALE      # how long the first screen may take to match
 REDRAW = 3.0 * SCALE          # how long a screen may take to match after keys
-TOTAL = 22.0                  # the whole run; the control plane allows 25 s
+# The whole run after the input lock is held (LOCK_WAIT, 2 s, comes first).
+# The control plane's exec timeout is 40 s (pendingAnswerExecTimeout).
+TOTAL = 22.0
 TMUX_TIMEOUT = 5.0
 
 CURSORS = "❯›"
-ROW_RE = re.compile(r"\A([" + CURSORS + r"])?\s*([1-9])\.(?:\s+(.*))?\Z")
+ROW_RE = re.compile(r"\A\s*(?:([" + CURSORS + r"])\s*)?([1-9])\.(?:\s+(.*))?\Z")
 BOX_RE = re.compile(r"\A\[(.)\]\s*(.*)\Z")
 TICKED = "✔✓xX×"
 SUBMIT_RE = re.compile(r"\A([" + CURSORS + r"])?\s*Submit\Z")
-COUNTER_RE = re.compile(r"\A[0-9]+of[0-9]+")
+COUNTER_RE = re.compile(r"\A[0-9]+of[0-9]+\Z")
 
+# A dialog's footer, whitespace removed: where it starts, and the whole of it
+# (it may wrap over a few lines in a narrow pane). Nothing follows it.
 CLAUDE_FOOTER_START = "↑/↓tonavigate"
-CLAUDE_FOOTER_MARK = "esctocancel"
+CLAUDE_FOOTER_RE = re.compile(r"\A↑/↓tonavigate.{0,80}esctocancel\Z")
 CLAUDE_FREE_ROW = "Typesomethingelse"
 CODEX_FOOTER_START = "entersubmit"
+CODEX_FOOTER_RE = re.compile(r"\Aentersubmit.{0,40}mainprompt(?:shift\+←.{0,24}question)?\Z")
 CODEX_MARKER = "•Queuedfollow-upinputs"
 CODEX_FREE_ROW = "Other"
+FOOTER_MAX_LINES = 4
+# How much of the pasted text's first line the free-text row must show.
+PASTE_SHOWN_MIN = 12
 
 
 class Stop(Exception):
@@ -321,7 +341,9 @@ class Pane:
         self.runtime = runtime
         self.question_id = question_id
         self.deadline = time.monotonic() + TOTAL
-        self.sent = False  # whether any key or paste has gone to the pane
+        # Whether a key that changes a dialog (or a paste) has gone to the
+        # pane. A run that then stops short reports `partly_sent`.
+        self.sent = False
         allowed = os.environ.get("KYBER_ANSWER_HARNESS_COMMANDS", "")
         self.commands = tuple(name for name in (part.strip() for part in allowed.split(",")) if name)
         self.prefixes = () if self.commands else HARNESS_COMMAND_PREFIXES[runtime]
@@ -382,8 +404,11 @@ class Pane:
                 raise Stop("not_on_screen")
             time.sleep(POLL)
 
-    def key(self, name):
-        self.sent = True
+    def key(self, name, changes=True):
+        """Send one key. changes is False only for a key that cannot alter a
+        dialog: Codex's switch between its main view and its answer screen."""
+        if changes:
+            self.sent = True  # before the call: a tmux that times out may still have sent it
         tmux("send-keys", "-t", self.target, name)
         time.sleep(SETTLE)
 
@@ -441,38 +466,64 @@ class Dialog:
         return at[0] if len(at) == 1 else None
 
 
-def read_dialog(lines, footer_start, footer_mark, above, rows, multi):
+def row_of(raw):
+    """(number column, cursor, digit, text) when the raw captured line is a
+    numbered row, else None. The column is where the digit stands: the rows
+    of one dialog share it, while a description or wrapped text under a row
+    is indented further, so such a line that happens to start "2. " is not
+    taken for row 2. A border character counts as the space it occupies."""
+    line = raw.rstrip()
+    if line.endswith("│"):
+        line = line[:-1].rstrip()
+    lead = len(line) - len(line.lstrip())
+    if line[lead:lead + 1] == "│":
+        line = line[:lead] + " " + line[lead + 1:]
+    match = ROW_RE.match(line)
+    if not match:
+        return None
+    return match.start(2), bool(match.group(1)), match.group(2), match.group(3) or ""
+
+
+def read_dialog(lines, footer_start, footer_re, above, rows, multi):
     """The dialog on screen, or None.
 
-    The footer is the LAST line that starts with footer_start; footer_mark
-    must follow within its (possibly wrapped) text. Above it, rows numbered
-    1..rows must appear in order, each on its own line; other lines belong
-    to the row over them (a description, a wrapped label, pasted text). The
-    text over row 1 is checked by above(squashed text of the lines before
-    it). For multiSelect every row carries a checkbox and the last line
-    before the footer is the Submit row.
+    The footer starts on the LAST line that starts with footer_start. It and
+    the lines after it, up to the last non-blank line of the screen, must be
+    exactly the footer (footer_re, whitespace removed): a dialog is the last
+    thing on the screen, so dialog text with an idle prompt, a survey or a
+    composer under it is old text, not a dialog. Above it, rows numbered
+    1..rows must appear in order, each on its own line and in row 1's
+    column; other lines belong to the row over them (a description, a
+    wrapped label, pasted text). The text over row 1 is checked by
+    above(the lines before it). For multiSelect every row carries a checkbox
+    and the last line before the footer is the Submit row.
     """
     cleaned = [clean(line) for line in lines]
+    end = len(cleaned)
+    while end and not cleaned[end - 1]:
+        end -= 1
     footer = None
-    for n in range(len(cleaned) - 1, -1, -1):
+    for n in range(end - 1, max(-1, end - 1 - FOOTER_MAX_LINES), -1):
         if squash(cleaned[n]).startswith(footer_start):
             footer = n
             break
-    if footer is None or footer_mark not in squash("".join(cleaned[footer:footer + 4])):
+    if footer is None or not all(cleaned[footer:end]) or not footer_re.match(squash("".join(cleaned[footer:end]))):
         return None
+    parsed = [row_of(line) for line in lines[:footer]]
     for first in range(footer - 1, -1, -1):
-        match = ROW_RE.match(cleaned[first])
-        if not match or match.group(2) != "1":
+        row = parsed[first]
+        if row is None or row[2] != "1":
             continue
         if not above(cleaned[max(0, first - 80):first]):
             continue
-        found = [Row(bool(match.group(1)), match.group(3) or "")]
-        for line in cleaned[first + 1:footer]:
-            match = ROW_RE.match(line)
-            if match and len(found) < rows and int(match.group(2)) == len(found) + 1:
-                found.append(Row(bool(match.group(1)), match.group(3) or ""))
+        column = row[0]
+        found = [Row(row[1], row[3])]
+        for n in range(first + 1, footer):
+            row = parsed[n]
+            if row is not None and row[0] == column and len(found) < rows and int(row[2]) == len(found) + 1:
+                found.append(Row(row[1], row[3]))
             else:
-                found[-1].more.append(line)
+                found[-1].more.append(cleaned[n])
         if len(found) != rows:
             continue
         submit_cursor = False
@@ -508,25 +559,28 @@ def labels_match(dialog, question):
 
 
 def claude_dialog(lines, question):
-    return read_dialog(lines, CLAUDE_FOOTER_START, CLAUDE_FOOTER_MARK,
+    return read_dialog(lines, CLAUDE_FOOTER_START, CLAUDE_FOOTER_RE,
                        lambda before: squash("".join(before)).endswith(question.text), question.rows, question.multi)
 
 
 def codex_above(question):
     def above(before):
         """Between the "Queued follow-up inputs" line and row 1 there is only
-        the question, after an "N of M" counter when several are queued."""
+        the question, after an "N of M" counter on a line of its own when
+        several are queued."""
         for n in range(len(before) - 1, -1, -1):
             if squash(before[n]) == CODEX_MARKER:
-                between = squash("".join(before[n + 1:]))
-                return between == question.text or (
-                    COUNTER_RE.match(between) is not None and COUNTER_RE.sub("", between, count=1) == question.text)
+                between = [squash(line) for line in before[n + 1:]]
+                between = [line for line in between if line]
+                if "".join(between) == question.text:
+                    return True
+                return bool(between) and COUNTER_RE.match(between[0]) is not None and "".join(between[1:]) == question.text
         return False
     return above
 
 
 def codex_dialog(lines, question):
-    return read_dialog(lines, CODEX_FOOTER_START, CODEX_FOOTER_START, codex_above(question), question.rows, False)
+    return read_dialog(lines, CODEX_FOOTER_START, CODEX_FOOTER_RE, codex_above(question), question.rows, False)
 
 
 def asked(read, question, free_row):
@@ -555,17 +609,29 @@ def focused(read, question):
 
 
 def pasted(read, question, free_row):
-    """Check: the free-text row holds typed text and the cursor is on it."""
+    """Check: the cursor is on the free-text row and the row shows the
+    pasted text, so Enter submits that text and nothing else.
+
+    The row must start with the answer, whitespace aside. A TUI may wrap the
+    text, cut it short or show only the first line of several, so what is
+    required is the part both have: at least the first PASTE_SHOWN_MIN
+    non-space characters of the answer's first line, or all of that line when
+    it is shorter. The row still carrying its own label is not the answer
+    (unless the answer is that very label)."""
     typed = squash(question.answer_text)
+    need = min(PASTE_SHOWN_MIN, len(squash(question.answer_text.split("\n", 1)[0])))
 
     def check(lines):
         dialog = focused(read, question)(lines)
         if dialog is None:
             return None
         shown = dialog.rows[-1].all()
-        if not shown or (shown == free_row and typed != free_row):
+        if shown == free_row and typed != free_row:
             return None
-        return dialog
+        same = 0
+        while same < len(shown) and same < len(typed) and shown[same] == typed[same]:
+            same += 1
+        return dialog if same >= need else None
     return check
 
 
@@ -574,7 +640,7 @@ def pasted(read, question, free_row):
 
 def claude_submit_screen(lines):
     """The review screen after the last of several questions."""
-    dialog = read_dialog(lines, CLAUDE_FOOTER_START, CLAUDE_FOOTER_MARK, lambda before: True, 2, False)
+    dialog = read_dialog(lines, CLAUDE_FOOTER_START, CLAUDE_FOOTER_RE, lambda before: True, 2, False)
     if dialog is None or dialog.rows[0].all() != "Submitanswers" or dialog.rows[1].all() != "Cancel":
         return None
     return dialog
@@ -587,7 +653,11 @@ def ticks(dialog, question):
 def claude_multi(pane, question):
     """multiSelect: toggle only the rows that differ, type the text into the
     free row last (while the cursor is in it digits are text), walk Down to
-    Submit, confirm the whole state, Enter."""
+    Submit, confirm the whole state, Enter.
+
+    Seen on a real Claude Code 2.1.353 agent: the free row's digit TICKS
+    that row and leaves the cursor where it was; a bracketed paste then types
+    into the free row and moves the cursor onto it."""
     wanted = sorted(question.options)
     untouched = asked(claude_dialog, question, CLAUDE_FREE_ROW)
     dialog = pane.guard(untouched, FIRST_LOOK)
@@ -611,9 +681,17 @@ def claude_multi(pane, question):
             return seen if seen.rows[-1].all() == CLAUDE_FREE_ROW and not seen.rows[-1].ticked else None
         return seen if seen.rows[-1].ticked and pasted(claude_dialog, question, CLAUDE_FREE_ROW)(lines) else None
 
+    def free_ticked(lines):
+        """After the free row's digit: that row ticked and still carrying its
+        label, the options as wanted, the cursor on any row."""
+        seen = claude_dialog(lines, question)
+        if seen is None or not labels_match(seen, question) or ticks(seen, question) != wanted:
+            return None
+        return seen if seen.rows[-1].ticked and seen.rows[-1].all() == CLAUDE_FREE_ROW else None
+
     if question.answer_text is not None:
         pane.key(str(question.rows))
-        pane.guard(focused(claude_dialog, question), REDRAW)
+        pane.guard(free_ticked, REDRAW)
         pane.paste(question.answer_text)
         dialog = pane.guard(state, REDRAW)
     else:
@@ -667,15 +745,23 @@ def claude_code(pane, questions):
 # ---------------------------------------------------------------------- Codex
 
 
-def codex_main_view_shows(lines, question):
-    """Whether the main view lists this pending question: a "? <question>"
-    line followed by one "• <label>" line per option."""
-    cleaned = [clean(line) for line in lines]
-    want = "?" + question.text + "".join("•" + label for label in question.labels)
-    for n, line in enumerate(cleaned):
-        if line.startswith("? ") and squash("".join(cleaned[n:n + 60])).startswith(want):
-            return True
-    return None
+def codex_marker_shown(lines):
+    """Whether the answer screen's "Queued follow-up inputs" line is shown."""
+    return any(squash(clean(line)) == CODEX_MARKER for line in lines)
+
+
+def codex_main_view(lines):
+    """Whether this is Codex's ordinary view, from which Shift+Left opens the
+    answer screen: no answer screen, and either the composer row ("›" in the
+    first column) with the "? for shortcuts" footer line, or a "Working ("
+    status line. The pending question itself need not be visible: it scrolls
+    out of the view as the turn goes on."""
+    if codex_marker_shown(lines):
+        return False
+    composer = any(line.startswith("›") for line in lines)
+    shortcuts = any("?forshortcuts" in squash(line) for line in lines)
+    working = any(squash(clean(line)).startswith("•Working(") for line in lines)
+    return (composer and shortcuts) or working
 
 
 def codex(pane, questions):
@@ -685,17 +771,22 @@ def codex(pane, questions):
     def start(lines):
         if untouched(lines) is not None:
             return "answer screen"
-        return "main view" if codex_main_view_shows(lines, first) else None
+        return "main view" if codex_main_view(lines) else None
 
     if pane.guard(start, FIRST_LOOK) == "main view":
-        # Shift+Left opens the answer screen, and only from a main view that
-        # shows the pending question: anywhere else it is a different key.
-        pane.key("S-Left")
+        # The control plane has just read that this question is pending, so
+        # from the ordinary view Shift+Left is tried once, whether or not the
+        # question is still in view. It is never sent to any other screen.
+        pane.key("S-Left", changes=False)
         try:
             pane.guard(untouched, REDRAW)
         except Stop as stop:
+            # Back out only from an answer screen (one that shows another
+            # question); anywhere else Shift+Right is a key nobody asked for.
             if stop.token == "not_on_screen":
-                tmux("send-keys", "-t", pane.target, "S-Right", check=False)
+                shown = tmux("capture-pane", "-p", "-t", pane.target, check=False)
+                if shown is not None and codex_marker_shown(shown.split("\n")):
+                    tmux("send-keys", "-t", pane.target, "S-Right", check=False)
             raise
     wait = FIRST_LOOK
     for question in questions:
@@ -729,7 +820,13 @@ def run(argv):
         if runtime == "claude-code" and not claude_question_file(question_id):
             raise Stop("question_changed")
         pane = Pane(runtime, question_id)
-        (claude_code if runtime == "claude-code" else codex)(pane, questions)
+        try:
+            (claude_code if runtime == "claude-code" else codex)(pane, questions)
+        except BaseException:
+            if pane.sent:
+                # Whatever stopped the run, part of the answer is in the dialog.
+                raise Stop("partly_sent") from None
+            raise
         return "sent"
     finally:
         os.close(lock)

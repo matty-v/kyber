@@ -144,8 +144,11 @@ Seeing an agent's question and answering it are separate permissions.
 console also needs `agents:exec` on that Agent. A key with `transcripts:read`
 alone sees the question and its options, and is told "This key cannot answer."
 when it tries. A key with `agents:exec` alone can answer through the API but
-is not shown the question. Kyber does not keep the answer text: it is not in
-logs, security history or any response.
+is not shown the question. The control plane does not keep the answer text:
+it is not in its logs, security history or any response. The answer does
+become part of the agent's own session and transcript, like anything typed
+in its terminal, and is readable there by whoever can read that agent's
+transcripts.
 
 Configured terminal integrations require stable principal, tenant, credential
 ID and generation plus exact namespace/name targets. Wildcards are rejected.

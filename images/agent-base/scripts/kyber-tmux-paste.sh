@@ -41,9 +41,11 @@
 # here so `set -u` callers can read it unconditionally.
 KYBER_TMUX_PASTE_REASON=""
 
-# How long kyber_tmux_paste waits for the input lock. Longer than the
-# answerer's whole run (bounded below 25 s), so a prompt that arrives during
-# an answer is delivered after it instead of failing.
+# How long kyber_tmux_paste waits for the input lock, in seconds. Longer than
+# the answerer can hold it: its key sequence has a 22 s budget (TOTAL in
+# kyber-answer-question) plus at most one last tmux call of up to 5 s. So a
+# prompt that arrives during an answer is delivered after it instead of
+# failing. (The control plane gives the answerer's whole exec 40 s.)
 KYBER_TMUX_INPUT_LOCK_WAIT="${KYBER_TMUX_INPUT_LOCK_WAIT:-30}"
 
 # kyber_tmux_paste_stdin <target> <buffer-name>

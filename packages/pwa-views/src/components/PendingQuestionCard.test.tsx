@@ -30,6 +30,9 @@ const pending = (questions: Q[], id = 'toolu_1'): PendingQuestionState => ({
 const SENT: PendingAnswerOutcome = { kind: 'sent', message: 'Sent' }
 const FAILED: PendingAnswerOutcome = { kind: 'failed', message: 'That did not go through. Open the terminal.' }
 const UNCONFIRMED: PendingAnswerOutcome = { kind: 'unconfirmed', message: 'Could not confirm. Check the terminal.' }
+const PARTIAL: PendingAnswerOutcome = { kind: 'partial', message: 'Only part of the answer went through. Open the terminal.' }
+const BUSY: PendingAnswerOutcome = { kind: 'busy', message: 'The agent is busy. Try again in a moment.' }
+const UNSUPPORTED: PendingAnswerOutcome = { kind: 'unsupported', message: 'This kind of question can only be answered in the terminal.' }
 const CHANGED: PendingAnswerOutcome = { kind: 'changed', message: 'The question changed.' }
 const DENIED: PendingAnswerOutcome = { kind: 'denied', message: 'This key cannot answer.' }
 const TOO_OLD: PendingAnswerOutcome = { kind: 'too_old', message: 'This agent needs a newer version to answer from here.' }
@@ -64,6 +67,24 @@ describe('PendingQuestionCard', () => {
       // A touch target: at least 44px tall.
       expect(button.className).toContain('min-h-[44px]')
     }
+    // The buttons are a group named after the question, and the text box
+    // is described by the question's text.
+    const group = screen.getByRole('group', { name: 'Storage' })
+    expect(within(group).getAllByRole('button')).toHaveLength(2)
+    expect(boxes()[0]).toHaveAccessibleDescription('Which database should I use?')
+  })
+
+  it('names each group of options after its question: the header, or the text', () => {
+    state = pending([
+      { text: 'First question', options: [{ label: 'A' }, { label: 'B' }], multiSelect: false },
+      { text: 'Second question', header: 'Scope', options: [{ label: 'C' }], multiSelect: true },
+    ])
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    expect(within(screen.getByRole('group', { name: 'First question' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['A', 'B'])
+    expect(within(screen.getByRole('group', { name: 'Scope' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['C'])
+    expect(boxes()[0]).toHaveAccessibleName('Type an answer to question 1')
+    expect(boxes()[0]).toHaveAccessibleDescription('First question')
+    expect(boxes()[1]).toHaveAccessibleDescription('Second question')
   })
 
   it('shows every question of one call, in order, each with its own options and its own text box', () => {
@@ -197,6 +218,9 @@ describe('answering one single-select question', () => {
   it.each<[string, PendingAnswerOutcome, boolean]>([
     ['it did not go through', FAILED, true],
     ['it could not be confirmed', UNCONFIRMED, true],
+    ['only part of it went through', PARTIAL, true],
+    ['the agent is busy', BUSY, true],
+    ['the question cannot be answered from here', UNSUPPORTED, false],
     ['the question changed', CHANGED, true],
     ['the key cannot answer', DENIED, false],
     ['the agent is too old', TOO_OLD, false],
@@ -370,6 +394,66 @@ describe('what is kept and what is reset', () => {
     expect(send()).toBeEnabled()
     fireEvent.click(send())
     expect(sends[1].body).toEqual({ id: 'toolu_1', answers: [{ index: 1, text: 'Grace' }] })
+  })
+
+  it.each<[string, PendingAnswerOutcome]>([
+    ['went through in part', PARTIAL],
+    ['did not go through', FAILED],
+    ['could not be confirmed', UNCONFIRMED],
+  ])('still says an answer %s after the list under one id shrinks', async (_name, outcome) => {
+    const first: Q = { index: 0, text: 'Which colour?', options: [{ label: 'Teal' }], multiSelect: false }
+    const second: Q = { index: 1, text: 'Which name?', options: [{ label: 'Ada' }], multiSelect: false }
+    state = pending([first, second])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Teal'))
+    fireEvent.click(option('Ada'))
+    fireEvent.click(send())
+    await settle(outcome)
+
+    // Codex took the first answer and then the run stopped.
+    state = pending([second])
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.getByRole('status')).toHaveTextContent(outcome.message)
+    // The option chosen for the question that is left is still chosen, and
+    // Send sends it: no second tap.
+    expect(option('Ada')).toHaveAttribute('aria-pressed', 'true')
+    expect(send()).toBeEnabled()
+    fireEvent.click(send())
+    expect(sends[1].body).toEqual({ id: 'toolu_1', answers: [{ index: 1, option: 0 }] })
+    expect(screen.getByRole('status')).toHaveTextContent('Sending…')
+  })
+
+  it('says so when the list shrank while the answer was being sent', async () => {
+    const first: Q = { index: 0, text: 'Which colour?', options: [{ label: 'Teal' }], multiSelect: false }
+    const second: Q = { index: 1, text: 'Which name?', options: [{ label: 'Ada' }], multiSelect: false }
+    state = pending([first, second])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Teal'))
+    fireEvent.click(option('Ada'))
+    fireEvent.click(send())
+    state = pending([second])
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    await settle(PARTIAL)
+    expect(screen.getByRole('status')).toHaveTextContent('Only part of the answer went through. Open the terminal.')
+    expect(send()).toBeEnabled()
+  })
+
+  it('sends an option chosen before the list shrank to one question with Send, after Sent', async () => {
+    const first: Q = { index: 0, text: 'Which colour?', options: [{ label: 'Teal' }], multiSelect: false }
+    const second: Q = { index: 1, text: 'Which name?', options: [{ label: 'Ada' }, { label: 'Grace' }], multiSelect: false }
+    state = pending([first, second])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('Teal'))
+    fireEvent.click(option('Grace'))
+    fireEvent.click(send())
+    await settle(SENT)
+    state = pending([second])
+    rerender(<PendingQuestionCard agentName="alice" enabled />)
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    expect(option('Grace')).toHaveAttribute('aria-pressed', 'true')
+    expect(send()).toBeEnabled()
+    fireEvent.click(send())
+    expect(sends[1].body).toEqual({ id: 'toolu_1', answers: [{ index: 1, option: 1 }] })
   })
 
   it('goes when the stream reports no question', async () => {
