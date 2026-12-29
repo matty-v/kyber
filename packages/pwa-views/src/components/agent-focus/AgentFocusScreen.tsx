@@ -10,8 +10,8 @@ import type { Agent } from '../../lib/types'
 // padding, the header row, the terminal's own toolbar, the Actions button and
 // some slack for the goal line. With the app shell shown, its top bar and
 // bottom tabs come on top.
-const RESERVED_BARE = 216
-const RESERVED_WITH_SHELL = 344
+const RESERVED_BARE = 262
+const RESERVED_WITH_SHELL = 390
 const MIN_TERMINAL = 200
 const MAX_TERMINAL = 720
 
@@ -50,24 +50,24 @@ export function AgentFocusScreen({
   dock: ReactNode
 }) {
   return (
-    <div data-testid="agent-focus" className="-my-2 flex min-w-0 flex-col gap-3">
-      <div className="flex min-w-0 items-center gap-2">
-        {onBack && (
-          <button
-            type="button"
-            aria-label="Back to agents"
-            onClick={onBack}
-            className="-ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </button>
-        )}
-        <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} size="sm" />
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-          <h1 className="max-w-full truncate text-base font-bold leading-tight text-text-primary">{agent.id}</h1>
-          {activityEligible(agent) ? <AgentActivityBadge agent={agent} /> : <StatusBadge phase={agent.phase} className="shrink-0" />}
+    <div data-testid="agent-focus" className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 items-center gap-3">
+          {onBack && (
+            <button
+              type="button"
+              aria-label="Back to agents"
+              onClick={onBack}
+              className="-ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+          )}
+          <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} size="md" />
+          <h1 className="min-w-0 flex-1 truncate text-lg font-bold leading-tight text-text-primary">{agent.id}</h1>
+          {modelChip && <span className="flex shrink-0">{modelChip}</span>}
         </div>
-        {modelChip && <span className="flex shrink-0">{modelChip}</span>}
+        <div className="flex min-w-0 items-center">{activityEligible(agent) ? <AgentActivityBadge agent={agent} /> : <StatusBadge phase={agent.phase} className="shrink-0" />}</div>
       </div>
       {notices}
       {terminal}
