@@ -123,6 +123,11 @@ REDRAW_MAX = 2.0 * SCALE
 # "… · esc to int…"), so a cut hint is accepted. Only when the resize did not
 # take: at full size the hint is never cut.
 NARROW_COLUMNS = 80
+# A working harness can show no hint for a moment (seen on Codex 0.179.0
+# between steps of a turn), so `not_working` is the answer only after the
+# screen has been looked at again over this long.
+RELOOK_POLL = 0.4 * SCALE
+RELOOK_MAX = 2.4 * SCALE
 LOCK_WAIT = 2.0 * SCALE       # for the input lock, then `busy`
 SETTLE = 0.3 * SCALE          # after the paste, before Enter
 TMUX_TIMEOUT = 5.0
@@ -525,8 +530,15 @@ def run(argv):
                 time.sleep(SETTLE)
                 pane.key("Enter")
                 return "sent"
-            if not (claude_working if runtime == "claude-code" else codex_working)(lines, width < NARROW_COLUMNS):
-                raise Stop("not_working")
+            working = claude_working if runtime == "claude-code" else codex_working
+            until = time.monotonic() + RELOOK_MAX
+            while not working(lines, width < NARROW_COLUMNS):
+                if time.monotonic() >= until:
+                    raise Stop("not_working")
+                time.sleep(RELOOK_POLL)
+                lines = pane.capture()
+                if dialog_open(runtime, lines):
+                    raise Stop("dialog_open")
             pane.key("Escape")
             return "interrupted"
         finally:

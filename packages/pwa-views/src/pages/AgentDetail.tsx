@@ -784,8 +784,9 @@ export function AgentDetail() {
     interrupting.current = true
     const outcome = await interruptAgent()
     interrupting.current = false
-    if (outcome.kind === 'ok') toast.success(`Interrupt sent to ${name}.`)
-    else if (outcome.kind === 'warning') toast.warning(outcome.message)
+    // Success says nothing: the terminal shows the turn stop.
+    if (outcome.kind === 'ok') return
+    if (outcome.kind === 'warning') toast.warning(outcome.message)
     else toast.error(outcome.message)
   }
 

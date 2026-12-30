@@ -430,7 +430,7 @@ describe('phone agent screen — interrupt', () => {
     expect(input.interrupts[0].agent).toBe('lando')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await act(async () => input.interrupts[0].settle({ kind: 'ok', message: '' }))
-    expect(toasts.success).toHaveBeenCalledWith('Interrupt sent to lando.')
+    expect(toasts.success).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
