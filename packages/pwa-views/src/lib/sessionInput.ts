@@ -79,5 +79,5 @@ export function sessionInputFailed(error: unknown, agentName: string, action: 'm
   if (status === 501) {
     return { kind: 'error', message: message ? `${agentName} needs an update before it can take messages.` : `${agentName} needs an update before it can be interrupted from here.` }
   }
-  return { kind: 'error', message: message ? 'That did not go through. Open the terminal.' : `${agentName} could not be interrupted. Open the terminal.` }
+  return { kind: 'error', message: message ? 'That may not have gone through. Check the terminal before sending it again.' : `${agentName} could not be interrupted. Open the terminal.` }
 }

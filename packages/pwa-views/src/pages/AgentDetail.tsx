@@ -613,8 +613,10 @@ export function AgentDetail() {
   // phone screen the question card takes the box's place while the agent is
   // asking, and the draft has to be there when the box comes back. It
   // belongs to the agent it was typed for and is never shown for another.
-  const [messageDraft, setMessageDraft] = useState({ agent: name, text: '' })
-  const messageText = messageDraft.agent === name ? messageDraft.text : ''
+  // Drafts per agent: this page instance is reused across agents, and a send
+  // finishing late for one agent must not touch another agent's draft.
+  const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({})
+  const messageText = messageDrafts[name] ?? ''
   const interruptAgent = useInterruptAgent(name)
   const interrupting = useRef(false)
   // Bumped when the session is restarted so the phone terminal re-attaches:
@@ -858,7 +860,7 @@ export function AgentDetail() {
   // The message box and "Interrupt current turn": a running agent whose
   // runtime takes typed input from here.
   const canSendInput = sessionInputAvailable(agent.phase, agent.runtimeCapabilities)
-  const setMessageText = (text: string) => setMessageDraft({ agent: name, text })
+  const setMessageText = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }))
 
   const signIn = agentSignInEntry(agent)
   const modelChip = canSelectModel ? (
@@ -1036,7 +1038,7 @@ export function AgentDetail() {
                   {answered.summary ? `✓ Answered: ${answered.summary}` : '✓ Answered'}
                 </p>
               )}
-              {canSendInput && <AgentMessageBox agentName={name} value={messageText} onChange={setMessageText} variant="docked" />}
+              {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} variant="docked" />}
               <Button
                 variant="secondary"
                 size="lg"
@@ -1141,7 +1143,7 @@ export function AgentDetail() {
           {blockers}
           <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} />
           <AgentTerminalPeek agentName={name} hasPod={Boolean(agent.status.podName)} goal={agent.goal} />
-          {canSendInput && <AgentMessageBox agentName={name} value={messageText} onChange={setMessageText} />}
+          {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} />}
           <TokenUsageCard data={tokenUsage.data} isLoading={tokenUsage.isLoading} />
           <Card>
             <h2 className="mb-3 text-sm font-semibold text-text-primary">Live pod resources</h2>
