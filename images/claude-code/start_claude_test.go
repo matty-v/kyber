@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -3858,4 +3859,114 @@ func TestStartClaude_RecordsCredentialDecision(t *testing.T) {
 			t.Fatalf("unexpected decision log:\n%s", log)
 		}
 	})
+}
+
+// ---- Permission mode (MAT-263) ----
+
+func permissionModeEnv(t *testing.T, version string, extra ...string) (home string, env []string) {
+	t.Helper()
+	home = t.TempDir()
+	stub := stubInstallEnvDir(t, filepath.Join(home, "npm.log"), 0, filepath.Join(home, "sudo.log"), version)
+	env = append([]string{
+		"PATH=" + stub + ":" + testPATH(),
+		"KYBER_HARNESS_INSTALLER=" + filepath.Join(stub, "kyber-harness-install"),
+		"KYBER_REQUESTED_CC_VERSION=" + version,
+		"KYBER_RUNTIME_DEFAULT_VERSION=" + version,
+		"KYBER_AUTO_MODE_SETTINGS=" + filepath.Join(home, "run", "auto-mode.json"),
+	}, extra...)
+	return home, env
+}
+
+// With no permission mode set, the launch is exactly what it was before the
+// setting existed, and no auto-mode settings file is written.
+func TestStartClaudePermissionModeDefaultIsUnchanged(t *testing.T) {
+	home, env := permissionModeEnv(t, "2.1.358")
+	out := bootPrepRunInHome(t, home, env...)
+	if !strings.Contains(out, "CLAUDE_ARGS=--dangerously-skip-permissions") {
+		t.Fatalf("default launch changed: %s", out)
+	}
+	if strings.Contains(out, "--permission-mode") || strings.Contains(out, "--settings") {
+		t.Fatalf("default launch carries auto-mode arguments: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "run", "auto-mode.json")); !os.IsNotExist(err) {
+		t.Fatalf("auto-mode settings written for the default mode (err=%v)", err)
+	}
+}
+
+// "auto" replaces --dangerously-skip-permissions (never adds to it) and
+// passes a Kyber-owned settings file that keeps an unattended session from
+// waiting on a prompt and records each block. The agent's own settings.json
+// carries none of it.
+func TestStartClaudePermissionModeAuto(t *testing.T) {
+	home, env := permissionModeEnv(t, "2.1.358", "KYBER_PERMISSION_MODE=auto",
+		"KYBER_TEST_PERMISSION_DENIED_HELPER=/opt/test/denied-helper")
+	out := bootPrepRunInHome(t, home, env...)
+	settingsPath := filepath.Join(home, "run", "auto-mode.json")
+	if !strings.Contains(out, "CLAUDE_ARGS=--permission-mode auto --settings "+settingsPath) {
+		t.Fatalf("auto launch arguments missing: %s", out)
+	}
+	if strings.Contains(out, "--dangerously-skip-permissions") {
+		t.Fatalf("auto mode still skips permissions: %s", out)
+	}
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Permissions struct {
+			DenyInsteadOfPrompting bool   `json:"denyInsteadOfPrompting"`
+			DefaultMode            string `json:"defaultMode"`
+		} `json:"permissions"`
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatalf("settings are not JSON: %v\n%s", err, data)
+	}
+	if !settings.Permissions.DenyInsteadOfPrompting {
+		t.Errorf("denyInsteadOfPrompting is not set: %s", data)
+	}
+	denied := settings.Hooks["PermissionDenied"]
+	if len(settings.Hooks) != 1 || len(denied) != 1 || len(denied[0].Hooks) != 1 ||
+		denied[0].Hooks[0].Type != "command" || !strings.Contains(denied[0].Hooks[0].Command, "/opt/test/denied-helper") {
+		t.Errorf("PermissionDenied hook not registered as expected: %s", data)
+	}
+	if own, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); err == nil &&
+		(strings.Contains(string(own), "PermissionDenied") || strings.Contains(string(own), "denyInsteadOfPrompting")) {
+		t.Errorf("auto-mode settings leaked into the agent's own settings.json: %s", own)
+	}
+}
+
+// An agent asked to run reviewed never falls back to running unreviewed: a
+// harness too old for the unattended settings, or a mode Kyber does not know,
+// stops the start with the configuration exit code instead.
+func TestStartClaudePermissionModeFailsClosed(t *testing.T) {
+	for _, tc := range []struct{ name, version, mode, want string }{
+		{"harness too old", "2.1.119", "auto", "needs Claude Code 2.1.319 or later"},
+		{"unknown mode", "2.1.358", "bypassPermissions", "Unknown permission mode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, env := permissionModeEnv(t, tc.version, "KYBER_PERMISSION_MODE="+tc.mode)
+			installer := filepath.Join(home, "test-installer")
+			if err := os.WriteFile(installer, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			env = append([]string{"HOME=" + home, "KYBER_BOOTPREP_DRY_RUN=1", "ANTHROPIC_API_KEY=test-key"}, env...)
+			out, err := runScript(t, env)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 43 {
+				t.Fatalf("want exit 43, got %v\n%s", err, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Fatalf("missing %q in: %s", tc.want, out)
+			}
+			if strings.Contains(string(out), "CLAUDE_ARGS=") {
+				t.Fatalf("start went on to build launch arguments: %s", out)
+			}
+		})
+	}
 }

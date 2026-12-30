@@ -186,6 +186,10 @@ const AnnotationArchiveHold = "kyber.io/archive-hold"
 // prior intent) or the operator's (leave it).
 const AnnotationArchivePaused = "kyber.io/archive-paused"
 
+// PermissionModeAuto is the spec.permissionMode value that runs the harness in
+// its reviewed (auto) permission mode. Empty means the runtime's default.
+const PermissionModeAuto = "auto"
+
 // AnnotationPassiveConfigGeneration identifies a config-only edit that must not
 // grant a Failed Agent a fresh restart budget. Explicit lifecycle verbs clear it.
 const AnnotationPassiveConfigGeneration = "kyber.io/passive-config-generation"
@@ -875,6 +879,16 @@ type AgentSpec struct {
 	// +kubebuilder:validation:Pattern=`^$|^[a-z][a-z0-9_-]{0,31}$`
 	// +kubebuilder:validation:MaxLength=32
 	Effort string `json:"effort,omitempty"`
+
+	// PermissionMode selects how the harness decides whether an action the
+	// agent takes may run. Empty keeps the runtime's launch default, in which
+	// nothing is reviewed (Claude Code: --dangerously-skip-permissions).
+	// "auto" starts Claude Code in its auto permission mode: a classifier
+	// reviews risky actions and blocks the ones nobody asked for. Only a
+	// runtime that declares the auto-permission-mode feature accepts it.
+	// +optional
+	// +kubebuilder:validation:Enum="";auto
+	PermissionMode string `json:"permissionMode,omitempty"`
 
 	// RuntimeVersion is the requested Claude Code CLI version for this
 	// agent. Optional: when empty, the controller resolves the fleet

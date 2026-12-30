@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.96.0
+
+- Permission mode on an agent's General tab, under Reasoning effort, for runtimes that declare `auto-permission-mode` (Claude Code): shows whether the agent skips permission checks or runs in auto mode, and switches between the two after a confirmation that says what changes and that a running agent restarts (MAT-263). New `AgentPermissionModeSettings` component, `setAgentPermissionMode()` on the API client, `permissionMode` on `Agent` and `CreateAgentRequest`.
+
 ## 0.95.0
 
 - Phone agent screen. Below the `sm` breakpoint, `agents/:name` is now one focused screen for the agent: a header (back arrow, avatar, name, state pill, model chip), the live read-only terminal, and one full-width **Actions** button. While the agent is asking a question, the "<agent> is asking" card takes the button's place, docked under the terminal with each choice a full-width button and the text box beside Send; once an answer goes through, "✓ Answered: <choice or text>" shows for about eight seconds and the button is back. A blocked agent shows why above the terminal (scheduling failure, sign-in cards, runtime mismatch cards). The terminal's height is measured once when the screen opens and does not follow the question card, the keyboard or the address bar, because a terminal resize reaches the agent's real tmux window; it re-attaches after a session restart or a new pod. Phone-or-not is decided once per mount (`usePhoneLayout`; false where `matchMedia` is missing). The full console is unchanged and is every section route: on a phone its Overview is `agents/:name/overview`, the section menu's Overview goes there, and its header back arrow returns to the focused screen. From `sm` up the page is as before.

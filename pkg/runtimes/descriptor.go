@@ -54,6 +54,13 @@ const (
 	// no subscription, and an agent with no reading is simply absent from
 	// GET /api/v1/usage/limits, never shown as zero.
 	SubscriptionLimits Feature = "subscription-limits"
+	// AutoPermissionMode declares that the runtime honours
+	// Agent.spec.permissionMode "auto": its harness has a mode in which a
+	// reviewer checks risky actions, and the start script can run it with
+	// nobody at the terminal (MAT-263). A runtime that does not declare it
+	// ignores the field, so the API refuses to write it there rather than
+	// letting an operator believe an unreviewed agent is reviewed.
+	AutoPermissionMode Feature = "auto-permission-mode"
 )
 
 var runtimeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)

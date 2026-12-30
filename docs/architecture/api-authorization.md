@@ -85,6 +85,9 @@ Reasoning-effort lookup and `set-effort` delegate only to exact-Agent
 `lifecycle:write` callers; creation-time lookup remains administrator-only.
 Effort mutation requires durable audit admission and cannot be performed through
 generic PATCH. See [reasoning effort](../operator/reasoning-effort.md).
+`set-permission-mode` follows the same rule: exact-Agent `lifecycle:write`,
+durable audit admission, and no generic PATCH. See
+[permission mode](../operator/permission-mode.md).
 
 `metrics:read` grants only the explicitly listed fleet metric reads in that
 boundary. Task, request, capability, archive and usage routers retain their

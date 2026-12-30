@@ -93,6 +93,12 @@ func (s *Server) handleSwitchRuntime(w http.ResponseWriter, r *http.Request, nam
 		writeJSONError(w, http.StatusConflict, "lifecycle_pending", "agent has a pending lifecycle action; wait for it to settle before switching")
 		return
 	}
+	// Carrying "auto" to a runtime that ignores it would leave an operator
+	// believing an unreviewed agent is reviewed.
+	if msg := validatePermissionMode(req.Runtime, agent.Spec.PermissionMode); msg != "" {
+		writeJSONErrorWithField(w, http.StatusBadRequest, "VALIDATION_ERROR", msg+"; reset this agent's permission mode before switching", "runtime")
+		return
+	}
 	authType := req.AuthType
 	if authType == "" {
 		authType = agent.Spec.Secrets.AuthType

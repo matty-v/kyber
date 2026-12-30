@@ -328,6 +328,10 @@ func (a *ClaudeCodeAdapter) EnvVars(agent *kyberv1.Agent) []corev1.EnvVar {
 	if agent.Spec.Effort != "" {
 		vars = append(vars, corev1.EnvVar{Name: "KYBER_REASONING_EFFORT", Value: agent.Spec.Effort})
 	}
+	// Empty is not passed: start-claude.sh then keeps its default launch.
+	if agent.Spec.PermissionMode != "" {
+		vars = append(vars, corev1.EnvVar{Name: "KYBER_PERMISSION_MODE", Value: agent.Spec.PermissionMode})
+	}
 	return vars
 }
 

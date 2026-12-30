@@ -599,6 +599,9 @@ export function createApiClient(cluster: Cluster) {
       request<ReasoningEffortOptions>('GET', `/api/v1/agents/${encodeURIComponent(name)}/effort-options`),
     setAgentEffort: (name: string, effort: string): Promise<Agent> =>
       request<Agent>('POST', `/api/v1/agents/${encodeURIComponent(name)}/set-effort`, { effort }),
+    // '' resets to the runtime's default (no action is reviewed).
+    setAgentPermissionMode: (name: string, permissionMode: string): Promise<Agent> =>
+      request<Agent>('POST', `/api/v1/agents/${encodeURIComponent(name)}/set-permission-mode`, { permissionMode }),
 
     setAgentModel: (name: string, model: string): Promise<Agent> => {
       const req: SetModelRequest = { model }
