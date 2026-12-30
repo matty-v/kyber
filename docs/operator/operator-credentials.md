@@ -127,7 +127,9 @@ ordinary authentication continues during reporting failure.
 Terminal access is explicit. `agents:exec` permits terminal modes and commands,
 and answering the question an agent is asking
 (`POST /api/v1/agents/{name}/pending-question/answer`, which types the answer
-into the agent's terminal), only on exact `agentResources`; `machines:exec` uses a separate
+into the agent's terminal), sending the agent a message
+(`POST /api/v1/agents/{name}/message`) and interrupting the turn it is working
+on (`POST /api/v1/agents/{name}/interrupt`), only on exact `agentResources`; `machines:exec` uses a separate
 `machineResources` list. An Agent grant does not grant a Machine terminal,
 and a Machine grant does not grant the Agent terminal API. Lifecycle and task
 permissions do not imply either. The installation administrator retains both.

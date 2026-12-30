@@ -36,16 +36,20 @@ function show(agent: Partial<Agent> = {}) {
 describe('AgentActionsSheet', () => {
   it('offers a running agent the five rows, Restart pod last, apart and red', () => {
     const { sheet, rows } = show()
-    expect(rows()).toEqual(['Sign in again', 'Secrets', 'Restart session', 'Full console — everything else', 'Restart pod'])
+    expect(rows()).toEqual(['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
     const restartPod = within(sheet).getByRole('button', { name: 'Restart pod' })
     expect(restartPod.className).toContain('text-danger')
     expect(restartPod.closest('ul')?.className).toContain('border-t')
     expect(restartPod.closest('ul')).not.toBe(within(sheet).getByRole('button', { name: 'Secrets' }).closest('ul'))
     for (const b of within(sheet).getAllByRole('button')) expect(b.className).toContain('min-h-[48px]')
+    // Rows that act and rows that open a screen look different, and all carry an icon.
+    const kinds = Object.fromEntries(within(sheet).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('data-kind')]))
+    expect(kinds).toEqual({ 'Restart session': 'action', 'Restart pod': 'action', 'Sign in again': 'link', Secrets: 'link', 'Full console — everything else': 'link' })
+    for (const b of within(sheet).getAllByRole('button')) expect(b.querySelector('svg')).not.toBeNull()
   })
 
   it.each<[AgentPhase, string[]]>([
-    ['Running', ['Sign in again', 'Secrets', 'Restart session', 'Full console — everything else', 'Restart pod']],
+    ['Running', ['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod']],
     ['Starting', ['Sign in again', 'Secrets', 'Full console — everything else']],
     ['Stopped', ['Start', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod']],
     ['Failed', ['Start', 'Sign in again', 'Secrets', 'Full console — everything else']],
@@ -98,13 +102,13 @@ describe('AgentActionsSheet', () => {
 
   it('has no sign-in row for an agent on a custom inference endpoint', () => {
     const { rows } = show({ inference: { baseURL: 'https://llm.example.test/v1', api: 'openai', credentialSecret: 's', credentialKey: 'k' } } as Partial<Agent>)
-    expect(rows()).toEqual(['Secrets', 'Restart session', 'Full console — everything else', 'Restart pod'])
+    expect(rows()).toEqual(['Restart session', 'Secrets', 'Full console — everything else', 'Restart pod'])
   })
 
   it('says "Update API key" for an API-key agent, and still pauses through sign-in', async () => {
     const user = userEvent.setup()
     const { sheet, rows, onAction } = show({ authType: 'api-key', runtimeContract: contract('api-key') } as Partial<Agent>)
-    expect(rows()[0]).toBe('Update API key')
+    expect(rows()).toContain('Update API key')
     expect(rows()).not.toContain('Sign in again')
     await user.click(within(sheet).getByRole('button', { name: 'Update API key' }))
     expect(onAction).toHaveBeenCalledWith('sign-in')
@@ -113,6 +117,44 @@ describe('AgentActionsSheet', () => {
   it('has no sign-in row for a harness with no sign-in flow', () => {
     const { rows } = show({ runtimeContract: { ...contract('authorization-code'), authModes: [] } } as Partial<Agent>)
     expect(rows()).not.toContain('Sign in again')
+  })
+
+  describe('Interrupt (current turn)', () => {
+    const sessionInput = { 'session-restart': available, 'session-input': available }
+    function showWithInterrupt(agent: Partial<Agent> = {}) {
+      const handlers = { onClose: vi.fn(), onAction: vi.fn(), onInterrupt: vi.fn(), onOpenSecrets: vi.fn(), onOpenConsole: vi.fn() }
+      render(<AgentActionsSheet open agent={{ ...base, runtimeCapabilities: sessionInput, ...agent } as Agent} {...handlers} />)
+      const sheet = screen.getByRole('dialog', { name: 'Actions for han' })
+      const rows = () => within(sheet).getAllByRole('button').map((b) => b.textContent)
+      return { ...handlers, sheet, rows }
+    }
+
+    it('is the first row for a running agent whose runtime takes input', () => {
+      expect(showWithInterrupt().rows()).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+    })
+
+    it('goes straight to its own handler, not the confirm path', async () => {
+      const user = userEvent.setup()
+      const { sheet, onInterrupt, onAction } = showWithInterrupt()
+      await user.click(within(sheet).getByRole('button', { name: 'Interrupt' }))
+      expect(onInterrupt).toHaveBeenCalledTimes(1)
+      expect(onAction).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, Partial<Agent>]>([
+      ['the runtime does not report session-input', { runtimeCapabilities: { 'session-restart': available } }],
+      ['the runtime reports it unsupported', { runtimeCapabilities: { 'session-input': { supported: false, state: 'unavailable', reason: 'unsupported' } } }],
+      ['the state is unknown', { runtimeCapabilities: { 'session-input': unknown } }],
+      ['a control plane without discovery', { runtimeCapabilities: undefined }],
+      ['the agent is stopped', { phase: 'Stopped' }],
+      ['the agent needs sign-in', { phase: 'NeedsAuth' }],
+    ])('is hidden when %s', (_why, agent) => {
+      expect(showWithInterrupt(agent).rows()).not.toContain('Interrupt')
+    })
+
+    it('is hidden when the page gives no interrupt handler', () => {
+      expect(show({ runtimeCapabilities: sessionInput }).rows()).not.toContain('Interrupt')
+    })
   })
 
   it('renders nothing while closed', () => {

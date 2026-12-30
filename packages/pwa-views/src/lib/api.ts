@@ -5,6 +5,7 @@ import { recordActivityReceipt } from './activity'
 
 import { readJsonLines, SubagentRequestError, type SubagentStreamOpen } from './subagents'
 import type {
+  AgentMessageRequest,
   PendingQuestionAnswerRequest,
   PendingQuestionAnswerResponse,
   PendingQuestionStreamLine,
@@ -516,6 +517,24 @@ export function createApiClient(cluster: Cluster) {
         `/api/v1/agents/${encodeURIComponent(name)}/pending-question/answer`,
         body,
       ),
+
+    // sendAgentMessage types the operator's message into the agent's harness
+    // as a new prompt (POST /message). 204 means it was pasted and Enter was
+    // pressed. Everything else throws KyberAPIError with the route's code
+    // (dialog_open, busy, agent_not_running, session_restart_in_progress,
+    // agent_session_absent, unsupported, runtime_image_too_old, failed).
+    // Needs agents:exec. Nothing is retried: a message is typed once.
+    sendAgentMessage: (name: string, text: string): Promise<void> => {
+      const body: AgentMessageRequest = { text }
+      return request<void>('POST', `/api/v1/agents/${encodeURIComponent(name)}/message`, body)
+    },
+
+    // interruptAgent presses Escape in the agent's harness when its screen
+    // shows a turn in progress (POST /interrupt, no body). 204 means the key
+    // was sent; 409 not_working means there was nothing to interrupt and no
+    // key was sent. The other codes are sendAgentMessage's. Needs agents:exec.
+    interruptAgent: (name: string): Promise<void> =>
+      request<void>('POST', `/api/v1/agents/${encodeURIComponent(name)}/interrupt`),
 
     // forceNeedsAuthAgent drops a wedged agent to NeedsAuth (deleting any live
     // pod) so it can be re-authorized from scratch (#395).

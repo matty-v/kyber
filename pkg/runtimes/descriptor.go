@@ -61,6 +61,18 @@ const (
 	// ignores the field, so the API refuses to write it there rather than
 	// letting an operator believe an unreviewed agent is reviewed.
 	AutoPermissionMode Feature = "auto-permission-mode"
+	// SessionInput declares that Kyber can type into the runtime's live
+	// session on an operator's word: send it a message
+	// (POST /api/v1/agents/{name}/message) and interrupt the turn it is
+	// working on (POST /api/v1/agents/{name}/interrupt), through the in-pod
+	// script kyber-session-input. Declare it only after proving on a real
+	// agent of that runtime how a pasted message is taken idle and mid-turn,
+	// what its screen shows while a turn runs, and what a single Escape does
+	// then: the script sends Escape only when the runtime's own status area
+	// says a turn is running. A runtime that does not declare it is refused
+	// with 422, and the console shows neither the message box nor the
+	// interrupt action.
+	SessionInput Feature = "session-input"
 )
 
 var runtimeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)

@@ -125,6 +125,50 @@ provider interface: Claude Code's usage report and Codex's app-server
 The transport and storage are described in
 [status-pipeline.md](status-pipeline.md#subscription-limits-mat-237).
 
+`session-input` declares that Kyber can type into the harness's live session
+on an operator's word: send it a message (`POST /api/v1/agents/{name}/message`)
+and interrupt the turn it is working on
+(`POST /api/v1/agents/{name}/interrupt`), through the in-pod script
+`kyber-session-input`. Claude Code and Codex declare it. Hermes does not: its
+keys were not tested.
+
+- Qualification: a runtime may declare the feature only after these were
+  observed on a real agent of that runtime, and the script was taught its
+  screen: how a bracketed paste followed by Enter is taken when the harness
+  is idle and during a turn; what its screen shows, and where, while a turn
+  runs; what a single Escape does then and when the harness is idle; and
+  which of its screens take the keyboard away from the composer. Observed on
+  Claude Code 2.1.353 and Codex 0.179.0 (2026-12-30): idle, both take the
+  message as a new prompt; mid-turn, Claude Code queues it until the turn
+  ends and Codex takes it into the running turn; Escape mid-turn interrupts
+  both ("Interrupted · What should Claude do instead?", "Conversation
+  interrupted") and leaves background shells running; Escape on an idle Codex,
+  pressed twice, opens its history view; both print `esc to interrupt` in
+  their status area only while working.
+- Availability (HC-09): the feature needs no boot evidence. It is `available`
+  while a declaring agent is Running with a usable runtime, and `unavailable`
+  with reason `unsupported` for a runtime that does not declare it. The
+  console shows the message box and "Interrupt" only when the
+  agent's `runtimeCapabilities` reports it available; a control plane that
+  does not report the key has no such routes, so a missing key hides both.
+- Failure behavior (HC-10): a request for an agent whose runtime does not
+  declare the feature is refused with 422 and nothing is typed. An agent
+  whose image predates the script answers `501 runtime_image_too_old` until
+  it restarts onto a current image. A dialog that owns the keyboard refuses
+  both operations (`409 dialog_open`), and an interrupt is refused unless the
+  harness's own status area says a turn is running (`409 not_working`):
+  Escape is never typed blind. A message is not confirmed beyond "the keys
+  were sent"; whether it started a turn, was queued or joined the running
+  turn is the harness's behavior, listed above.
+- Relation to cancellation: the descriptor's `Cancellation` stays
+  `notify_only`. Interrupt is an operator pressing Escape, guarded by the
+  on-screen check; it is not task cancellation and yields no acknowledgment.
+  See the note dated 2026-12-30 in
+  [the cancellation design](../design/2026-08-30-cooperative-task-cancellation.md).
+
+The route, the script and what is never stored are described in
+[log-retention.md](log-retention.md#sending-a-message-and-interrupting-a-turn).
+
 Out-of-interface obligations include Docker image/default-version metadata,
 start scripts and watchdog behavior, startup prompt/identity loading, managed
 MCP configuration, cron and receipt hooks, credential reporters, usage/model

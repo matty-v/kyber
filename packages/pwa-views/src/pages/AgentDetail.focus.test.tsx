@@ -14,7 +14,14 @@ import type { Agent } from '../lib/types'
 import type { PendingQuestionState } from '../hooks/usePendingQuestion'
 import type { PendingAnswerOutcome } from '../lib/pendingQuestion'
 
-const { forceAuth, startAgent, restartAgent, restartSession, setAgentModel, idleMutation, agentModels, terminal, question } = vi.hoisted(() => ({
+const { forceAuth, startAgent, restartAgent, restartSession, setAgentModel, idleMutation, agentModels, terminal, question, input, toasts } = vi.hoisted(() => ({
+  // The message box and the interrupt: what was asked for, and each request
+  // held until the test settles it.
+  input: {
+    messages: [] as { agent: string; text: string; settle: (outcome: unknown) => void }[],
+    interrupts: [] as { agent: string; settle: (outcome: unknown) => void }[],
+  },
+  toasts: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
   forceAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   startAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
   restartAgent: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
@@ -90,6 +97,12 @@ vi.mock('../hooks/usePendingQuestion', () => ({
   },
   useAnswerPendingQuestion: () => () => new Promise((settle) => { question.settle = settle }),
 }))
+
+vi.mock('../hooks/useSessionInput', () => ({
+  useSendAgentMessage: (agent: string) => (text: string) => new Promise((settle) => { input.messages.push({ agent, text, settle }) }),
+  useInterruptAgent: (agent: string) => () => new Promise((settle) => { input.interrupts.push({ agent, settle }) }),
+}))
+vi.mock('sonner', async (original) => ({ ...(await original<typeof import('sonner')>()), toast: toasts }))
 
 import * as useAPIModule from '../hooks/useAPI'
 import { AgentDetail } from './AgentDetail'
@@ -168,6 +181,8 @@ beforeEach(() => {
   question.state = { status: 'none' }
   question.calls.length = 0
   question.settle = undefined
+  input.messages.length = 0
+  input.interrupts.length = 0
   agentModels.mockReturnValue({ data: undefined, isLoading: false, isError: false })
   restartSession.mutateAsync.mockResolvedValue(undefined)
   forceAuth.mutateAsync.mockResolvedValue(undefined)
@@ -322,6 +337,144 @@ describe('phone agent screen — the question', () => {
   })
 })
 
+// A running agent whose runtime takes a message and an interrupt.
+const available = { supported: true, state: 'available', reason: 'supported' } as const
+const takesInput: Agent = { ...running, runtimeCapabilities: { 'session-restart': available, 'session-input': available } }
+const messageBox = () => screen.getByRole('textbox', { name: 'Message lando' }) as HTMLTextAreaElement
+
+describe('phone agent screen — the message box', () => {
+  it('sits in the dock above the Actions button, full width, with Send beneath it once there is text', () => {
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    const dock = screen.getByTestId('agent-focus-dock')
+    const box = within(dock).getByRole('textbox', { name: 'Message lando' })
+    expect(box).toHaveAttribute('placeholder', 'Message lando…')
+    expect(box.className).toContain('w-full')
+    expect(within(dock).queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    expect(box.compareDocumentPosition(actionsButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.change(box, { target: { value: 'hello' } })
+    const send = within(dock).getByRole('button', { name: 'Send' })
+    expect(send.className).toContain('w-full')
+    expect(box.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(send.compareDocumentPosition(actionsButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('sends the message, clears the box and shows no success text', async () => {
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    fireEvent.change(messageBox(), { target: { value: 'Reply with only: KIWI' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(input.messages).toHaveLength(1)
+    expect(input.messages[0]).toMatchObject({ agent: 'lando', text: 'Reply with only: KIWI' })
+    await act(async () => input.messages[0].settle({ kind: 'ok', message: '' }))
+    expect(messageBox().value).toBe('')
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/sent/i)).not.toBeInTheDocument()
+    expect(toasts.success).not.toHaveBeenCalled()
+  })
+
+  it('keeps the text and says why when the agent has a dialog open', async () => {
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    fireEvent.change(messageBox(), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await act(async () => input.messages[0].settle({ kind: 'warning', message: 'lando has a dialog open in its terminal. Answer it first.' }))
+    expect(messageBox().value).toBe('hello')
+    expect(screen.getByText('lando has a dialog open in its terminal. Answer it first.')).toBeInTheDocument()
+  })
+
+  it('keeps the draft while the question card takes the box\'s place', () => {
+    useAgentReturns(takesInput)
+    const { rerender } = render(<Page url="/agents/lando" />)
+    fireEvent.change(messageBox(), { target: { value: 'half typed' } })
+    question.state = asking
+    rerender(<Page url="/agents/lando" />)
+    expect(screen.queryByRole('textbox', { name: 'Message lando' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'lando is asking' })).toBeInTheDocument()
+    question.state = { status: 'none' }
+    rerender(<Page url="/agents/lando" />)
+    expect(messageBox().value).toBe('half typed')
+  })
+
+  it.each<[string, Agent]>([
+    ['the runtime does not report session-input', { ...running, runtimeCapabilities: { 'session-restart': available } }],
+    ['a control plane without capability discovery', running],
+    ['the runtime reports it unsupported', { ...running, runtime: 'hermes', runtimeCapabilities: { 'session-input': { supported: false, state: 'unavailable', reason: 'unsupported' } } }],
+    ['the agent is not running', { ...takesInput, phase: 'Stopped', status: {} as Agent['status'], runtimeCapabilities: { 'session-input': { supported: true, state: 'unavailable', reason: 'agent_not_running' } } }],
+  ])('is not shown when %s, and neither is the interrupt row', async (_why, agent) => {
+    const user = userEvent.setup()
+    useAgentReturns(agent)
+    render(<Page url="/agents/lando" />)
+    expect(screen.queryByTestId('agent-message-box')).not.toBeInTheDocument()
+    await user.click(actionsButton())
+    expect(within(screen.getByRole('dialog', { name: 'Actions for lando' })).queryByRole('button', { name: 'Interrupt' })).not.toBeInTheDocument()
+  })
+
+  it('reserves room for the box so it does not cover the terminal\'s last lines', () => {
+    // 844 px with the app shell: 390 reserved before the box, 52 for the box.
+    expect(focusTerminalHeight(844, false)).toBe(844 - 390 - 52)
+    expect(focusTerminalHeight(844, true)).toBe(844 - 262 - 52)
+  })
+})
+
+describe('phone agent screen — interrupt', () => {
+  it('is the first row of the sheet and acts at once: the sheet closes and no confirm opens', async () => {
+    const user = userEvent.setup()
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
+    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+    await user.click(within(sheet).getByRole('button', { name: 'Interrupt' }))
+    expect(input.interrupts).toHaveLength(1)
+    expect(input.interrupts[0].agent).toBe('lando')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await act(async () => input.interrupts[0].settle({ kind: 'ok', message: '' }))
+    expect(toasts.success).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says in plain words when the agent was not working', async () => {
+    const user = userEvent.setup()
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    await user.click(screen.getByRole('button', { name: 'Interrupt' }))
+    await act(async () => input.interrupts[0].settle({ kind: 'warning', message: 'lando is not working on anything right now.' }))
+    expect(toasts.warning).toHaveBeenCalledWith('lando is not working on anything right now.')
+    expect(toasts.success).not.toHaveBeenCalled()
+  })
+
+  it('says when the agent needs an update', async () => {
+    const user = userEvent.setup()
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    await user.click(screen.getByRole('button', { name: 'Interrupt' }))
+    await act(async () => input.interrupts[0].settle({ kind: 'error', message: 'lando needs an update before it can be interrupted from here.' }))
+    expect(toasts.error).toHaveBeenCalledWith('lando needs an update before it can be interrupted from here.')
+  })
+})
+
+describe('the desktop Overview — the message box', () => {
+  it('sits directly under the terminal with Send beside it', () => {
+    phoneViewport(false)
+    useAgentReturns(takesInput)
+    render(<Page url="/agents/lando" />)
+    const peek = screen.getByTestId('agent-terminal-peek')
+    const form = screen.getByTestId('agent-message-box')
+    expect(peek.nextElementSibling).toBe(form)
+    expect(messageBox().parentElement!.className).toContain('flex-row')
+    expect(within(form).getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it('is not shown for an agent whose runtime does not take input', () => {
+    phoneViewport(false)
+    render(<Page url="/agents/lando" />)
+    expect(screen.queryByTestId('agent-message-box')).not.toBeInTheDocument()
+  })
+})
+
 describe('phone agent screen — a blocked agent', () => {
   it('shows the sign-in card above the terminal, and still offers Actions', () => {
     useAgentReturns({ ...running, phase: 'NeedsAuth', status: {} as Agent['status'], blockedReason: 'The OAuth credential expired.' })
@@ -375,7 +528,7 @@ describe('phone agent screen — sheets', () => {
     expect(terminal.mounts).toBe(1)
     await user.click(actionsButton())
     const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
-    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Sign in again', 'Secrets', 'Restart session', 'Full console — everything else', 'Restart pod'])
+    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
     await user.click(within(sheet).getByRole('button', { name: 'Restart session' }))
     const dialogs = await screen.findAllByRole('dialog')
     expect(dialogs).toHaveLength(1)

@@ -4,14 +4,17 @@ import { AgentActivityBadge } from '../AgentActivityBadge'
 import { AgentAvatar } from '../AgentAvatar'
 import { StatusBadge } from '../StatusBadge'
 import { activityEligible } from '../../lib/activity'
+import { AGENT_MESSAGE_BOX_PX } from '../../lib/sessionInput'
 import type { Agent } from '../../lib/types'
 
 // Space the phone screen needs around the terminal, in CSS pixels: the page
-// padding, the header row, the terminal's own toolbar, the Actions button and
-// some slack for the goal line. With the app shell shown, its top bar and
-// bottom tabs come on top.
-const RESERVED_BARE = 262
-const RESERVED_WITH_SHELL = 390
+// padding, the header row, the terminal's own toolbar, the message box, the
+// Actions button and some slack for the goal line. With the app shell shown,
+// its top bar and bottom tabs come on top. The message box is counted at its
+// empty height (AGENT_MESSAGE_BOX_PX) whether or not this agent has one: the
+// height is measured once at mount, before the agent is known.
+const RESERVED_BARE = 262 + AGENT_MESSAGE_BOX_PX
+const RESERVED_WITH_SHELL = 390 + AGENT_MESSAGE_BOX_PX
 const MIN_TERMINAL = 200
 const MAX_TERMINAL = 720
 
@@ -46,7 +49,7 @@ export function AgentFocusScreen({
   /** Why the agent is blocked: scheduling failure, sign-in cards, mismatch cards. */
   notices?: ReactNode
   terminal: ReactNode
-  /** The question card while the agent is asking, else the Actions button. */
+  /** The question card while the agent is asking, else the message box and the Actions button. */
   dock: ReactNode
 }) {
   return (

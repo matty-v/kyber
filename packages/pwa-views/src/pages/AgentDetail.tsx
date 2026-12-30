@@ -3,12 +3,13 @@ import { AgentPermissionModeSettings } from '../components/PermissionMode'
 import { agentAuth, agentContract, agentOffersSubscriptionUsage, supportsModelSelection } from '../lib/runtime-contract'
 import { codexOpenRouterEvidence, isOpenRouterInference } from '../lib/openrouter-inference'
 import { useContext, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { ClusterContext } from '../lib/cluster-context'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePrefixedPath } from '../lib/route-prefix'
 import { usePhoneLayout } from '../lib/usePhoneLayout'
 import { useChromeless } from '../lib/chromeless'
-import { AlertTriangle, ArrowLeft, ArrowLeftRight, Play, Square, RotateCcw, KeyRound, Cpu, Trash2, MoreHorizontal, Minimize2, ScrollText, Wrench } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowLeftRight, Play, Square, RotateCcw, KeyRound, Cpu, Trash2, MoreHorizontal, Minimize2, OctagonX, ScrollText, Wrench } from 'lucide-react'
 import {
   useAgent,
   useStartAgent,
@@ -48,6 +49,8 @@ import { Card } from '../components/Card'
 import { DiskExportCard } from '../components/DiskExportCard'
 import { AgentDiskControl } from '../components/AgentDiskControl'
 import { PendingQuestionCard } from '../components/PendingQuestionCard'
+import { AgentMessageBox } from '../components/AgentMessageBox'
+import { useInterruptAgent } from '../hooks/useSessionInput'
 import { RestoreStatusCard } from '../components/RestoreStatusCard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ModelSheet, agentModelLabel } from '../components/ModelSheet'
@@ -83,6 +86,7 @@ import {
   isLifecycleKind,
   lifecycleActionEndpoint,
   lifecycleItemsInMore,
+  sessionInputAvailable,
   sessionItemsInMore,
 } from '../lib/design/agent-actions'
 import { AuthorizationCodeFields } from '../components/AuthorizationCodeFields'
@@ -606,6 +610,16 @@ export function AgentDetail() {
   // The last answer that went through, shown briefly. Display only: a new
   // object per answer so the same answer twice restarts the timer.
   const [answered, setAnswered] = useState<{ summary: string } | null>(null)
+  // The message being typed to the agent. Held here, not in the box: on the
+  // phone screen the question card takes the box's place while the agent is
+  // asking, and the draft has to be there when the box comes back. It
+  // belongs to the agent it was typed for and is never shown for another.
+  // Drafts per agent: this page instance is reused across agents, and a send
+  // finishing late for one agent must not touch another agent's draft.
+  const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({})
+  const messageText = messageDrafts[name] ?? ''
+  const interruptAgent = useInterruptAgent(name)
+  const interrupting = useRef(false)
   // Bumped when the session is restarted so the phone terminal re-attaches:
   // an attach never reconnects by itself.
   const [sessionEpoch, setSessionEpoch] = useState(0)
@@ -764,6 +778,19 @@ export function AgentDetail() {
     }
   }
 
+  // Interrupting has no confirm step: stopping the turn now is the point of
+  // it, and the server presses nothing unless the agent is working.
+  async function interruptTurn() {
+    if (interrupting.current) return
+    interrupting.current = true
+    const outcome = await interruptAgent()
+    interrupting.current = false
+    // Success says nothing: the terminal shows the turn stop.
+    if (outcome.kind === 'ok') return
+    if (outcome.kind === 'warning') toast.warning(outcome.message)
+    else toast.error(outcome.message)
+  }
+
   // The model sheet confirms in the sheet and hands over the chosen model.
   async function applyModel(model: string) {
     const actionScope = authScope.current
@@ -831,6 +858,11 @@ export function AgentDetail() {
   const sessionActions = sessionItemsInMore(agent.phase, agent.runtimeCapabilities)
   const hasAgentActions = sessionActions.length > 0
   const hasPodActions = lifecycleItemsInMore(agent.phase).length > 0
+
+  // The message box and "Interrupt": a running agent whose
+  // runtime takes typed input from here.
+  const canSendInput = sessionInputAvailable(agent.phase, agent.runtimeCapabilities)
+  const setMessageText = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }))
 
   const signIn = agentSignInEntry(agent)
   const modelChip = canSelectModel ? (
@@ -989,8 +1021,8 @@ export function AgentDetail() {
       }
       dock={
         // The card owns the question stream, so it also says what to show
-        // while nothing is asked: the Actions button, and for a few seconds
-        // after an answer, what was answered.
+        // while nothing is asked: the message box, the Actions button, and
+        // for a few seconds after an answer, what was answered.
         <PendingQuestionCard
           agentName={name}
           enabled={agent.phase === 'Running'}
@@ -1008,6 +1040,7 @@ export function AgentDetail() {
                   {answered.summary ? `✓ Answered: ${answered.summary}` : '✓ Answered'}
                 </p>
               )}
+              {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} variant="docked" />}
               <Button
                 variant="secondary"
                 size="lg"
@@ -1070,22 +1103,28 @@ export function AgentDetail() {
                   conditional on its section having items — a header with
                   nothing under it reads as a bug, and on non-Running phases
                   the agent-actions section is legitimately empty. */}
-              {hasAgentActions && (
+              {(hasAgentActions || canSendInput) && (
                 <>
                   <DropdownMenuLabel>Agent actions</DropdownMenuLabel>
+                  {canSendInput && (
+                    <DropdownMenuItem onSelect={() => { void interruptTurn() }}>
+                      <OctagonX className="h-3.5 w-3.5" />
+                      Interrupt
+                    </DropdownMenuItem>
+                  )}
                   <SessionMenuItems phase={agent.phase} capabilities={agent.runtimeCapabilities} onSelect={setPending} />
                 </>
               )}
               {hasPodActions && (
                 <>
-                  {hasAgentActions && <DropdownMenuSeparator />}
+                  {(hasAgentActions || canSendInput) && <DropdownMenuSeparator />}
                   <DropdownMenuLabel>Pod actions</DropdownMenuLabel>
                   <LifecycleItems phase={agent.phase} onSelect={setPending} />
                 </>
               )}
               {canSwitchRuntime(agent.phase) && (
                 <>
-                  {(hasAgentActions || hasPodActions) && <DropdownMenuSeparator />}
+                  {(hasAgentActions || canSendInput || hasPodActions) && <DropdownMenuSeparator />}
                   <DropdownMenuLabel>Configuration</DropdownMenuLabel>
                   <DropdownMenuItem onSelect={() => { setTargetRuntime(''); setTargetAuthType(''); setPending('switch-runtime') }}>
                     <ArrowLeftRight className="h-3.5 w-3.5" />
@@ -1111,6 +1150,7 @@ export function AgentDetail() {
           {blockers}
           <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} />
           <AgentTerminalPeek agentName={name} hasPod={Boolean(agent.status.podName)} goal={agent.goal} />
+          {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} />}
           <TokenUsageCard data={tokenUsage.data} isLoading={tokenUsage.isLoading} />
           <Card>
             <h2 className="mb-3 text-sm font-semibold text-text-primary">Live pod resources</h2>
@@ -1309,6 +1349,7 @@ export function AgentDetail() {
           agent={agent}
           onClose={() => setActionsOpen(false)}
           onAction={(kind) => { setActionsOpen(false); setPending(kind) }}
+          onInterrupt={() => { setActionsOpen(false); void interruptTurn() }}
           onOpenSecrets={() => { setActionsOpen(false); navigate(prefixed(`/agents/${name}/secrets`)) }}
           onOpenConsole={() => { setActionsOpen(false); navigate(prefixed(`/agents/${name}/overview`)) }}
         />

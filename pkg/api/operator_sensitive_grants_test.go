@@ -99,6 +99,15 @@ func TestSensitiveGrantsDenyBeforeBackendReads(t *testing.T) {
 			{"other pending-question subpaths stay closed", "agents:exec", "POST", "/api/v1/agents/alpha/pending-question/answers"},
 			{"the answer route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/pending-question/answer/x"},
 			{"the pending question is not a write", "transcripts:read", "POST", "/api/v1/agents/alpha/pending-question"},
+			{"lifecycle does not grant sending a message", "lifecycle:write", "POST", "/api/v1/agents/alpha/message"},
+			{"lifecycle does not grant an interrupt", "lifecycle:write", "POST", "/api/v1/agents/alpha/interrupt"},
+			{"reading transcripts does not grant sending a message", "transcripts:read", "POST", "/api/v1/agents/alpha/message"},
+			{"a message cannot cross Agent", "agents:exec", "POST", "/api/v1/agents/beta/message"},
+			{"an interrupt cannot cross Agent", "agents:exec", "POST", "/api/v1/agents/beta/interrupt"},
+			{"the message route is a POST only", "agents:exec", "GET", "/api/v1/agents/alpha/message"},
+			{"the interrupt route is a POST only", "agents:exec", "GET", "/api/v1/agents/alpha/interrupt"},
+			{"the message route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/message/x"},
+			{"the interrupt route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/interrupt/x"},
 		} {
 			t.Run(tc.name+map[bool]string{false: " bearer", true: " cookie"}[browser], func(t *testing.T) {
 				// Any Kubernetes lookup would panic; denials must happen first, even with

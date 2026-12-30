@@ -76,7 +76,9 @@ logs and transcripts have separate always-enforced exact-resource grants. Termin
 `machines:exec` with the corresponding exact resource list; answering an
 agent's pending question (`POST …/pending-question/answer`) types into the
 agent's terminal and is delegated by `agents:exec` on the exact Agent, not by
-`transcripts:read`; handler guards run
+`transcripts:read`; sending an agent a message (`POST …/message`) and
+interrupting its current turn (`POST …/interrupt`) type into the same
+terminal and are delegated the same way, not by `lifecycle:write`; handler guards run
 before lookup and WebSocket upgrade, independent of the rollout flag. Agent lifecycle delegation requires both a
 lifecycle grant and an exact allowed Agent resource; confirmed Agent deletion
 requires `lifecycle:admin`. Generic Agent PATCH only delegates a sole

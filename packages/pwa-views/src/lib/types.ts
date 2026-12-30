@@ -2087,6 +2087,18 @@ export interface PendingQuestionAnswerResponse {
   result: PendingQuestionAnswerResult
 }
 
+// ---- Message and interrupt ----
+// Hand-written mirror of AgentMessageRequest in test/contract/openapi.yaml.
+// POST /api/v1/agents/{name}/message and POST /api/v1/agents/{name}/interrupt
+// both answer 204 with no body and need agents:exec; the agent's
+// runtimeCapabilities['session-input'] says whether its runtime takes them.
+
+/** Body of POST /api/v1/agents/{name}/message. */
+export interface AgentMessageRequest {
+  /** The operator's own words; at most 4000 bytes of UTF-8, not blank. */
+  text: string
+}
+
 export type PendingQuestionStreamEndReason =
   | 'max_duration'
   | 'pod_replaced'

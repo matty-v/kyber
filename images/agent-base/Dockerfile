@@ -54,8 +54,9 @@ COPY --chmod=0644 tmux.conf /etc/tmux.conf
 COPY --chmod=0755 scripts/kyber-job-dispatch /usr/local/bin/kyber-job-dispatch
 
 # Shared tmux delivery helper, sourced by kyber-job-dispatch and
-# kyber-compact-session and run (`bash … --stdin`) by kyber-answer-question.
-# Must land in the same directory as all three — they resolve it relative to
+# kyber-compact-session and run (`bash … --stdin`) by kyber-answer-question
+# and kyber-session-input.
+# Must land in the same directory as all four — they resolve it relative to
 # their own path. Not executable: it is a library.
 COPY --chmod=0644 scripts/kyber-tmux-paste.sh /usr/local/bin/kyber-tmux-paste.sh
 
@@ -70,6 +71,14 @@ COPY --chmod=0755 scripts/kyber-compact-session /usr/local/bin/kyber-compact-ses
 # kyber-tmux-paste.sh from its own directory for the paste; see
 # scripts/kyber-answer-question.
 COPY --chmod=0755 scripts/kyber-answer-question /usr/local/bin/kyber-answer-question
+
+# Operator message and interrupt — pastes the operator's message into the
+# harness's composer and presses Enter, or sends one Escape when the screen
+# shows a turn in progress. Exec'd by the control plane (the message on
+# stdin); Python 3 standard library only. Like the answerer it holds the
+# shared tmux input lock itself and runs kyber-tmux-paste.sh from its own
+# directory for the paste; see scripts/kyber-session-input.
+COPY --chmod=0755 scripts/kyber-session-input /usr/local/bin/kyber-session-input
 
 # Platform-owned Stop hook for scheduled jobs — clears the agent's context when
 # a job declared clearContextAfter, and releases the --exclusive agent-busy
