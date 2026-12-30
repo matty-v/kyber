@@ -3881,6 +3881,13 @@ func permissionModeEnv(t *testing.T, version string, extra ...string) (home stri
 // setting existed, and no auto-mode settings file is written.
 func TestStartClaudePermissionModeDefaultIsUnchanged(t *testing.T) {
 	home, env := permissionModeEnv(t, "2.1.358")
+	// A file left by an earlier auto-mode start is removed.
+	if err := os.MkdirAll(filepath.Join(home, "run"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "run", "auto-mode.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	out := bootPrepRunInHome(t, home, env...)
 	if !strings.Contains(out, "CLAUDE_ARGS=--dangerously-skip-permissions") {
 		t.Fatalf("default launch changed: %s", out)

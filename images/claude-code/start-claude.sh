@@ -1027,6 +1027,8 @@ if [ "${KYBER_BOOTPREP_DRY_RUN:-}" = "1" ]; then
 fi
 case "${KYBER_PERMISSION_MODE:-}" in
     "")
+        # Switched back: the file is not passed any more; do not leave it.
+        rm -f "$KYBER_AUTO_MODE_SETTINGS" 2>/dev/null || true
         ;;
     auto)
         _auto_client_version="$(claude --version 2>/dev/null | awk '{print $1; exit}' || true)"
