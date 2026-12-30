@@ -29,10 +29,16 @@ export function useSetAgentPermissionMode() {
 // Shown only for a runtime that declares the feature. An agent on any other
 // runtime has no reviewed mode in Kyber, and the API refuses to set one.
 export function AgentPermissionModeSettings({ agent }: { agent: Agent }) {
+  const offered = agentContract(agent)?.features.includes(AUTO_PERMISSION_MODE_FEATURE) ?? false
+  // The control (and its cluster hooks) mounts only where it applies.
+  if (!offered && !agent.permissionMode) return null
+  return <PermissionModeControl agent={agent} />
+}
+
+function PermissionModeControl({ agent }: { agent: Agent }) {
   const mutation = useSetAgentPermissionMode()
   const [confirming, setConfirming] = useState(false)
   const current = agent.permissionMode ?? ''
-  if (!(agentContract(agent)?.features.includes(AUTO_PERMISSION_MODE_FEATURE) ?? false) && !current) return null
   const next = current === 'auto' ? '' : 'auto'
   const running = !['Stopped', 'Failed', 'NeedsAuth'].includes(agent.phase)
   return <section aria-label="Permission mode" className="mt-4 border-t border-border-subtle pt-4 space-y-3">
