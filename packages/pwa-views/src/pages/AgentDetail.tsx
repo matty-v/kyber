@@ -8,7 +8,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { usePrefixedPath } from '../lib/route-prefix'
 import { usePhoneLayout } from '../lib/usePhoneLayout'
 import { useChromeless } from '../lib/chromeless'
-import { AlertTriangle, ArrowLeft, ArrowLeftRight, Play, Square, RotateCcw, KeyRound, Cpu, Trash2, MoreHorizontal, Minimize2, ScrollText, Wrench } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowLeftRight, Play, Square, RotateCcw, KeyRound, Cpu, Trash2, MoreHorizontal, Minimize2, OctagonX, ScrollText, Wrench } from 'lucide-react'
 import {
   useAgent,
   useStartAgent,
@@ -1105,7 +1105,12 @@ export function AgentDetail() {
               {(hasAgentActions || canSendInput) && (
                 <>
                   <DropdownMenuLabel>Agent actions</DropdownMenuLabel>
-                  {canSendInput && <DropdownMenuItem onSelect={() => { void interruptTurn() }}>Interrupt current turn</DropdownMenuItem>}
+                  {canSendInput && (
+                    <DropdownMenuItem onSelect={() => { void interruptTurn() }}>
+                      <OctagonX className="h-3.5 w-3.5" />
+                      Interrupt current turn
+                    </DropdownMenuItem>
+                  )}
                   <SessionMenuItems phase={agent.phase} capabilities={agent.runtimeCapabilities} onSelect={setPending} />
                 </>
               )}
