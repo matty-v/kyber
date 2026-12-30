@@ -50,7 +50,7 @@ func TestDescriptorDeclaresOnlyPreviewFeatures(t *testing.T) {
 			t.Errorf("descriptor does not support %q", feature)
 		}
 	}
-	for _, feature := range []runtimes.Feature{runtimes.JobTurnHooks, runtimes.TaskReceipts, runtimes.TaskTools, runtimes.RuntimeRepairFeature} {
+	for _, feature := range []runtimes.Feature{runtimes.JobTurnHooks, runtimes.TaskReceipts, runtimes.TaskTools, runtimes.RuntimeRepairFeature, runtimes.SessionInput} {
 		if d.Supports(feature) {
 			t.Errorf("descriptor advertises unimplemented feature %q", feature)
 		}

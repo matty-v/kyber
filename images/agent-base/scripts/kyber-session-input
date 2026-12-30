@@ -1,0 +1,480 @@
+#!/usr/bin/python3
+"""kyber-session-input: send the operator's message to the agent's harness, or
+interrupt the turn it is working on, through the harness's tmux pane.
+
+Exec'd by the control plane in the agent container as the kyber user:
+
+    kyber-session-input message   <claude-code|codex>     (the text on stdin)
+    kyber-session-input interrupt <claude-code|codex>     (no stdin)
+
+It prints exactly one token and a newline on stdout and exits 0:
+
+    sent                         message: the text was pasted and Enter pressed
+                                 (not: "the harness accepted it")
+    interrupted                  interrupt: one Escape was sent
+    not_working                  interrupt: the screen does not show a turn in
+                                 progress
+    dialog_open                  a dialog owns the keyboard (a question the
+                                 harness is asking, Codex's answer screen)
+    busy                         something else is typing into the pane
+    session_restart_in_progress  session.lock is held
+    agent_session_absent         no tmux session, or its one pane is not the
+                                 harness
+    unsupported                  a harness these keys were not proven on
+    failed                       malformed input, tmux failure
+
+Every token but `sent`, `interrupted` and `failed` means nothing was typed.
+(Leaving tmux copy-mode and the window resize do not count.) `failed` after
+the paste began can leave the text in the harness's editor without the Enter.
+
+PRIVACY. The message is the operator's own words to the agent. This program
+never writes any of it, or anything read off the screen, to stdout, stderr,
+an argv, the environment or a file. The text reaches tmux only on the stdin
+of the shared paste helper (kyber-tmux-paste.sh --stdin), which loads it into
+a tmux buffer. Stderr is closed at startup so not even a traceback can quote
+it.
+
+SAFETY. This is the one place Kyber types free text or a bare Escape into a
+harness on an operator's word, so:
+  - the input lock (tmux-input.lock, shared with kyber_tmux_paste and
+    kyber-answer-question) is held for the whole run. The paste goes through
+    the helper's `--stdin` entry, which takes no lock; the sourced
+    kyber_tmux_paste is never called from here (it takes the lock itself and
+    would wait on this process);
+  - the pane is resolved once (`=agent:` -> %id) and every later capture and
+    key targets that id; one window, one pane, not in a mode, and the
+    harness as the foreground command are required;
+  - the window is given a full-size screen for the run (a phone-sized
+    terminal peek leaves it 42x13, where Claude Code cuts its footer to
+    "esc to int…" and Codex drops its "Working (" line), and handed back
+    afterwards;
+  - nothing is typed while a dialog owns the keyboard: text would be typed
+    into the dialog, and Escape would cancel it;
+  - Escape is sent only when the harness's own status area says
+    "esc to interrupt". Seen on real agents (Claude Code 2.1.353, Codex
+    0.179.0): an idle Codex that gets Escape twice opens its history
+    ("rewind") view. The phrase in the conversation above the composer is
+    not a status: it is whatever the agent printed.
+
+A message is otherwise always sent, whatever the harness is doing. Seen on
+the same agents: idle, both take it as a new prompt; mid-turn, Claude Code
+queues it until the turn ends and Codex takes it into the running turn; a
+half-typed draft in the composer is merged with it.
+
+The helpers marked "as in kyber-answer-question" are copies: the two programs
+share no module, and the answerer's behaviour must not move when this one
+changes.
+"""
+import fcntl
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+
+TOKENS = ("sent", "interrupted", "not_working", "dialog_open", "busy", "session_restart_in_progress",
+          "agent_session_absent", "unsupported", "failed")
+
+LOCK_DIR = os.environ.get("KYBER_JOBS_LOCK_DIR") or "/persist/var/lock"
+INPUT_LOCK = os.path.join(LOCK_DIR, "tmux-input.lock")
+SESSION_LOCK = os.path.join(LOCK_DIR, "session.lock")
+TMUX_SESSION = os.environ.get("KYBER_JOBS_TMUX_SESSION") or "agent"
+PASTE_HELPER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kyber-tmux-paste.sh")
+
+# The foreground command tmux reports for the pane (#{pane_current_command}),
+# as in kyber-answer-question, and adjustable per pod through the same
+# variable, KYBER_ANSWER_HARNESS_COMMANDS (comma-separated exact names).
+HARNESS_COMMANDS = {
+    "claude-code": ("claude", "node"),
+    "codex": ("codex", "node"),
+}
+HARNESS_COMMAND_PREFIXES = {"claude-code": (), "codex": ("codex-",)}
+
+MAX_TEXT_BYTES = 4000
+MAX_STDIN_BYTES = 64 * 1024
+PANE_ID_RE = re.compile(r"\A%[0-9]{1,9}\Z")
+# Removed from the text before it is pasted: every control character but
+# newline and tab. ESC in particular could end the bracketed paste early.
+CONTROL_RE = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]")
+
+PANE_FORMAT = "#{pane_id} #{session_windows} #{window_panes} #{pane_in_mode} #{pane_width} #{pane_current_command}"
+
+# Timing, as in kyber-answer-question; KYBER_ANSWER_WAIT_SCALE (0.01..1)
+# shortens every wait for the tests' stub tmux.
+try:
+    SCALE = min(1.0, max(0.01, float(os.environ.get("KYBER_ANSWER_WAIT_SCALE", "1"))))
+except ValueError:
+    SCALE = 1.0
+INPUT_COLUMNS = 120
+INPUT_ROWS = 50
+RESIZE_SETTLE = 1.0 * SCALE  # the harness redraws after the resize
+LOCK_WAIT = 2.0 * SCALE       # for the input lock, then `busy`
+SETTLE = 0.3 * SCALE          # after the paste, before Enter
+TMUX_TIMEOUT = 5.0
+
+# A Claude Code dialog's footer, whitespace removed (it may wrap over a few
+# lines in a narrow pane). Nothing follows it. As in kyber-answer-question.
+CLAUDE_FOOTER_START = "↑/↓tonavigate"
+CLAUDE_FOOTER_RE = re.compile(r"\A↑/↓tonavigate.{0,80}esctocancel\Z")
+CODEX_FOOTER_START = "entersubmit"
+CODEX_QUEUED = "•Queuedfollow-upinputs"
+FOOTER_MAX_LINES = 4
+
+# What both harnesses print in their status area while a turn runs.
+INTERRUPT_HINT = "esctointerrupt"
+# How far above Codex's composer its "• Working (" line can stand: under it
+# come at most the queued-question lines seen on a real agent ("• Queued
+# follow-up inputs", "? 1 question", "shift+← to answer").
+CODEX_STATUS_LINES = 8
+# The lines a harness draws under its composer.
+STATUS_FOOTER_LINES = 5
+RULE_MIN = 10
+
+
+class Stop(Exception):
+    """Ends the run with a result token."""
+
+    def __init__(self, token):
+        super().__init__(token)
+        self.token = token
+
+
+def squash(value):
+    """The text with all whitespace removed: how screen text is compared."""
+    return "".join(value.split())
+
+
+def clean(line):
+    """A captured line without its indentation and the border the TUI puts
+    before (or after) a wrapped line. As in kyber-answer-question."""
+    line = line.strip()
+    if line.startswith("│"):
+        line = line[1:].lstrip()
+    if line.endswith("│"):
+        line = line[:-1].rstrip()
+    return line
+
+
+def read_message():
+    """The text to paste. Stop("failed") when stdin is not a message: not
+    UTF-8, blank, or over the limit once the control characters are out."""
+    raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+    if len(raw) > MAX_STDIN_BYTES:
+        raise Stop("failed")
+    try:
+        value = raw.decode("utf-8")
+    except ValueError:
+        raise Stop("failed") from None
+    value = CONTROL_RE.sub("", value.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if not value or len(value.encode("utf-8", "replace")) > MAX_TEXT_BYTES:
+        raise Stop("failed")
+    return value
+
+
+# ----------------------------------------------------------------------- tmux
+
+
+def tmux(*args, check=True):
+    """Run tmux -u; its stdout as text, or None on failure. Stop("failed")
+    when check is set. No argument ever carries the message."""
+    try:
+        done = subprocess.run(("tmux", "-u") + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=TMUX_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        if check:
+            raise Stop("failed") from None
+        return None
+    if done.returncode != 0:
+        if check:
+            raise Stop("failed")
+        return None
+    return done.stdout.decode("utf-8", "replace")
+
+
+def session_restarting():
+    """The probe kyber-compact-session makes: session.lock exists and is
+    flocked by the restart handler. The lock is not kept. As in
+    kyber-answer-question."""
+    try:
+        fd = os.open(SESSION_LOCK, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def take_input_lock():
+    """The held lock's descriptor. Stop("busy") when another writer keeps it
+    for the whole wait; Stop("failed") when the lock cannot be used at all.
+    As in kyber-answer-question."""
+    try:
+        os.makedirs(LOCK_DIR, exist_ok=True)
+        fd = os.open(INPUT_LOCK, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    except OSError:
+        raise Stop("failed") from None
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise Stop("busy") from None
+            time.sleep(min(0.05, LOCK_WAIT))
+        except OSError:
+            os.close(fd)
+            raise Stop("failed") from None
+
+
+class Pane:
+    """The one pane of the agent session. __init__, state and require follow
+    kyber-answer-question's Pane; a pane that is not the harness alone is
+    reported as `agent_session_absent` here (there is no session to type
+    into), where the answerer says `not_on_screen`."""
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+        allowed = os.environ.get("KYBER_ANSWER_HARNESS_COMMANDS", "")
+        self.commands = tuple(name for name in (part.strip() for part in allowed.split(",")) if name)
+        self.prefixes = () if self.commands else HARNESS_COMMAND_PREFIXES[runtime]
+        self.commands = self.commands or HARNESS_COMMANDS[runtime]
+        state = self.state("=" + TMUX_SESSION + ":")
+        if state is None:
+            raise Stop("agent_session_absent")
+        self.id = state[0]
+        self.target = self.id
+        if state[3] != "0":
+            # tmux.conf has `mouse on`: a scroll leaves the pane in copy-mode,
+            # where keys go to tmux and not to the harness.
+            tmux("send-keys", "-t", self.target, "-X", "cancel", check=False)
+            state = self.state(self.target)
+        self.require(state)
+
+    def state(self, target):
+        """[pane id, windows, panes, in mode, width, command] or None."""
+        out = tmux("display-message", "-p", "-t", target, PANE_FORMAT, check=False)
+        if out is None:
+            return None
+        fields = out.strip().split(" ", 5)
+        if len(fields) != 6 or not PANE_ID_RE.match(fields[0]):
+            return None
+        return fields
+
+    def require(self, state):
+        """Refuse unless this is still the one pane, showing the harness and
+        not in a mode."""
+        if state is None or state[0] != self.id:
+            raise Stop("agent_session_absent")
+        if state[3] != "0":
+            # Still in a mode after the cancel: keys would go to tmux.
+            raise Stop("failed")
+        if state[1] != "1" or state[2] != "1":
+            raise Stop("agent_session_absent")
+        command = state[5].strip()
+        if command not in self.commands and not any(command.startswith(prefix) for prefix in self.prefixes):
+            raise Stop("agent_session_absent")
+
+    def capture(self):
+        return tmux("capture-pane", "-p", "-t", self.target).split("\n")
+
+    def key(self, name):
+        tmux("send-keys", "-t", self.target, name)
+
+    def paste(self, text):
+        """Bracketed paste through the shared helper; the text travels on its
+        stdin only. No Enter. The buffer has a name of its own and is deleted
+        whatever happens."""
+        name = "kyber-input-%d-%s" % (os.getpid(), secrets.token_hex(6))
+        try:
+            done = subprocess.run(("bash", PASTE_HELPER, "--stdin", self.target, name), input=text.encode("utf-8"),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TMUX_TIMEOUT, check=False)
+            if done.returncode != 0:
+                raise Stop("failed")
+        except (OSError, subprocess.SubprocessError):
+            raise Stop("failed") from None
+        finally:
+            tmux("delete-buffer", "-b", name, check=False)
+
+
+def widen(pane):
+    """Give the harness a full-size screen for the run and return the undo.
+    As in kyber-answer-question (see there for why): the window is set to a
+    fixed size and handed back to tmux's automatic sizing afterwards, unless
+    it had a size setting of its own."""
+    before = tmux("show-options", "-w", "-t", pane.target, "window-size", check=False)
+    had_own = bool(before and before.strip())
+    if tmux("resize-window", "-t", pane.target, "-x", str(INPUT_COLUMNS), "-y", str(INPUT_ROWS), check=False) is None:
+        return lambda: None
+    time.sleep(RESIZE_SETTLE)
+
+    def restore():
+        if not had_own:
+            tmux("set-option", "-w", "-u", "-t", pane.target, "window-size", check=False)
+
+    return restore
+
+
+# ------------------------------------------------------------ reading a screen
+
+
+def shown(lines):
+    """The cleaned lines up to the last one that is not blank."""
+    cleaned = [clean(line) for line in lines]
+    end = len(cleaned)
+    while end and not cleaned[end - 1]:
+        end -= 1
+    return cleaned[:end]
+
+
+def claude_dialog_open(lines):
+    """Whether a Claude Code dialog is the last thing on the screen: its
+    footer ("↑/↓ to navigate … esc to cancel", which may wrap) ends the
+    screen. Old dialog text with the composer under it is not a dialog. A
+    last line that offers "esc to cancel" is taken for a dialog of some other
+    kind (a permission prompt was not captured, so this errs on refusing)."""
+    cleaned = shown(lines)
+    if not cleaned:
+        return False
+    if "esctocancel" in squash(cleaned[-1]).lower():
+        return True
+    end = len(cleaned)
+    for n in range(end - 1, max(-1, end - 1 - FOOTER_MAX_LINES), -1):
+        if squash(cleaned[n]).startswith(CLAUDE_FOOTER_START):
+            return all(cleaned[n:end]) and CLAUDE_FOOTER_RE.match(squash("".join(cleaned[n:end]))) is not None
+    return False
+
+
+def codex_marker_shown(lines):
+    """Whether Codex's answer screen is open: its footer ("enter submit ...")
+    is on screen. The "Queued follow-up inputs" line alone does not say so:
+    the ordinary view shows it too while a question waits, and its composer
+    stays usable. As in kyber-answer-question."""
+    return any(squash(clean(line)).startswith(CODEX_FOOTER_START) for line in lines)
+
+
+def dialog_open(runtime, lines):
+    return claude_dialog_open(lines) if runtime == "claude-code" else codex_marker_shown(lines)
+
+
+def is_rule(line):
+    """A horizontal rule: the line the harness draws over and under its
+    composer."""
+    line = squash(line)
+    return len(line) >= RULE_MIN and set(line) == {"─"}
+
+
+def footer_says_working(lines, rule):
+    """Whether the few lines under the composer's lower rule (at index rule)
+    carry the hint."""
+    under = [line for line in lines[rule + 1:] if squash(line)]
+    return 0 < len(under) <= STATUS_FOOTER_LINES and any(INTERRUPT_HINT in squash(line) for line in under)
+
+
+def claude_working(lines):
+    """Claude Code: "esc to interrupt" in the footer under the composer's
+    lower rule, the last rule on the screen. Anything above it is the
+    composer or the conversation."""
+    rules = [n for n, line in enumerate(lines) if is_rule(line)]
+    return bool(rules) and footer_says_working(lines, rules[-1])
+
+
+def codex_working(lines):
+    """Codex: the hint in the "• Working (" status line just above the
+    composer, or in the footer under it (the form a small pane shows:
+    "← for agents · esc to interrupt" and no Working line). The composer is
+    the "›" row between the last two rules; without it this is some other
+    view and nothing is interrupted."""
+    rules = [n for n, line in enumerate(lines) if is_rule(line)]
+    if len(rules) < 2:
+        return False
+    upper, lower = rules[-2], rules[-1]
+    if upper + 1 >= lower or not lines[upper + 1].startswith("›"):
+        return False
+    if footer_says_working(lines, lower):
+        return True
+    # Upwards from the composer: the status lines, until the conversation
+    # starts (its messages are bullets in the first column too).
+    for n in range(upper - 1, max(-1, upper - 1 - CODEX_STATUS_LINES), -1):
+        line = lines[n]
+        if not line.startswith("•"):
+            continue
+        text = squash(line)
+        if text.startswith("•Working("):
+            return INTERRUPT_HINT in text
+        if text != CODEX_QUEUED:
+            return False
+    return False
+
+
+# ----------------------------------------------------------------------- main
+
+
+def run(argv):
+    if len(argv) != 2 or argv[0] not in ("message", "interrupt"):
+        raise Stop("failed")
+    mode, runtime = argv
+    if runtime not in HARNESS_COMMANDS:
+        # Hermes, and anything the keys were not proven on.
+        raise Stop("unsupported")
+    text = read_message() if mode == "message" else None
+    lock = take_input_lock()
+    try:
+        if session_restarting():
+            raise Stop("session_restart_in_progress")
+        if tmux("has-session", "-t", "=" + TMUX_SESSION, check=False) is None:
+            raise Stop("agent_session_absent")
+        pane = Pane(runtime)
+        restore = widen(pane)
+        try:
+            pane.require(pane.state(pane.target))
+            lines = pane.capture()
+            if dialog_open(runtime, lines):
+                raise Stop("dialog_open")
+            if mode == "message":
+                pane.paste(text)
+                # Let the TUI render the completed bracketed paste first.
+                time.sleep(SETTLE)
+                pane.key("Enter")
+                return "sent"
+            if not (claude_working if runtime == "claude-code" else codex_working)(lines):
+                raise Stop("not_working")
+            pane.key("Escape")
+            return "interrupted"
+        finally:
+            restore()
+    finally:
+        os.close(lock)
+
+
+def main():
+    # Nothing but the token may leave this process: a traceback can quote
+    # the message, so stderr goes nowhere, and stdout is written once.
+    out = os.dup(1)
+    sink = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(sink, 1)
+    os.dup2(sink, 2)
+    try:
+        token = run(sys.argv[1:])
+    except Stop as stop:
+        token = stop.token
+    except BaseException:  # noqa: B036 - whatever went wrong, say only "failed"
+        token = "failed"
+    if token not in TOKENS:
+        token = "failed"
+    try:
+        os.write(out, (token + "\n").encode("ascii"))
+    except OSError:
+        pass
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

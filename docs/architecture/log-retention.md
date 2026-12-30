@@ -876,6 +876,74 @@ errors are fixed sentences that never quote the body. A canary test
 (`TestPendingQuestionAnswerTextStaysOutOfLogsAuditResponsesAndKubernetes`)
 holds this for every result.
 
+### Sending a message and interrupting a turn
+
+`POST /api/v1/agents/{name}/message` (`{"text": "…"}`) types the operator's
+message into the agent's harness as a new prompt, and
+`POST /api/v1/agents/{name}/interrupt` (no body) presses Escape once to stop
+the turn it is working on. Both type into the agent's terminal, so both
+require `agents:exec` on the exact Agent (or installation administrator);
+`lifecycle:write` and `transcripts:read` do not include them.
+`pkg/api/routes_session_input.go`.
+
+**Order of work.** Admission and its audit record; for a message, the body
+(decoded strictly, 32 KiB ceiling; text 1 to 4000 bytes after control
+characters other than newline are removed, and not blank); the Agent exists;
+its runtime declares the `session-input` feature (Claude Code, Codex; else
+`422 unsupported`); it is Running (`409 agent_not_running`); the control
+plane can exec. Nothing is read from the agent's disk first: whether to type
+is decided inside the pod from the agent's screen.
+
+**The exec.** In the `agent` container, with the argv prefix scheduled jobs
+use: `/usr/local/bin/kyber-session-input <message|interrupt> <runtime>`. A
+message is the script's whole stdin; an interrupt has none. The script holds
+the pane's input lock (`tmux-input.lock`, shared with the job dispatcher,
+compact and the answerer), refuses during a session restart, requires the
+one pane to be the harness, leaves tmux copy-mode, and gives the window a
+120x50 screen for the run (handed back afterwards). Then:
+
+- **message:** unless a dialog owns the keyboard (Claude Code: a dialog
+  footer is the last thing on screen; Codex: its answer screen is open),
+  one bracketed paste through `kyber-tmux-paste.sh --stdin`, then Enter. A
+  Codex question that is waiting while the main composer is shown does not
+  stop a message.
+- **interrupt:** one Escape, only when the harness's own status area says
+  `esc to interrupt` (Claude Code: the footer under the composer; Codex: its
+  `• Working (` line above the composer or the footer under it) and no dialog
+  is open. The same words in the conversation above the composer are
+  ignored.
+
+The exec runs under a context detached from the request with its own 30 s
+timeout, so a caller that disconnects does not leave a paste without its
+Enter. Both output streams are bounded (stdout 256 bytes, stderr 4 KiB).
+
+**Results.** The script prints one token. `sent` (message) and `interrupted`
+(interrupt) are `204` with no body: the keys went out, which is not a claim
+that the harness acted on them. `dialog_open`, `busy`,
+`session_restart_in_progress`, `agent_session_absent` and, for an interrupt,
+`not_working` are `409` with that code, and `unsupported` is `422`; all of
+these mean nothing was typed. `failed`, any other output, a token of the
+other mode and an exec failure with no token are `500 failed`. An exec that
+could not launch the script (exit 126 or 127, or the launcher's own "not
+found" line naming the script) is `501 runtime_image_too_old`: the agent runs
+an image from before the script existed and gets it at its next restart onto
+a current image. A token stands even when the exec stream then reports an
+error. The security-history outcome is `success` for `sent` and
+`interrupted`, and `unknown` for every other exec.
+
+**What is never stored.** The message is the operator's own words. It leaves
+the control plane only on the script's stdin: it is not in the argv, a log
+line, a Kubernetes Event, the Agent resource, a security-history field, an
+error message or a response body. The script writes nothing but its token;
+its stdout is compared against the token list and its stderr is counted, not
+read. The server log carries the agent name, the mode, the runtime, the
+result token, the exit code and byte counts. Validation errors are fixed
+sentences that never quote the body. A canary test
+(`TestAgentMessageTextStaysOutOfLogsAuditResponsesAndKubernetes`) holds this
+for every result. The message does become part of the agent's own session
+and transcript, like anything typed in its terminal, and from there follows
+the transcript rules above.
+
 ## Failure modes
 
 - **GCS unavailable (read):** the archive read returns `502 archive_read_error`;

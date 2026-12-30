@@ -53,6 +53,13 @@ func agentSensitiveScope(r *http.Request, action string) (Scope, bool) {
 	if r.Method == http.MethodPost && action == "pending-question/answer" {
 		return ScopeAgentExec, true
 	}
+	// Sending the agent a message and interrupting its turn type into the
+	// agent's terminal too (routes_session_input.go): the same permission,
+	// on the exact Agent. One method and the exact action each; lifecycle:write
+	// does not include them.
+	if r.Method == http.MethodPost && (action == "message" || action == "interrupt") {
+		return ScopeAgentExec, true
+	}
 	if !strings.HasPrefix(action, "secrets/") {
 		return "", false
 	}

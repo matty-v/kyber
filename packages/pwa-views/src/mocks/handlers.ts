@@ -196,6 +196,10 @@ export const handlers = [
       runtimeCapabilities: {
         compaction: { supported: true, state: 'available' as const, reason: 'supported' },
         'session-restart': { supported: true, state: 'available' as const, reason: 'supported' },
+        // Only Claude Code and Codex take a message or an interrupt.
+        'session-input': agent.runtime === 'claude-code' || agent.runtime === 'codex'
+          ? { supported: true, state: 'available' as const, reason: 'supported' }
+          : { supported: false, state: 'unavailable' as const, reason: 'unsupported' },
         ...agent.runtimeCapabilities,
         'subagent-visibility': agent.runtime === 'claude-code'
           ? { supported: true, state: 'available' as const, reason: 'supported' }
@@ -204,6 +208,10 @@ export const handlers = [
     }
     return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
   }),
+  // A message to the agent and "Interrupt current turn": both are accepted,
+  // as from a running agent that is working.
+  http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/message`, () => new HttpResponse(null, { status: 204 })),
+  http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/interrupt`, () => new HttpResponse(null, { status: 204 })),
   // The agent's own authenticated model catalog, for the model sheet.
   http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/models`, () =>
     HttpResponse.json({

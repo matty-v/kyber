@@ -60,6 +60,46 @@ stable programmatic task-turn interrupt request plus structured terminal event.
 A future Claude Agent SDK adapter may provide a stronger capability, but it is
 not silently assumed by this design.
 
+### Operator-initiated exception (2026-12-30)
+
+`POST /api/v1/agents/{name}/interrupt` sends one Escape to a Claude Code or
+Codex TUI in production. It is an exception to the rule above, and a narrow
+one: it is a person pressing "Interrupt current turn" in the console (the
+same key they would press in the terminal, under `agents:exec`), not Kyber
+cancelling a task. It claims nothing this design says a keystroke cannot
+deliver: no task is marked canceled, no acknowledgment is awaited, and the
+runtimes' `Cancellation` stays `notify_only`. Task cancellation is unchanged.
+
+The guard is on the screen, not on a task marker. The in-pod script
+(`kyber-session-input interrupt`) holds the pane's input lock, widens the
+window for the run, and sends the key only when the harness's own status area
+says `esc to interrupt` and no dialog owns the keyboard; otherwise it sends
+nothing and the route answers `409 not_working` or `409 dialog_open`.
+
+Real-agent results behind it (`kyber-dev`, 2026-12-30, Claude Code 2.1.353
+and Codex 0.179.0; text delivered as a bracketed paste, a short pause, Enter):
+
+- Escape mid-turn: Claude Code prints "Interrupted · What should Claude do
+  instead?"; Codex prints "Conversation interrupted". Background shells the
+  harness started keep running in both, as section 3 found.
+- Escape when idle: Claude Code shows no effect; Codex, pressed twice, opens
+  its history ("rewind") view. Hence the key is sent only to a working
+  harness.
+- While working both print `esc to interrupt` near the bottom of the screen
+  (Claude Code in its footer; Codex as `Working (17s • esc to interrupt)`);
+  idle screens do not. In a phone-sized pane (42x13) Claude Code's footer is
+  cut to `⏵⏵ bypass permissions on · esc to int…` and Codex shows
+  `← for agents · esc to interrupt` on its last line with no `Working (`
+  line; idle at that size neither shows the phrase. Hence detection runs on a
+  widened window and accepts Codex's footer form.
+- Interrupt, then a message: clean on both. The composer was empty after the
+  Escape and the message ran as a normal prompt. The finding above that
+  Claude Code leaves the cancelled prompt in the editor (2.1.251) did not
+  reproduce on 2.1.353. A message Claude Code had queued mid-turn starts as
+  its own turn after the interrupt.
+- Not tested: Hermes (it does not declare the `session-input` feature), and
+  harness versions other than the two above.
+
 ### MAT-21 live prototype
 
 The disposable prototype consists of:

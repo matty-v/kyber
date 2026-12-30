@@ -115,6 +115,44 @@ describe('AgentActionsSheet', () => {
     expect(rows()).not.toContain('Sign in again')
   })
 
+  describe('Interrupt current turn', () => {
+    const sessionInput = { 'session-restart': available, 'session-input': available }
+    function showWithInterrupt(agent: Partial<Agent> = {}) {
+      const handlers = { onClose: vi.fn(), onAction: vi.fn(), onInterrupt: vi.fn(), onOpenSecrets: vi.fn(), onOpenConsole: vi.fn() }
+      render(<AgentActionsSheet open agent={{ ...base, runtimeCapabilities: sessionInput, ...agent } as Agent} {...handlers} />)
+      const sheet = screen.getByRole('dialog', { name: 'Actions for han' })
+      const rows = () => within(sheet).getAllByRole('button').map((b) => b.textContent)
+      return { ...handlers, sheet, rows }
+    }
+
+    it('is the first row for a running agent whose runtime takes input', () => {
+      expect(showWithInterrupt().rows()).toEqual(['Interrupt current turn', 'Sign in again', 'Secrets', 'Restart session', 'Full console — everything else', 'Restart pod'])
+    })
+
+    it('goes straight to its own handler, not the confirm path', async () => {
+      const user = userEvent.setup()
+      const { sheet, onInterrupt, onAction } = showWithInterrupt()
+      await user.click(within(sheet).getByRole('button', { name: 'Interrupt current turn' }))
+      expect(onInterrupt).toHaveBeenCalledTimes(1)
+      expect(onAction).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, Partial<Agent>]>([
+      ['the runtime does not report session-input', { runtimeCapabilities: { 'session-restart': available } }],
+      ['the runtime reports it unsupported', { runtimeCapabilities: { 'session-input': { supported: false, state: 'unavailable', reason: 'unsupported' } } }],
+      ['the state is unknown', { runtimeCapabilities: { 'session-input': unknown } }],
+      ['a control plane without discovery', { runtimeCapabilities: undefined }],
+      ['the agent is stopped', { phase: 'Stopped' }],
+      ['the agent needs sign-in', { phase: 'NeedsAuth' }],
+    ])('is hidden when %s', (_why, agent) => {
+      expect(showWithInterrupt(agent).rows()).not.toContain('Interrupt current turn')
+    })
+
+    it('is hidden when the page gives no interrupt handler', () => {
+      expect(show({ runtimeCapabilities: sessionInput }).rows()).not.toContain('Interrupt current turn')
+    })
+  })
+
   it('renders nothing while closed', () => {
     render(<AgentActionsSheet open={false} agent={base} onClose={() => {}} onAction={() => {}} onOpenSecrets={() => {}} onOpenConsole={() => {}} />)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

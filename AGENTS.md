@@ -1230,8 +1230,36 @@ outcome is `success` only when the script reports `sent` or `partly_sent`
 types into the agent's tmux pane shares one input lock,
 `${KYBER_JOBS_LOCK_DIR:-/persist/var/lock}/tmux-input.lock`: it is taken
 inside `kyber_tmux_paste` (`kyber-tmux-paste.sh`, used by the job dispatcher
-and compact) and held by `kyber-answer-question` for its whole key sequence,
-so a new writer must paste through that helper or take the same lock. Guards
+and compact) and held by `kyber-answer-question` and `kyber-session-input`
+for their whole key sequences, so a new writer must paste through that helper
+or take the same lock. A script that holds the lock itself pastes through
+`bash kyber-tmux-paste.sh --stdin` (no lock, no Enter) and never calls the
+sourced `kyber_tmux_paste`, which would wait on its own caller.
+`POST …/message` (`{"text"}`) and `POST …/interrupt` (no body) are the
+operator's message to the agent and "interrupt the current turn"
+(`routes_session_input.go`): `agents:exec` on the exact Agent like the answer
+route (`agentSensitiveScope`; `lifecycle:write` does not include them), `204`
+on success, and the same text rule: **the message leaves the control plane
+only on the stdin of `/usr/local/bin/kyber-session-input message <runtime>`**
+(4000 bytes after `cleanAnswerText`; exec under `context.WithoutCancel`, 30 s).
+There is no control-plane question read: the script decides from the screen,
+under the lock, on a window widened for the run. A message is always sent
+unless a dialog owns the keyboard (`409 dialog_open`: Claude Code's dialog
+footer last on screen, or Codex's answer screen; Codex's main composer with a
+question waiting is fine). `interrupt` sends ONE Escape only when the
+harness's status area says `esc to interrupt` (Claude Code: the footer under
+the composer's lower rule; Codex: the `• Working (` line above the composer
+or the footer under it), else `409 not_working` and no key: an idle Codex
+that gets Escape opens its history view, and the phrase in transcript text is
+not a status. This is the recorded operator-initiated exception to "no
+generic Escape" in `docs/design/2026-08-30-cooperative-task-cancellation.md`;
+task cancellation stays `notify_only`. Both routes require the
+`session-input` runtime feature (Claude Code, Codex; `422 unsupported`
+otherwise; an image without the script is `501 runtime_image_too_old`), and
+the console shows the message box and the Interrupt row only when
+`runtimeCapabilities['session-input']` is available (a missing key hides
+them). Add a runtime to that feature only after proving its keys on a real
+agent. Guards
 precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.
