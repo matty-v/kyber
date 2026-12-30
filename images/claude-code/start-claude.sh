@@ -1005,6 +1005,68 @@ if [ -n "${KYBER_REASONING_EFFORT:-}" ]; then
     CLAUDE_ARGS="$CLAUDE_ARGS --effort $KYBER_REASONING_EFFORT"
 fi
 
+# ---- Permission mode (MAT-263) ----
+# Empty keeps today's launch: --dangerously-skip-permissions, no action is
+# reviewed. "auto" starts Claude Code in its auto permission mode instead: a
+# classifier reviews risky actions and blocks the ones nobody asked for.
+#
+# Nobody is at this terminal, so two things go with it, in a Kyber-owned file
+# passed with --settings (the agent's own ~/.claude/settings.json is not
+# touched, and nothing stays behind when the mode is switched back):
+#   - permissions.denyInsteadOfPrompting: after 3 blocks in a row auto mode
+#     would otherwise show a terminal prompt and wait two minutes on it.
+#   - a PermissionDenied hook that records each block for the operator.
+#
+# An agent asked to run reviewed never falls back to running unreviewed: any
+# problem here stops the start instead.
+KYBER_AUTO_MODE_MIN_VERSION="2.1.319"
+KYBER_AUTO_MODE_SETTINGS="${KYBER_AUTO_MODE_SETTINGS:-/persist/var/run/kyber-claude-auto-mode.json}"
+_denied_helper=/usr/local/bin/kyber-claude-permission-denied
+if [ "${KYBER_BOOTPREP_DRY_RUN:-}" = "1" ]; then
+    _denied_helper="${KYBER_TEST_PERMISSION_DENIED_HELPER:-$_denied_helper}"
+fi
+case "${KYBER_PERMISSION_MODE:-}" in
+    "")
+        # Switched back: the file is not passed any more; do not leave it.
+        rm -f "$KYBER_AUTO_MODE_SETTINGS" 2>/dev/null || true
+        ;;
+    auto)
+        _auto_client_version="$(claude --version 2>/dev/null | awk '{print $1; exit}' || true)"
+        if [[ ! "$_auto_client_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || \
+           [ "$(printf '%s\n%s\n' "$KYBER_AUTO_MODE_MIN_VERSION" "$_auto_client_version" | sort -V | head -n1)" != "$KYBER_AUTO_MODE_MIN_VERSION" ]; then
+            echo "[kyber] Auto permission mode needs Claude Code $KYBER_AUTO_MODE_MIN_VERSION or later (found '${_auto_client_version:-unknown}'); update the runtime version or reset the permission mode" >&2
+            exit 43
+        fi
+        if ! command -v jq >/dev/null 2>&1 || ! mkdir -p "$(dirname "$KYBER_AUTO_MODE_SETTINGS")"; then
+            echo "[kyber] Auto permission mode settings could not be prepared; reset the permission mode" >&2
+            exit 43
+        fi
+        # Same shape as the pending-question hooks: a silent no-op when the
+        # helper is missing, so a block is never turned into a hook failure.
+        if ! jq -n --arg cmd "sh -c '[ -x $_denied_helper ] && exec $_denied_helper; exit 0'" \
+            '{permissions:{denyInsteadOfPrompting:true},
+              hooks:{PermissionDenied:[{hooks:[{type:"command",command:$cmd,timeout:5}]}]}}' \
+            > "$KYBER_AUTO_MODE_SETTINGS.tmp" || [ ! -s "$KYBER_AUTO_MODE_SETTINGS.tmp" ] \
+            || ! mv "$KYBER_AUTO_MODE_SETTINGS.tmp" "$KYBER_AUTO_MODE_SETTINGS"; then
+            rm -f "$KYBER_AUTO_MODE_SETTINGS.tmp"
+            echo "[kyber] Auto permission mode settings could not be written to $KYBER_AUTO_MODE_SETTINGS; reset the permission mode" >&2
+            exit 43
+        fi
+        chmod 0644 "$KYBER_AUTO_MODE_SETTINGS"
+        CLAUDE_ARGS="${CLAUDE_ARGS/--dangerously-skip-permissions/--permission-mode auto --settings $(printf '%q' "$KYBER_AUTO_MODE_SETTINGS")}"
+        case "$CLAUDE_ARGS" in
+            *--dangerously-skip-permissions*|"")
+                echo "[kyber] Auto permission mode could not replace the launch arguments; reset the permission mode" >&2
+                exit 43 ;;
+        esac
+        echo "[kyber] permission mode: auto (actions are reviewed; blocks are recorded in ~/.claude/kyber-permission-denials.jsonl)"
+        ;;
+    *)
+        echo "[kyber] Unknown permission mode '${KYBER_PERMISSION_MODE}'; reset the permission mode" >&2
+        exit 43
+        ;;
+esac
+
 # Current native turn callbacks require the qualified mod API. The Bash-only
 # override preserves argv/stdin/cwd/signals and leaves stdio MCP launches alone.
 # Never replace an operator's custom shell or global shell-prefix policy.

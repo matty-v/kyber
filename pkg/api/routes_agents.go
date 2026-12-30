@@ -44,6 +44,7 @@ type CreateAgentRequest struct {
 	Runtime             string                 `json:"runtime"`
 	Model               string                 `json:"model"`
 	Effort              string                 `json:"effort,omitempty"`
+	PermissionMode      string                 `json:"permissionMode,omitempty"`
 	StartupPrompt       string                 `json:"startupPrompt,omitempty"`
 	SessionResume       bool                   `json:"sessionResume,omitempty"`
 	RequestReplyEnabled bool                   `json:"requestReplyEnabled,omitempty"`
@@ -222,6 +223,7 @@ type AgentResponse struct {
 	EffortProblem            string                                 `json:"effortProblem,omitempty"`
 	EffortPending            bool                                   `json:"effortPending,omitempty"`
 	Effort                   string                                 `json:"effort,omitempty"`
+	PermissionMode           string                                 `json:"permissionMode,omitempty"`
 	Model                    string                                 `json:"model"`
 	StartupPrompt            string                                 `json:"startupPrompt,omitempty"`
 	SessionResume            bool                                   `json:"sessionResume,omitempty"`
@@ -526,6 +528,7 @@ func agentToResponse(a *kyberv1.Agent) AgentResponse {
 		AuthType:                 authType,
 		Model:                    a.Spec.Model,
 		Effort:                   a.Spec.Effort,
+		PermissionMode:           a.Spec.PermissionMode,
 		EffortPending:            a.Spec.Effort != a.Status.ObservedPodEffort,
 		StartupPrompt:            a.Spec.StartupPrompt,
 		SessionResume:            a.Spec.SessionResume,
@@ -993,6 +996,8 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		s.setAgentDesiredPhase(w, r, name, kyberv1.AgentPhaseNeedsAuth)
 	case "set-effort":
 		s.setAgentEffort(w, r, name)
+	case "set-permission-mode":
+		s.setAgentPermissionMode(w, r, name)
 	case "set-model":
 		s.setAgentModel(w, r, name)
 	case "set-runtime-version":
@@ -1271,6 +1276,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if !s.validateAgentEffort(w, r, &kyberv1.Agent{Spec: kyberv1.AgentSpec{Runtime: req.Runtime, Model: req.Model, Effort: req.Effort}}, req.Inference != nil) {
 		return
 	}
+	if msg := validatePermissionMode(req.Runtime, req.PermissionMode); msg != "" {
+		writeJSONErrorWithField(w, http.StatusBadRequest, "VALIDATION_ERROR", msg, "permissionMode")
+		return
+	}
+	if msg := s.permissionModeImageProblem(req.Runtime, req.PermissionMode); msg != "" {
+		writeJSONErrorWithField(w, http.StatusBadRequest, "VALIDATION_ERROR", msg, "permissionMode")
+		return
+	}
 	// kyber#674: registered is not the same as usable. A runtime whose image
 	// was never pinned on this install (image.<runtime>.tag empty, so the
 	// adapter's image env var is absent) would produce a pod with an empty
@@ -1433,6 +1446,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			Runtime:             req.Runtime,
 			Model:               req.Model,
 			Effort:              req.Effort,
+			PermissionMode:      req.PermissionMode,
 			StartupPrompt:       req.StartupPrompt,
 			SessionResume:       req.SessionResume,
 			RequestReplyEnabled: req.RequestReplyEnabled,
@@ -1629,6 +1643,10 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request, name string)
 	if json.Unmarshal(wire, &effortFields) == nil {
 		if _, present := effortFields["effort"]; present {
 			writeJSONErrorWithField(w, 400, "VALIDATION_ERROR", "use the set-effort action to change or clear effort", "effort")
+			return
+		}
+		if _, present := effortFields["permissionMode"]; present {
+			writeJSONErrorWithField(w, 400, "VALIDATION_ERROR", "use the set-permission-mode action to change or reset the permission mode", "permissionMode")
 			return
 		}
 	}

@@ -155,6 +155,9 @@ export interface Agent {
   effort?: string
   effortPending?: boolean
   effortProblem?: string
+  // '' or absent: the runtime's default, no action is reviewed. 'auto': the
+  // harness's reviewed mode (Claude Code auto mode).
+  permissionMode?: string
   startupPrompt?: string
   // kyber#118: resume the previous harness session after an unexpected
   // session end (pod recreate, preemption, crash). Intentional session
@@ -524,6 +527,7 @@ export interface AgentListResponse {
 
 export interface CreateAgentRequest {
   effort?: string
+  permissionMode?: string
   name: string
   machine: string
   runtime: string

@@ -516,6 +516,18 @@ spec:
                   If both spec.model and the fleet default are empty, the runtime harness
                   selects its own default model.
                 type: string
+              permissionMode:
+                description: |-
+                  PermissionMode selects how the harness decides whether an action the
+                  agent takes may run. Empty keeps the runtime's launch default, in which
+                  nothing is reviewed (Claude Code: --dangerously-skip-permissions).
+                  "auto" starts Claude Code in its auto permission mode: a classifier
+                  reviews risky actions and blocks the ones nobody asked for. Only a
+                  runtime that declares the auto-permission-mode feature accepts it.
+                enum:
+                - ""
+                - auto
+                type: string
               profile:
                 description: |-
                   Profile is operator-editable presentation metadata. Profile-only edits

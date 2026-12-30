@@ -751,3 +751,25 @@ func TestClaudeCodeAdapter_SecretMounts_Empty(t *testing.T) {
 		t.Errorf("SecretMounts(): expected empty slice, got %d mounts", len(mounts))
 	}
 }
+
+// Empty is the launch default and is not passed at all; "auto" reaches
+// start-claude.sh as KYBER_PERMISSION_MODE (MAT-263).
+func TestClaudeCodeAdapter_EnvVars_PermissionMode(t *testing.T) {
+	a := &ClaudeCodeAdapter{}
+	for mode, want := range map[string]bool{"": false, kyberv1.PermissionModeAuto: true} {
+		agent := claudeCodeAgent(kyberv1.AgentAuthTypeOAuth)
+		agent.Spec.PermissionMode = mode
+		found := false
+		for _, v := range a.EnvVars(agent) {
+			if v.Name == "KYBER_PERMISSION_MODE" {
+				found = true
+				if v.Value != mode {
+					t.Errorf("KYBER_PERMISSION_MODE = %q, want %q", v.Value, mode)
+				}
+			}
+		}
+		if found != want {
+			t.Errorf("mode %q: KYBER_PERMISSION_MODE present = %v, want %v", mode, found, want)
+		}
+	}
+}

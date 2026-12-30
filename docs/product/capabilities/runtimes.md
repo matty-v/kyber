@@ -34,6 +34,11 @@ This setting does not control reasoning summaries or response verbosity.
 See [Reasoning effort](../../operator/reasoning-effort.md) for compatibility,
 reset and lifecycle details.
 
+Claude Code agents have an optional permission mode in Agent Details. By
+default the harness skips permission checks; auto mode has a reviewer model
+check risky actions and block the ones nobody asked for. A change restarts an
+active Agent. See [Permission mode](../../operator/permission-mode.md).
+
 ## Learn more
 
 - [Agent runtimes](../../runtimes.md): the Codex credential model and runtime behavior in detail.
