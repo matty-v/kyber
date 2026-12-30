@@ -903,14 +903,18 @@ one pane to be the harness, leaves tmux copy-mode, and gives the window a
 120x50 screen for the run (handed back afterwards). Then:
 
 - **message:** unless a dialog owns the keyboard (Claude Code: a dialog
-  footer is the last thing on screen; Codex: its answer screen is open),
+  footer is the last thing on screen; Codex: its answer screen is open) or
+  the screen does not end in the harness's composer (a rule, the prompt row,
+  a rule, a short footer; both cases are `dialog_open`),
   one bracketed paste through `kyber-tmux-paste.sh --stdin`, then Enter. A
   Codex question that is waiting while the main composer is shown does not
   stop a message.
 - **interrupt:** one Escape, only when the harness's own status area says
   `esc to interrupt` (Claude Code: the footer under the composer; Codex: its
-  `• Working (` line above the composer or the footer under it) and no dialog
-  is open. The same words in the conversation above the composer are
+  `• Working (` line directly above the composer, or the end of the footer
+  under it while an answer streams) and no dialog is open. If the window
+  could not be widened past 80 columns, a footer hint cut short with `…` is
+  accepted. The same words in the conversation above the composer are
   ignored.
 
 The exec runs under a context detached from the request with its own 30 s

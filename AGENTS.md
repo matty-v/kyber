@@ -1246,7 +1246,8 @@ There is no control-plane question read: the script decides from the screen,
 under the lock, on a window widened for the run. A message is always sent
 unless a dialog owns the keyboard (`409 dialog_open`: Claude Code's dialog
 footer last on screen, or Codex's answer screen; Codex's main composer with a
-question waiting is fine). `interrupt` sends ONE Escape only when the
+question waiting is fine) or the screen does not end in the harness's
+composer (rule, prompt row `❯`/`›`, rule, short footer: also `dialog_open`). `interrupt` sends ONE Escape only when the
 harness's status area says `esc to interrupt` (Claude Code: the footer under
 the composer's lower rule; Codex: the `• Working (` line above the composer
 or the footer under it), else `409 not_working` and no key: an idle Codex

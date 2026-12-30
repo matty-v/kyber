@@ -15,7 +15,9 @@ It prints exactly one token and a newline on stdout and exits 0:
     not_working                  interrupt: the screen does not show a turn in
                                  progress
     dialog_open                  a dialog owns the keyboard (a question the
-                                 harness is asking, Codex's answer screen)
+                                 harness is asking, Codex's answer screen),
+                                 or, for a message, the screen does not show
+                                 the harness's composer
     busy                         something else is typing into the pane
     session_restart_in_progress  session.lock is held
     agent_session_absent         no tmux session, or its one pane is not the
@@ -49,7 +51,10 @@ harness on an operator's word, so:
     "esc to int…" and Codex drops its "Working (" line), and handed back
     afterwards;
   - nothing is typed while a dialog owns the keyboard: text would be typed
-    into the dialog, and Escape would cancel it;
+    into the dialog, and Escape would cancel it. A message needs more than
+    "no dialog seen": the harness's composer must be on screen where real
+    captures show it (its prompt row between the last two horizontal rules);
+    any other screen is reported as `dialog_open`;
   - Escape is sent only when the harness's own status area says
     "esc to interrupt". Seen on real agents (Claude Code 2.1.353, Codex
     0.179.0): an idle Codex that gets Escape twice opens its history
@@ -108,7 +113,16 @@ except ValueError:
     SCALE = 1.0
 INPUT_COLUMNS = 120
 INPUT_ROWS = 50
-RESIZE_SETTLE = 1.0 * SCALE  # the harness redraws after the resize
+# After the resize the harness redraws. The screen is read once two captures
+# in a row agree, or after REDRAW_MAX (a harness streaming its answer never
+# stands still).
+REDRAW_FIRST = 0.3 * SCALE
+REDRAW_POLL = 0.25 * SCALE
+REDRAW_MAX = 2.0 * SCALE
+# Below this width the harness cuts its footer short (seen at 42 columns:
+# "… · esc to int…"), so a cut hint is accepted. Only when the resize did not
+# take: at full size the hint is never cut.
+NARROW_COLUMNS = 80
 LOCK_WAIT = 2.0 * SCALE       # for the input lock, then `busy`
 SETTLE = 0.3 * SCALE          # after the paste, before Enter
 TMUX_TIMEOUT = 5.0
@@ -118,6 +132,7 @@ TMUX_TIMEOUT = 5.0
 CLAUDE_FOOTER_START = "↑/↓tonavigate"
 CLAUDE_FOOTER_RE = re.compile(r"\A↑/↓tonavigate.{0,80}esctocancel\Z")
 CODEX_FOOTER_START = "entersubmit"
+CODEX_FOOTER_RE = re.compile(r"\Aentersubmit.{0,40}mainprompt(?:shift\+←.{0,24}question)?\Z")
 CODEX_QUEUED = "•Queuedfollow-upinputs"
 FOOTER_MAX_LINES = 4
 
@@ -129,6 +144,8 @@ INTERRUPT_HINT = "esctointerrupt"
 CODEX_STATUS_LINES = 8
 # The lines a harness draws under its composer.
 STATUS_FOOTER_LINES = 5
+# How much of the hint a cut footer must still show ("esc t…").
+HINT_CUT_MIN = 4
 RULE_MIN = 10
 
 
@@ -285,6 +302,27 @@ class Pane:
     def capture(self):
         return tmux("capture-pane", "-p", "-t", self.target).split("\n")
 
+    def settled(self, wait):
+        """(width, lines) of the pane once it is still the harness's and,
+        when wait is set, two captures in a row agree or REDRAW_MAX passed."""
+        if wait:
+            time.sleep(REDRAW_FIRST)
+        until = time.monotonic() + REDRAW_MAX
+        lines = self.capture()
+        while wait and time.monotonic() < until:
+            time.sleep(REDRAW_POLL)
+            again = self.capture()
+            if again == lines:
+                break
+            lines = again
+        state = self.state(self.target)
+        self.require(state)
+        try:
+            width = int(state[4])
+        except ValueError:
+            raise Stop("failed") from None
+        return width, lines
+
     def key(self, name):
         tmux("send-keys", "-t", self.target, name)
 
@@ -305,21 +343,21 @@ class Pane:
 
 
 def widen(pane):
-    """Give the harness a full-size screen for the run and return the undo.
-    As in kyber-answer-question (see there for why): the window is set to a
-    fixed size and handed back to tmux's automatic sizing afterwards, unless
-    it had a size setting of its own."""
+    """Give the harness a full-size screen for the run. Returns (whether
+    the resize was accepted, the undo). As in kyber-answer-question (see
+    there for why): the window is set to a fixed size and handed back to
+    tmux's automatic sizing afterwards, unless it had a size setting of its
+    own. The caller waits for the redraw (Pane.settled)."""
     before = tmux("show-options", "-w", "-t", pane.target, "window-size", check=False)
     had_own = bool(before and before.strip())
     if tmux("resize-window", "-t", pane.target, "-x", str(INPUT_COLUMNS), "-y", str(INPUT_ROWS), check=False) is None:
-        return lambda: None
-    time.sleep(RESIZE_SETTLE)
+        return False, lambda: None
 
     def restore():
         if not had_own:
             tmux("set-option", "-w", "-u", "-t", pane.target, "window-size", check=False)
 
-    return restore
+    return True, restore
 
 
 # ------------------------------------------------------------ reading a screen
@@ -337,14 +375,8 @@ def shown(lines):
 def claude_dialog_open(lines):
     """Whether a Claude Code dialog is the last thing on the screen: its
     footer ("↑/↓ to navigate … esc to cancel", which may wrap) ends the
-    screen. Old dialog text with the composer under it is not a dialog. A
-    last line that offers "esc to cancel" is taken for a dialog of some other
-    kind (a permission prompt was not captured, so this errs on refusing)."""
+    screen. Old dialog text with the composer under it is not a dialog."""
     cleaned = shown(lines)
-    if not cleaned:
-        return False
-    if "esctocancel" in squash(cleaned[-1]).lower():
-        return True
     end = len(cleaned)
     for n in range(end - 1, max(-1, end - 1 - FOOTER_MAX_LINES), -1):
         if squash(cleaned[n]).startswith(CLAUDE_FOOTER_START):
@@ -352,16 +384,23 @@ def claude_dialog_open(lines):
     return False
 
 
-def codex_marker_shown(lines):
-    """Whether Codex's answer screen is open: its footer ("enter submit ...")
-    is on screen. The "Queued follow-up inputs" line alone does not say so:
-    the ordinary view shows it too while a question waits, and its composer
-    stays usable. As in kyber-answer-question."""
-    return any(squash(clean(line)).startswith(CODEX_FOOTER_START) for line in lines)
+def codex_answer_screen(lines):
+    """Whether Codex's answer screen is open: its footer ("enter submit ...
+    main prompt") is the last thing on the screen, as kyber-answer-question's
+    read_dialog requires. A line of the conversation that starts "enter
+    submit" is not it. The "Queued follow-up inputs" line does not say so
+    either: the ordinary view shows it while a question waits, and its
+    composer stays usable."""
+    cleaned = shown(lines)
+    end = len(cleaned)
+    for n in range(end - 1, max(-1, end - 1 - FOOTER_MAX_LINES), -1):
+        if squash(cleaned[n]).startswith(CODEX_FOOTER_START):
+            return all(cleaned[n:end]) and CODEX_FOOTER_RE.match(squash("".join(cleaned[n:end]))) is not None
+    return False
 
 
 def dialog_open(runtime, lines):
-    return claude_dialog_open(lines) if runtime == "claude-code" else codex_marker_shown(lines)
+    return claude_dialog_open(lines) if runtime == "claude-code" else codex_answer_screen(lines)
 
 
 def is_rule(line):
@@ -371,46 +410,86 @@ def is_rule(line):
     return len(line) >= RULE_MIN and set(line) == {"─"}
 
 
-def footer_says_working(lines, rule):
-    """Whether the few lines under the composer's lower rule (at index rule)
-    carry the hint."""
-    under = [line for line in lines[rule + 1:] if squash(line)]
-    return 0 < len(under) <= STATUS_FOOTER_LINES and any(INTERRUPT_HINT in squash(line) for line in under)
+COMPOSER_PROMPT = {"claude-code": "❯", "codex": "›"}
 
 
-def claude_working(lines):
-    """Claude Code: "esc to interrupt" in the footer under the composer's
-    lower rule, the last rule on the screen. Anything above it is the
-    composer or the conversation."""
-    rules = [n for n, line in enumerate(lines) if is_rule(line)]
-    return bool(rules) and footer_says_working(lines, rules[-1])
+def composer(runtime, lines):
+    """(upper rule, lower rule) of the harness's composer, or None.
 
-
-def codex_working(lines):
-    """Codex: the hint in the "• Working (" status line just above the
-    composer, or in the footer under it (the form a small pane shows:
-    "← for agents · esc to interrupt" and no Working line). The composer is
-    the "›" row between the last two rules; without it this is some other
-    view and nothing is interrupted."""
+    Real captures of both harnesses, idle and working, at 120 and at 42
+    columns, end the same way: a rule, the composer (its first row starts
+    with the prompt character in the first column: empty, a placeholder or a
+    draft), a rule, and one or two footer lines. So the composer is the
+    prompt row right under the second-last rule of the screen, with a short
+    footer under the last. A dialog, Codex's answer screen and its history
+    view do not end like that."""
     rules = [n for n, line in enumerate(lines) if is_rule(line)]
     if len(rules) < 2:
-        return False
+        return None
     upper, lower = rules[-2], rules[-1]
-    if upper + 1 >= lower or not lines[upper + 1].startswith("›"):
-        return False
-    if footer_says_working(lines, lower):
+    if upper + 1 >= lower or not lines[upper + 1].startswith(COMPOSER_PROMPT[runtime]):
+        return None
+    under = [line for line in lines[lower + 1:] if squash(line)]
+    if not 0 < len(under) <= STATUS_FOOTER_LINES:
+        return None
+    return upper, lower
+
+
+def says_interrupt(text, narrow, last=False):
+    """Whether squashed status text carries the hint. With last set the hint
+    must be the last thing in it. In a pane that stayed narrow the harness
+    cuts its footer short, so there the last "·" segment may be the start of
+    the hint ending in "…" (seen: "esc to int…")."""
+    if text.endswith(INTERRUPT_HINT) if last else INTERRUPT_HINT in text:
         return True
-    # Upwards from the composer: the status lines, until the conversation
-    # starts (its messages are bullets in the first column too).
+    if not narrow or not text.endswith("…"):
+        return False
+    cut = text.rsplit("·", 1)[-1][:-1]
+    return len(cut) >= HINT_CUT_MIN and INTERRUPT_HINT.startswith(cut)
+
+
+def footer_says_working(lines, lower, narrow, last=False):
+    """Whether the footer under the composer's lower rule carries the hint.
+    The lines are joined, so a hint wrapped over two of them is found."""
+    return says_interrupt(squash("".join(lines[lower + 1:])), narrow, last)
+
+
+def claude_working(lines, narrow):
+    """Claude Code: "esc to interrupt" in the footer under the composer.
+    Anything above the lower rule is the composer or the conversation
+    (queued messages are drawn there too)."""
+    found = composer("claude-code", lines)
+    return found is not None and footer_says_working(lines, found[1], narrow)
+
+
+def codex_working(lines, narrow):
+    """Codex: the hint at the very end of the footer under the composer (what
+    it shows while its answer streams: "← for agents · esc to interrupt" and
+    no Working line; the footer's first line carries the thread's title,
+    which is the agent's text and must not be searched), or in the "• Working (" status line that stands directly above
+    the composer's upper rule before any output. Between that line and the
+    rule only blank lines and the queued-question block ("• Queued follow-up
+    inputs" and the lines under it) may stand: a "• Working (" bullet with
+    anything else under it is the agent's own text."""
+    found = composer("codex", lines)
+    if found is None:
+        return False
+    upper, lower = found
+    if footer_says_working(lines, lower, narrow, last=True):
+        return True
+    loose = False  # lines seen that belong to no known status bullet
     for n in range(upper - 1, max(-1, upper - 1 - CODEX_STATUS_LINES), -1):
         line = lines[n]
-        if not line.startswith("•"):
-            continue
         text = squash(line)
-        if text.startswith("•Working("):
-            return INTERRUPT_HINT in text
-        if text != CODEX_QUEUED:
-            return False
+        if not text:
+            continue
+        if not line.startswith("•"):
+            loose = True
+            continue
+        if text == CODEX_QUEUED:
+            loose = False
+            continue
+        return text.startswith("•Working(") and not loose and says_interrupt(text, False)
     return False
 
 
@@ -432,19 +511,21 @@ def run(argv):
         if tmux("has-session", "-t", "=" + TMUX_SESSION, check=False) is None:
             raise Stop("agent_session_absent")
         pane = Pane(runtime)
-        restore = widen(pane)
+        resized, restore = widen(pane)
         try:
-            pane.require(pane.state(pane.target))
-            lines = pane.capture()
+            width, lines = pane.settled(resized)
             if dialog_open(runtime, lines):
                 raise Stop("dialog_open")
             if mode == "message":
+                if composer(runtime, lines) is None:
+                    # Not a screen that is known to take a prompt.
+                    raise Stop("dialog_open")
                 pane.paste(text)
                 # Let the TUI render the completed bracketed paste first.
                 time.sleep(SETTLE)
                 pane.key("Enter")
                 return "sent"
-            if not (claude_working if runtime == "claude-code" else codex_working)(lines):
+            if not (claude_working if runtime == "claude-code" else codex_working)(lines, width < NARROW_COLUMNS):
                 raise Stop("not_working")
             pane.key("Escape")
             return "interrupted"

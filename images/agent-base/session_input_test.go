@@ -12,55 +12,51 @@ import (
 )
 
 // These tests run kyber-session-input against the stub tmux of
-// answer_question_test.go, which replays pane captures. The "real" captures
-// there (Claude Code 2.1.353, Codex 0.179.0, width 80) are reused; the ones
-// built here follow the same layout plus what was seen on real agents on
-// 2026-12-30: while a turn runs Claude Code's footer and Codex's
-// "• Working (" line say "esc to interrupt"; in a 42x13 pane Codex shows
-// "← for agents · esc to interrupt" as its last line and no Working line.
-// Nothing here proves a real TUI takes the keys: that is the acceptance run
-// on real agents.
+// answer_question_test.go, which replays pane captures. The working, idle and
+// interrupted screens are real captures (session_input_captures_test.go);
+// the dialog screens are the answer tests' captures; the rest are built on
+// the same layout for states that were described but not captured. Nothing
+// here proves a real TUI takes the keys: that is the acceptance run on real
+// agents.
 
 // --- built captures --------------------------------------------------------------
-
-const ccWorking = `● Writing the essay about pineapples.
-✻ Pondering… (12s · ↓ 1.2k tokens)
-────────────────────────────────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt
-`
+//
+// The real captures are in session_input_captures_test.go.
 
 // The agent wrote the phrase; the footer under the composer does not carry it.
 const ccPhraseInTranscript = `● To stop me, press esc to interrupt.
   ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt
 ────────────────────────────────────────────────────────────────────────────────
-❯
+❯ please explain esc to interrupt
 ────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ bypass permissions on (shift+tab to cycle)
 `
 
 // An old dialog scrolled up, with the composer under it: not a dialog.
-const ccOldDialogOverIdle = ccFruit + ccIdle
+const ccOldDialogOverIdle = ccFruit + ccRealIdle
 
-const cxFooterOnlyWorking = `› Write a long essay about pineapples.
+// The hint wrapped over two footer lines.
+const ccWorkingWrappedFooter = `────────────────────────────────────────
+❯ 
 ────────────────────────────────────────
-› Ask Codex to do anything
-────────────────────────────────────────
-  ← for agents · esc to interrupt
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to
+  interrupt
 `
 
-// The phrase in the conversation: a quoted status line followed by a later
-// message, and plain text right above the composer.
-const cxPhraseInTranscript = `• Working (3s • esc to interrupt)
-• That line above is what I print while busy: esc to interrupt.
-  esc to interrupt
-────────────────────────────────────────────────────────────────────────────────
+// cxTail is the end of every Codex main view: composer and idle footer.
+const cxTail = `────────────────────────────────────────────────────────────────────────────────
 › Ask Codex to do anything
 ────────────────────────────────────────────────────────────────────────────────
   GPT-6.3-Astra default · ~
   ← for agents · ? for shortcuts
 `
+
+// The phrase in the conversation: a quoted status line followed by a later
+// message, and plain text right above the composer.
+const cxPhraseInTranscript = "• Working (3s • esc to interrupt)\n• That line above is what I print while busy: esc to interrupt.\n  esc to interrupt\n" + cxTail
+
+// The agent's last message starts like the status line and goes on.
+const cxWorkingBulletWithText = "• Working (3s • esc to interrupt)\n  is what my status line says while a turn runs.\n" + cxTail
 
 // The composer holds the phrase as a half-typed draft.
 const cxPhraseInDraft = `────────────────────────────────────────────────────────────────────────────────
@@ -69,6 +65,17 @@ const cxPhraseInDraft = `──────────────────�
   GPT-6.3-Astra default · ~
   ← for agents · ? for shortcuts
 `
+
+// The thread's title, shown in the footer's first line, holds the phrase.
+const cxPhraseInTitle = `────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────
+  GPT-6.3-Astra default · ~ · Explain esc to interrupt
+  ← for agents · ? for shortcuts
+`
+
+// A line of the conversation starts like the answer screen's footer.
+const cxEnterSubmitInTranscript = "• To send the form:\n  enter submit   ^] skip   shift+→ main prompt\n" + cxTail
 
 // --- harness -------------------------------------------------------------------
 
@@ -139,7 +146,7 @@ const sizeWidenedAndRestored = "resize 120x50\nauto\n"
 // --- message -------------------------------------------------------------------
 
 func TestSessionInputMessage_SentWhenIdle(t *testing.T) {
-	for runtime, screen := range map[string]string{"claude-code": ccIdle, "codex": cxIdle} {
+	for runtime, screen := range map[string]string{"claude-code": ccRealIdle, "codex": cxRealIdle} {
 		t.Run(runtime, func(t *testing.T) {
 			h := setupInputHarness(t, screen)
 			out, stderr := h.run("message", runtime, "Reply with only: KIWI\nand nothing else")
@@ -172,17 +179,47 @@ func TestSessionInputMessage_SentWhenIdle(t *testing.T) {
 // question waits (its composer stays usable).
 func TestSessionInputMessage_SentWhileWorkingOrAQuestionWaits(t *testing.T) {
 	for name, tc := range map[string]struct{ runtime, screen string }{
-		"claude working":                     {"claude-code", ccWorking},
-		"claude old dialog over the prompt":  {"claude-code", ccOldDialogOverIdle},
-		"claude survey":                      {"claude-code", ccSurvey},
-		"codex working":                      {"codex", cxMainNative},
-		"codex question pending, main view":  {"codex", cxMainQueued},
-		"codex question pending, small pane": {"codex", cxMain("Pick a fruit?", "Apple", "Banana")},
+		"claude working":                                        {"claude-code", ccRealWorking},
+		"claude working, messages queued":                       {"claude-code", ccRealWorkingQueued},
+		"claude working, small pane":                            {"claude-code", ccRealWorkingNarrow},
+		"claude after an interrupt":                             {"claude-code", ccRealAfterInterrupt},
+		"claude old dialog over the prompt":                     {"claude-code", ccOldDialogOverIdle},
+		"claude built idle prompt":                              {"claude-code", ccIdle},
+		"codex thinking":                                        {"codex", cxRealWorkingThinking},
+		"codex streaming":                                       {"codex", cxRealWorkingStreaming},
+		"codex small pane":                                      {"codex", cxRealWorkingNarrow},
+		"codex after an interrupt":                              {"codex", cxRealAfterInterrupt},
+		"codex working, question in the view":                   {"codex", cxMainNative},
+		"codex question pending, main view":                     {"codex", cxMainQueued},
+		"codex transcript line like the answer screen's footer": {"codex", cxEnterSubmitInTranscript},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := setupInputHarness(t, tc.screen)
 			out, _ := h.run("message", tc.runtime, "hello")
 			h.want(out, "sent", "paste", "key Enter")
+		})
+	}
+}
+
+// A message is pasted only where the composer is: any screen that does not
+// end in rule, prompt row, rule, footer is refused, whatever it is.
+func TestSessionInputMessage_NoComposerOnScreen(t *testing.T) {
+	for name, tc := range map[string]struct{ runtime, screen string }{
+		"claude survey alone":               {"claude-code", ccSurvey},
+		"claude blank screen":               {"claude-code", ""},
+		"claude permission prompt":          {"claude-code", "  Do you want to run this command?\n  ❯ 1. Yes\n    2. No\n  Esc to cancel · Tab to amend\n"},
+		"claude one rule only":              {"claude-code", "────────────────────────────────────────\n❯ \n"},
+		"claude no footer under the rule":   {"claude-code", "────────────────────────────────────────\n❯ \n────────────────────────────────────────\n"},
+		"claude prompt row not at the rule": {"claude-code", "────────────────────────────────────────\n  some text\n❯ \n────────────────────────────────────────\n  ⏵⏵ bypass permissions on\n"},
+		"claude screen with codex's prompt": {"claude-code", cxRealIdle},
+		"codex blank screen":                {"codex", ""},
+		"codex history view":                {"codex", "  Browsing history · rewind\n› 1. Write an essay\n  2. Reply KIWI\n  esc to close\n"},
+		"codex screen with claude's prompt": {"codex", ccRealIdle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setupInputHarness(t, tc.screen)
+			out, _ := h.run("message", tc.runtime, "hello")
+			h.want(out, "dialog_open")
 		})
 	}
 }
@@ -194,7 +231,6 @@ func TestSessionInputMessage_DialogOpen(t *testing.T) {
 		"claude multiSelect":          {"claude-code", ccToppings},
 		"claude submit screen":        {"claude-code", ccSubmit},
 		"claude wrapped footer":       {"claude-code", ccNarrow},
-		"claude other esc-to-cancel":  {"claude-code", "  Do you want to run this command?\n  ❯ 1. Yes\n    2. No\n  Esc to cancel · Tab to amend\n"},
 		"codex answer screen":         {"codex", cxFruit},
 		"codex answer screen, 2 of 2": {"codex", cxDrink},
 		"codex answer screen, typed":  {"codex", cxColourPasted},
@@ -213,7 +249,7 @@ func TestSessionInputMessage_DialogOpen(t *testing.T) {
 func TestSessionInput_InputLockHeld(t *testing.T) {
 	for _, mode := range []string{"message", "interrupt"} {
 		t.Run(mode, func(t *testing.T) {
-			h := setupInputHarness(t, ccWorking)
+			h := setupInputHarness(t, ccRealWorking)
 			holdLock(t, filepath.Join(h.lockDir, "tmux-input.lock"))
 			out, _ := h.run(mode, "claude-code", "hello")
 			h.want(out, "busy")
@@ -227,7 +263,7 @@ func TestSessionInput_InputLockHeld(t *testing.T) {
 func TestSessionInput_SessionRestartLockHeld(t *testing.T) {
 	for _, mode := range []string{"message", "interrupt"} {
 		t.Run(mode, func(t *testing.T) {
-			h := setupInputHarness(t, ccWorking)
+			h := setupInputHarness(t, ccRealWorking)
 			holdLock(t, filepath.Join(h.lockDir, "session.lock"))
 			out, _ := h.run(mode, "claude-code", "hello")
 			h.want(out, "session_restart_in_progress")
@@ -253,7 +289,7 @@ func TestSessionInput_SessionOrPaneAbsent(t *testing.T) {
 	} {
 		for _, mode := range []string{"message", "interrupt"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
-				h := setupInputHarness(t, ccWorking)
+				h := setupInputHarness(t, ccRealWorking)
 				out, _ := h.run(mode, "claude-code", "hello", env)
 				h.want(out, "agent_session_absent")
 			})
@@ -279,7 +315,7 @@ func TestSessionInput_CopyModeIsCancelledFirst(t *testing.T) {
 		h.want(out, "sent", "cancel", "paste", "key Enter")
 	})
 	t.Run("interrupt", func(t *testing.T) {
-		h := setupInputHarness(t, ccWorking)
+		h := setupInputHarness(t, ccRealWorking)
 		h.write("mode", "1")
 		out, _ := h.run("interrupt", "claude-code", "")
 		h.want(out, "interrupted", "cancel", "key Escape")
@@ -409,7 +445,7 @@ func TestSessionInput_TextStaysOutOfArgvStdoutAndStderr(t *testing.T) {
 		check(t, h, out, stderr)
 	})
 	t.Run("interrupt", func(t *testing.T) {
-		h := setupInputHarness(t, "● "+inputCanary+"\n"+ccWorking)
+		h := setupInputHarness(t, "● "+inputCanary+"\n"+ccRealWorking)
 		out, stderr := h.run("interrupt", "claude-code", inputCanary)
 		h.want(out, "interrupted", "key Escape")
 		check(t, h, out, stderr)
@@ -425,16 +461,22 @@ func TestSessionInput_TextStaysOutOfArgvStdoutAndStderr(t *testing.T) {
 // --- interrupt -----------------------------------------------------------------
 
 func TestSessionInputInterrupt_WorkingGetsOneEscape(t *testing.T) {
-	for name, tc := range map[string]struct{ runtime, screen string }{
-		"claude footer":                         {"claude-code", ccWorking},
-		"codex Working line":                    {"codex", cxMainNative},
-		"codex Working line, question queued":   {"codex", cxMainQueued},
-		"codex footer only (small pane)":        {"codex", cxFooterOnlyWorking},
-		"codex Working line under a quoted one": {"codex", "• Working (3s • esc to interrupt)\n" + cxMainNative},
+	for name, tc := range map[string]struct{ runtime, screen, width string }{
+		"claude footer":                                  {"claude-code", ccRealWorking, "120"},
+		"claude footer, messages queued":                 {"claude-code", ccRealWorkingQueued, "120"},
+		"claude queued message started a turn":           {"claude-code", ccRealAfterInterrupt, "120"},
+		"claude cut footer in a pane that stayed narrow": {"claude-code", ccRealWorkingNarrow, "42"},
+		"claude hint wrapped over two lines":             {"claude-code", ccWorkingWrappedFooter, "42"},
+		"codex Working line":                             {"codex", cxRealWorkingThinking, "120"},
+		"codex streaming: footer only":                   {"codex", cxRealWorkingStreaming, "120"},
+		"codex footer only, small pane":                  {"codex", cxRealWorkingNarrow, "42"},
+		"codex Working line, question in view":           {"codex", cxMainNative, "120"},
+		"codex Working line, question queued":            {"codex", cxMainQueued, "120"},
+		"codex Working line under a quoted one":          {"codex", "• Working (3s • esc to interrupt)\n" + cxMainNative, "120"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := setupInputHarness(t, tc.screen)
-			out, stderr := h.run("interrupt", tc.runtime, "")
+			out, stderr := h.run("interrupt", tc.runtime, "", "TMUX_STUB_WIDTH="+tc.width)
 			h.want(out, "interrupted", "key Escape")
 			if stderr != "" {
 				t.Errorf("stderr = %q, want nothing", stderr)
@@ -452,26 +494,45 @@ func TestSessionInputInterrupt_WorkingGetsOneEscape(t *testing.T) {
 // Escape is never sent to a harness that is not working: an idle Codex that
 // gets it twice opens its history view (seen on a real agent).
 func TestSessionInputInterrupt_NotWorkingGetsNoKey(t *testing.T) {
-	for name, tc := range map[string]struct{ runtime, screen string }{
-		"claude idle":                         {"claude-code", ccIdle},
-		"claude survey":                       {"claude-code", ccSurvey},
-		"claude phrase in the conversation":   {"claude-code", ccPhraseInTranscript},
-		"claude old dialog over the prompt":   {"claude-code", ccOldDialogOverIdle},
-		"claude blank screen":                 {"claude-code", ""},
-		"codex idle":                          {"codex", cxIdle},
-		"codex phrase in the conversation":    {"codex", cxPhraseInTranscript},
-		"codex phrase in the composer":        {"codex", cxPhraseInDraft},
-		"codex blank screen":                  {"codex", ""},
-		"codex Working line without composer": {"codex", "• Working (3s • esc to interrupt)\n"},
+	for name, tc := range map[string]struct{ runtime, screen, width string }{
+		"claude idle":              {"claude-code", ccRealIdle, "120"},
+		"claude idle, narrow":      {"claude-code", ccRealIdle, "42"},
+		"claude built idle prompt": {"claude-code", ccIdle, "120"},
+		"claude survey":            {"claude-code", ccSurvey, "120"},
+		"claude phrase in the conversation and the draft": {"claude-code", ccPhraseInTranscript, "120"},
+		"claude old dialog over the prompt":               {"claude-code", ccOldDialogOverIdle, "120"},
+		"claude cut footer at full width":                 {"claude-code", ccRealWorkingNarrow, "120"},
+		"claude blank screen":                             {"claude-code", "", "120"},
+		"codex idle":                                      {"codex", cxRealIdle, "120"},
+		"codex idle, narrow":                              {"codex", cxRealIdle, "42"},
+		"codex after an interrupt":                        {"codex", cxRealAfterInterrupt, "120"},
+		"codex built idle":                                {"codex", cxIdle, "120"},
+		"codex phrase in the conversation":                {"codex", cxPhraseInTranscript, "120"},
+		"codex Working bullet that goes on":               {"codex", cxWorkingBulletWithText, "120"},
+		"codex phrase in the composer":                    {"codex", cxPhraseInDraft, "120"},
+		"codex phrase in the thread title":                {"codex", cxPhraseInTitle, "120"},
+		"codex blank screen":                              {"codex", "", "120"},
+		"codex Working line without composer":             {"codex", "• Working (3s • esc to interrupt)\n", "120"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := setupInputHarness(t, tc.screen)
-			out, _ := h.run("interrupt", tc.runtime, "")
+			out, _ := h.run("interrupt", tc.runtime, "", "TMUX_STUB_WIDTH="+tc.width)
 			h.want(out, "not_working")
 			if got := h.read("size.log"); got != sizeWidenedAndRestored {
 				t.Errorf("size.log = %q, want automatic sizing restored", got)
 			}
 		})
+	}
+}
+
+// The screen is read once the harness has redrawn at the new size: the
+// capture is repeated until two in a row agree.
+func TestSessionInputInterrupt_WaitsForTheRedraw(t *testing.T) {
+	h := setupInputHarness(t, ccRealWorking)
+	out, _ := h.run("interrupt", "claude-code", "")
+	h.want(out, "interrupted", "key Escape")
+	if got := strings.Count(h.read("argv.log"), " capture-pane "); got < 2 {
+		t.Errorf("captures = %d, want at least two that agree", got)
 	}
 }
 
@@ -493,7 +554,7 @@ func TestSessionInputInterrupt_DialogOpen(t *testing.T) {
 }
 
 func TestSessionInputInterrupt_WindowWithItsOwnSizeKeepsIt(t *testing.T) {
-	h := setupInputHarness(t, ccWorking)
+	h := setupInputHarness(t, ccRealWorking)
 	h.write("window-size", "window-size manual\n")
 	out, _ := h.run("interrupt", "claude-code", "")
 	h.want(out, "interrupted", "key Escape")
@@ -506,7 +567,7 @@ func TestSessionInput_UnsupportedHarness(t *testing.T) {
 	for _, runtime := range []string{"hermes", "some-future-harness"} {
 		for _, mode := range []string{"message", "interrupt"} {
 			t.Run(runtime+"/"+mode, func(t *testing.T) {
-				h := setupInputHarness(t, ccWorking)
+				h := setupInputHarness(t, ccRealWorking)
 				out, _ := h.run(mode, runtime, "hello")
 				h.want(out, "unsupported")
 				if h.read("argv.log") != "" {
@@ -518,7 +579,7 @@ func TestSessionInput_UnsupportedHarness(t *testing.T) {
 }
 
 func TestSessionInput_BadArguments(t *testing.T) {
-	h := setupInputHarness(t, ccWorking)
+	h := setupInputHarness(t, ccRealWorking)
 	script := filepath.Join(dispatchRepoRoot(t), "images/agent-base/scripts/kyber-session-input")
 	for _, args := range [][]string{{}, {"message"}, {"type", "claude-code"}, {"interrupt", "claude-code", "now"}} {
 		cmd := exec.Command(script, args...)
