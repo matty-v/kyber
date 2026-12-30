@@ -188,3 +188,59 @@ func TestSubscriptionLimitsDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
 		}
 	}
 }
+
+// Session input (a message typed into the live session, and Escape to
+// interrupt a turn) is declared per runtime: only Claude Code and Codex had
+// their key behaviour proven on real agents; Hermes was not tested.
+// Enumerates the whole registry so a new runtime cannot inherit the
+// capability by accident, and pins the availability rule the console gates
+// on: the feature needs no boot evidence, so it is available whenever a
+// declaring agent runs.
+func TestSessionInputDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
+	qualified := map[string]bool{"claude-code": true, "codex": true}
+	descriptors := runtimes.Descriptors()
+	if len(descriptors) < 3 {
+		t.Fatalf("expected every registered runtime, got %d descriptors", len(descriptors))
+	}
+	now := time.Now()
+	for _, d := range descriptors {
+		for _, tc := range []struct {
+			name      string
+			mutate    func(*kyberv1.Agent)
+			wantState string // for a qualified runtime
+			wantWhy   string
+		}{
+			{"running", func(*kyberv1.Agent) {}, "available", "supported"},
+			{"running without boot evidence", func(a *kyberv1.Agent) { a.Status.Runtime.Capabilities = nil }, "available", "supported"},
+			{"stopped", func(a *kyberv1.Agent) { a.Status.Phase = kyberv1.AgentPhaseStopped }, "unavailable", "agent_not_running"},
+			{"needs auth", func(a *kyberv1.Agent) { a.Status.Phase = kyberv1.AgentPhaseNeedsAuth }, "unavailable", "agent_not_running"},
+			{"runtime unusable", func(a *kyberv1.Agent) { unusable := false; a.Status.Runtime.Usable = &unusable }, "unavailable", "runtime_unusable"},
+		} {
+			t.Run(d.ID+"/"+tc.name, func(t *testing.T) {
+				if got := d.Supports(runtimes.SessionInput); got != qualified[d.ID] {
+					t.Fatalf("%s declares session-input=%v, want %v", d.ID, got, qualified[d.ID])
+				}
+				a := &kyberv1.Agent{}
+				a.Spec.Runtime = d.ID
+				a.Status.Phase = kyberv1.AgentPhaseRunning
+				tc.mutate(a)
+				got, present := runtimes.AvailabilityMap(a, now)[runtimes.SessionInput]
+				if !present {
+					t.Fatal("runtimeCapabilities omits session-input")
+				}
+				if got != runtimes.AvailabilityFor(a, runtimes.SessionInput, now) {
+					t.Fatalf("AvailabilityMap %+v disagrees with AvailabilityFor", got)
+				}
+				if !qualified[d.ID] {
+					if got.Supported || got.State != "unavailable" || got.Reason != "unsupported" {
+						t.Fatalf("an undeclared runtime reports %+v", got)
+					}
+					return
+				}
+				if !got.Supported || got.State != tc.wantState || got.Reason != tc.wantWhy {
+					t.Fatalf("got %+v, want supported %s (%s)", got, tc.wantState, tc.wantWhy)
+				}
+			})
+		}
+	}
+}

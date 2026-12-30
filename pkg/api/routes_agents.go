@@ -900,6 +900,19 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The operator's message to the agent and "interrupt the current turn":
+	// both type into the agent's terminal under agents:exec, POST only (any
+	// other method falls through to the POST-only guard below). See
+	// routes_session_input.go.
+	if action == "message" && r.Method == http.MethodPost {
+		s.handleAgentMessage(w, r, name)
+		return
+	}
+	if action == "interrupt" && r.Method == http.MethodPost {
+		s.handleAgentInterrupt(w, r, name)
+		return
+	}
+
 	// Disk export (MAT-87): async jobs that archive the agent's volume.
 	if action == "exports" || strings.HasPrefix(action, "exports/") {
 		s.handleAgentExports(w, r, name, strings.TrimPrefix(strings.TrimPrefix(action, "exports"), "/"))

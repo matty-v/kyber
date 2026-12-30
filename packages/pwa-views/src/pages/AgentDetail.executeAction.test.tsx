@@ -103,6 +103,12 @@ vi.mock('../hooks/usePendingQuestion', () => ({
   useAnswerPendingQuestion: () => async () => ({ kind: 'failed', message: 'not sent in this test' }),
 }))
 
+// The message box and the interrupt need a cluster; nothing here sends either.
+vi.mock('../hooks/useSessionInput', () => ({
+  useSendAgentMessage: () => async () => ({ kind: 'error', message: 'not sent in this test' }),
+  useInterruptAgent: () => async () => ({ kind: 'error', message: 'not sent in this test' }),
+}))
+
 import * as useAPIModule from '../hooks/useAPI'
 import { AgentDetail } from './AgentDetail'
 import { RoutePrefixProvider } from '../lib/route-prefix'
