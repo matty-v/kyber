@@ -148,7 +148,7 @@ keys were not tested.
 - Availability (HC-09): the feature needs no boot evidence. It is `available`
   while a declaring agent is Running with a usable runtime, and `unavailable`
   with reason `unsupported` for a runtime that does not declare it. The
-  console shows the message box and "Interrupt current turn" only when the
+  console shows the message box and "Interrupt" only when the
   agent's `runtimeCapabilities` reports it available; a control plane that
   does not report the key has no such routes, so a missing key hides both.
 - Failure behavior (HC-10): a request for an agent whose runtime does not

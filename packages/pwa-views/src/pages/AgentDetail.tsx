@@ -858,7 +858,7 @@ export function AgentDetail() {
   const hasAgentActions = sessionActions.length > 0
   const hasPodActions = lifecycleItemsInMore(agent.phase).length > 0
 
-  // The message box and "Interrupt current turn": a running agent whose
+  // The message box and "Interrupt": a running agent whose
   // runtime takes typed input from here.
   const canSendInput = sessionInputAvailable(agent.phase, agent.runtimeCapabilities)
   const setMessageText = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }))
@@ -1108,7 +1108,7 @@ export function AgentDetail() {
                   {canSendInput && (
                     <DropdownMenuItem onSelect={() => { void interruptTurn() }}>
                       <OctagonX className="h-3.5 w-3.5" />
-                      Interrupt current turn
+                      Interrupt
                     </DropdownMenuItem>
                   )}
                   <SessionMenuItems phase={agent.phase} capabilities={agent.runtimeCapabilities} onSelect={setPending} />

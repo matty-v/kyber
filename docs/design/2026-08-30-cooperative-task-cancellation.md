@@ -64,7 +64,7 @@ not silently assumed by this design.
 
 `POST /api/v1/agents/{name}/interrupt` sends one Escape to a Claude Code or
 Codex TUI in production. It is an exception to the rule above, and a narrow
-one: it is a person pressing "Interrupt current turn" in the console (the
+one: it is a person pressing "Interrupt" in the console (the
 same key they would press in the terminal, under `agents:exec`), not Kyber
 cancelling a task. It claims nothing this design says a keystroke cannot
 deliver: no task is marked canceled, no acknowledgment is awaited, and the

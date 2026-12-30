@@ -208,7 +208,7 @@ export const handlers = [
     }
     return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
   }),
-  // A message to the agent and "Interrupt current turn": both are accepted,
+  // A message to the agent and "Interrupt": both are accepted,
   // as from a running agent that is working.
   http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/message`, () => new HttpResponse(null, { status: 204 })),
   http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/interrupt`, () => new HttpResponse(null, { status: 204 })),

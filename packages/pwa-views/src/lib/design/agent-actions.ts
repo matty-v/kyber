@@ -34,7 +34,7 @@ export function sessionItemsInMore(phase: AgentPhase, capabilities?: Record<stri
 }
 
 // Whether the agent takes a message and an interrupt from the console: the
-// message box and "Interrupt current turn". Both type into the live session,
+// message box and "Interrupt". Both type into the live session,
 // so the agent must be Running, and only runtimes whose keys were proven
 // declare the `session-input` feature. Unlike the session actions above, a
 // server that does not report the feature hides both: it has no routes for
