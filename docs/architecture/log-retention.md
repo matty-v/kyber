@@ -908,12 +908,15 @@ phone-sized pane may have scrolled the title off). It prints one JSON line:
 cursor row. The id is `screen-` and the first 16 hex digits of a SHA-256 over
 the title, the detail and the labels with all whitespace removed, so a
 re-wrap at another width does not change it. The control plane accepts only
-that shape, within the pending-question bounds, and turns it into one
+that shape, within the pending-question bounds and with no control character
+in the title or a label and none but single newlines between paragraphs in
+the detail, and turns it into one
 question: `text` the title, `detail` the rest, 2 to 8 options. A failed or
 timed-out exec, output it does not accept, and an image without the script
 all leave the reader's answer in place; none of them fails the route. An
 image without the script is remembered per pod UID, asked once and logged
-once.
+once; output that is not accepted is logged once per pod UID (debug after
+that) and the screen goes on being read.
 
 **The recognised shape (Claude Code).** Blank lines are structure. The last
 line of the screen is exactly `enter to confirm · esc to cancel`; above a
@@ -924,8 +927,15 @@ title and the rest the detail. A row starts in the run's row column, after
 `❯ ` (the cursor) or two spaces; a line indented deeper continues the row
 above. Rows are numbered `N. ` from 1 in order, or none is. Two to eight
 rows, exactly one cursor. AskUserQuestion's dialog (its footer can end with
-the same words in a narrow pane), a rule that closes the composer, and
-anything else are "nothing pending". Evidence: one real capture (folder
+the same words in a narrow pane) and anything else are "nothing pending". So
+is every screen whose capture shows the harness's composer (a rule, exactly
+one line starting with `❯`, a rule, directly under each other) at or above
+the prompt's rule: lines under a composer are its footer or a status line,
+which the agent's own settings can fill with any text, a look-alike prompt
+included, and Enter there would go to the composer. A rule and a `❯` row in
+the conversation, followed by other lines, are not a composer. The cost: a
+real prompt drawn under the last frame of an earlier harness run that is
+still in the capture is not read. Evidence: one real capture (folder
 trust, 100 columns) and one screen transcribed from a screenshot (resume).
 
 **The answer.** `POST …/pending-question/answer` (`agents:exec`, the same

@@ -143,8 +143,11 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
   const shown = outcome && (outcome.value.kind !== 'sent' || outcome.listed === listed) ? outcome.value : null
   // Sent: the card clears when the stream reports no question. Denied, too
   // old or a kind of question that cannot be answered here: trying again
-  // cannot work.
-  const locked = sending || shown?.kind === 'sent' || shown?.kind === 'denied' || shown?.kind === 'too_old' || shown?.kind === 'unsupported'
+  // cannot work. A prompt is the exception for "cannot be answered here":
+  // that is said of the one choice tapped (a row above the prompt's cursor
+  // cannot be reached), and the other choices may still go through.
+  const prompt = question.kind === 'prompt'
+  const locked = sending || shown?.kind === 'sent' || shown?.kind === 'denied' || shown?.kind === 'too_old' || (shown?.kind === 'unsupported' && !prompt)
   const formId = useId()
 
   // One single-select question is answered by one tap, or by Send: for text,
@@ -153,7 +156,6 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
   // else is chosen per question and sent together.
   const single = question.questions.length === 1 && !question.questions[0].multiSelect
   // A prompt takes one of its options and nothing else: no text box, no Send.
-  const prompt = question.kind === 'prompt'
   const draftOf = (q: PendingQuestionItem) => drafts[q.index] ?? EMPTY
   const update = (q: PendingQuestionItem, change: Partial<Draft>) => setDrafts((d) => ({ ...d, [q.index]: { ...(d[q.index] ?? EMPTY), ...change } }))
 

@@ -607,7 +607,14 @@ describe('a prompt the harness drew itself', () => {
     fireEvent.click(option('Yes, I trust this folder'))
     await settle(UNSUPPORTED)
     expect(screen.getByRole('status')).toHaveTextContent('This kind of question can only be answered in the terminal.')
-    // That cannot work from here: nothing more to press.
+    // That choice cannot be reached from here (it is above the prompt's
+    // cursor); the others still can, so nothing is disabled.
+    expect(option('No, exit')).toBeEnabled()
+    expect(option('Yes, I trust this folder')).toBeEnabled()
+    fireEvent.click(option('No, exit'))
+    expect(sends).toHaveLength(4)
+    await settle(SENT)
+    expect(screen.getByRole('status')).toHaveTextContent('Sent')
     expect(option('No, exit')).toBeDisabled()
   })
 })

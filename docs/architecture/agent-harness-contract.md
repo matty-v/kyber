@@ -190,8 +190,10 @@ have none.
   console is gated on it: the control plane decides per read.
 - Failure behavior (HC-10): a runtime that does not declare the feature is
   never screen-read. An image that predates the script is asked once per pod
-  and then left alone; the read route answers as it did before the feature,
-  and the answer route says `501 runtime_image_too_old`. A screen the script
+  and then left alone: the read route answers as it did before the feature,
+  so no prompt is ever shown for such an agent and there is nothing to
+  answer. (`501 runtime_image_too_old` from the answer route exists only for
+  a script that vanished between the read and the answer.) A screen the script
   does not recognise is "nothing pending", never a guess. An answer re-reads
   the screen before every key and stops (`partly_sent`) the moment it is not
   what the key expects.

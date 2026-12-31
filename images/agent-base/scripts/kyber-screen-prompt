@@ -61,7 +61,12 @@ Blank lines are structure:
 Rows are numbered "N. " from 1 in order, or none is. Two to eight rows,
 exactly one with the cursor. Nothing else is a prompt: AskUserQuestion's
 dialog (its own footer, which in a narrow pane can END with this one), a
-composer, a survey, text that quotes the footer.
+survey, text that quotes the footer, and ANYTHING while the harness's
+composer (a rule, one line starting with "❯", a rule) is drawn in the capture
+above it: lines under a composer are its footer or a status line, which the
+agent's own settings can fill with any text, a look-alike prompt included.
+(So a prompt drawn under the last frame of an earlier harness run that is
+still in the capture is not read either.)
 
 Proven keys (on the folder-trust prompt): Down moves the cursor one row,
 Enter confirms the cursor row. Nothing else is sent.
@@ -199,15 +204,18 @@ def ask_dialog_footer(rows):
     return False
 
 
-def composer_lower_rule(rows, rule):
-    """Whether the rule at this line closes the harness's composer: the
-    nearest rule above it has the composer's prompt row directly under it (as
-    kyber-session-input finds the composer). Text under a composer is its
-    footer area, not a prompt's heading."""
-    for n in range(rule - 1, max(-1, rule - 1 - HEADING_SEARCH), -1):
-        if is_rule(rows[n]):
-            return n + 1 < rule and rows[n + 1].startswith(CURSOR)
-    return False
+def composer_above(rows, rule):
+    """Whether the harness's composer is drawn anywhere in the capture at or
+    above the rule at this line: a rule, exactly one line that starts with
+    the prompt mark, a rule, one directly under the other (every real
+    capture of the composer; the closing rule may be this one). While the
+    harness shows its composer it is not stopped on a prompt of its own, so
+    what stands under one (its footer, a status line the agent's settings
+    draw there, whatever those lines say) is never read as a prompt. A rule
+    and a prompt-mark row followed by other lines is the conversation (a
+    rendered rule, the operator's message), not a composer."""
+    return any(is_rule(rows[n]) and rows[n + 1].startswith(CURSOR) and is_rule(rows[n + 2])
+               for n in range(rule - 1))
 
 
 def read_options(run, width):
@@ -294,7 +302,7 @@ def parse(lines, width):
         if is_rule(rows[m]):
             rule = m
             break
-    if rule is None or rule == bottom or composer_lower_rule(rows, rule):
+    if rule is None or rule == bottom or composer_above(rows, rule):
         return None
     paragraphs, current, count = [], [], 0
     for line in rows[rule + 1:bottom + 1]:

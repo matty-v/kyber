@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/remotecommand"
@@ -48,9 +50,11 @@ const (
 	// The script's two modes, its first argument.
 	screenPromptModeRead   = "read"
 	screenPromptModeAnswer = "answer"
-	// A title and a detail of 2000 characters and eight labels of 200, every
-	// character escaped as \uXXXX, plus framing.
-	screenPromptReadStdoutMax = 48 << 10
+	// The script's largest line: a title and a detail of 2000 characters and
+	// eight labels of 200, every one a character outside the BMP, which the
+	// script's JSON writes as a surrogate pair of twelve bytes (67200 bytes),
+	// plus framing. The decoded lengths are what is limited (Document.Valid).
+	screenPromptReadStdoutMax = 72 << 10
 	screenPromptStderrMax     = 4 << 10
 	// Past this many remembered pods the memory is dropped: each is then
 	// asked once more.
@@ -65,8 +69,9 @@ var screenPromptReadTimeout = 5 * time.Second
 // agent container of podName, with stdin attached.
 type ScreenPromptExecFunc func(ctx context.Context, podName, mode, runtimeID string, stdin io.Reader) (stdout, stderr []byte, err error)
 
-// screenPromptAbsentPods is the set of pods whose image has no
-// kyber-screen-prompt. Its zero value is ready to use.
+// screenPromptAbsentPods is a bounded set of pods: those whose image has no
+// kyber-screen-prompt, and (a second set) those whose invalid screen read
+// was already logged. Its zero value is ready to use.
 type screenPromptAbsentPods struct {
 	mu   sync.Mutex
 	pods map[types.UID]struct{}
@@ -173,7 +178,13 @@ func (s *Server) readScreenPrompt(ctx context.Context, t *subagentTarget) (doc p
 	}
 	doc, ok = decodeScreenPrompt(stdout)
 	if !ok {
-		slog.Warn("screen prompt read returned an invalid document", "agent", t.name, "stdout_bytes", len(stdout))
+		// Every poll would repeat it while the screen stays as it is: said
+		// once per pod, and at debug after that.
+		level := slog.LevelDebug
+		if s.screenPromptInvalid.add(t.pod.UID) {
+			level = slog.LevelWarn
+		}
+		slog.Log(ctx, level, "screen prompt read returned an invalid document", "agent", t.name, "stdout_bytes", len(stdout))
 	}
 	return doc, ok
 }
@@ -192,8 +203,17 @@ func decodeScreenPrompt(stdout []byte) (pendingquestion.Document, bool) {
 	if line.Cursor == nil || *line.Cursor < 0 || *line.Cursor >= len(line.Options) {
 		return pendingquestion.Document{}, false
 	}
+	// The script writes single-spaced text, and a newline only between the
+	// paragraphs of the detail. Any other control character is not its
+	// output and is not passed on.
+	if !screenPromptText(line.Title, false) || !screenPromptText(line.Detail, true) {
+		return pendingquestion.Document{}, false
+	}
 	options := make([]pendingquestion.Option, 0, len(line.Options))
 	for _, label := range line.Options {
+		if !screenPromptText(label, false) {
+			return pendingquestion.Document{}, false
+		}
 		options = append(options, pendingquestion.Option{Label: label})
 	}
 	doc := pendingquestion.Document{Pending: true, ID: line.ID, Kind: pendingquestion.KindPrompt,
@@ -202,6 +222,24 @@ func decodeScreenPrompt(stdout []byte) (pendingquestion.Document, bool) {
 		return pendingquestion.Document{}, false
 	}
 	return doc, true
+}
+
+// screenPromptText reports whether s is text the script can have read off a
+// screen: valid UTF-8 with no control character, other than (when paragraphs
+// is set) single newlines between non-empty paragraphs.
+func screenPromptText(s string, paragraphs bool) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	if paragraphs && (strings.HasPrefix(s, "\n") || strings.HasSuffix(s, "\n") || strings.Contains(s, "\n\n")) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) && !(paragraphs && r == '\n') {
+			return false
+		}
+	}
+	return true
 }
 
 // answerScreenPrompt is the answer route for a prompt (doc is a fresh read

@@ -186,9 +186,12 @@ func (s *Server) readPendingQuestion(ctx context.Context, t *subagentTarget, scr
 // (routes_pending_question_answer.go) decides on it whether an answer still
 // fits the question, and afterwards whether the question closed, so a
 // document up to pendingQuestionTTL old is not good enough there. The result
-// refreshes the cache for the viewers of the read route. With screen set the
-// document is merged with a screen read, as in readPendingQuestion; only a
-// caller holding agents:exec may ask for that.
+// refreshes the reader's cache entry for the viewers of the read route. With
+// screen set the document is merged with a screen read, as in
+// readPendingQuestion (only a caller holding agents:exec may ask for that),
+// and refreshes the merged entry too. Without it the merged entry is dropped:
+// it was made from an older read, and a viewer holding agents:exec must not
+// be shown a question from it that this read says was answered.
 func (s *Server) readPendingQuestionFresh(ctx context.Context, t *subagentTarget, screen bool) (pendingquestion.Document, time.Time, *subagentProblem) {
 	reader, ok := pendingquestion.ReaderFor(t.runtime)
 	if !ok {
@@ -205,6 +208,8 @@ func (s *Server) readPendingQuestionFresh(ctx context.Context, t *subagentTarget
 	if screen && t.screenPrompt {
 		doc = s.mergeScreenPrompt(ctx, t, doc)
 		s.subagentReads.store(pendingQuestionScreenCacheKey(t.name), subagentCached{podUID: t.pod.UID, at: at, question: doc})
+	} else {
+		s.subagentReads.forget(pendingQuestionScreenCacheKey(t.name))
 	}
 	return doc, at, nil
 }

@@ -1259,7 +1259,10 @@ screen shape:** the script recognises exactly one (last line
 exactly one `❯`, a blank line, a heading under the nearest rule; blank lines
 are structure) from one real capture and one transcribed screenshot, and
 answers `{"pending": false}` for anything else, including AskUserQuestion's
-dialog and a composer. Add a shape or a runtime only from a real capture.
+dialog and ANY screen whose capture shows the composer (rule, one `❯` line,
+rule, consecutive) at or above the prompt's rule: a status line under the
+composer can draw a look-alike. The control plane rejects control characters
+in what the script returns (a newline only between detail paragraphs). Add a shape or a runtime only from a real capture.
 `read` takes no lock, sends no key, does not resize and leaves copy-mode
 alone. `answer` (`{"id","option"}` on stdin, from the answer route's branch
 on kind `prompt` before `fitPendingAnswer`; text or several options are

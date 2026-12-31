@@ -220,6 +220,18 @@ func TestScreenPromptMergeRules(t *testing.T) {
 		{name: "no cursor", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, `, "cursor": 0`, "", 1)}, wantReads: 1},
 		{name: "cursor past the options", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, `"cursor": 0`, `"cursor": 2`, 1)}, wantReads: 1},
 		{name: "not pending with a title", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{`{"pending": false, "title": "x"}`}, wantReads: 1},
+		// Text the script cannot have written.
+		{name: "an escape character in the title", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "Trust this", `Trust \u001b[31mthis`, 1)}, wantReads: 1},
+		{name: "a newline in the title", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "Trust this", `Trust\nthis`, 1)}, wantReads: 1},
+		{name: "a newline in a label", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "No, exit", `No,\nexit`, 1)}, wantReads: 1},
+		{name: "a carriage return in a label", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "Yes, I", `Yes,\rI`, 1)}, wantReads: 1},
+		{name: "a tab in the detail", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "Files here", `Files\there`, 1)}, wantReads: 1},
+		{name: "a C1 control in the detail", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "Files here", `Files\u009bhere`, 1)}, wantReads: 1},
+		{name: "an empty paragraph in the detail", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, `\nFiles`, `\n\nFiles`, 1)}, wantReads: 1},
+		{name: "a detail ending in a newline", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, `run code.`, `run code.\n`, 1)}, wantReads: 1},
+		// The longest prompt the script can write, every character escaped
+		// as a surrogate pair, fits.
+		{name: "the largest prompt, all outside the BMP", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{largestPromptLine()}, wantKind: "prompt", wantReads: 1},
 		{name: "oversized", objs: claudeAlpha(), reader: noQuestionDoc, reads: []string{strings.Replace(samplePromptLine, "Files here", strings.Repeat("x", screenPromptReadStdoutMax), 1)}, wantReads: 1},
 		// Only a Running agent of a runtime that declares the feature.
 		{name: "codex is not screen-read", objs: []client.Object{subagentAgent("alpha", "codex"), subagentPod("alpha", "uid-1")}, reader: noQuestionDoc, reads: []string{samplePromptLine}},
@@ -239,6 +251,62 @@ func TestScreenPromptMergeRules(t *testing.T) {
 				t.Fatalf("screen reads = %d, want %d", got, tc.wantReads)
 			}
 		})
+	}
+}
+
+// largestPromptLine is the script's line for a title and a detail of 2000
+// characters and eight labels of 200, as its JSON writes characters outside
+// the BMP: twelve bytes each.
+func largestPromptLine() string {
+	astral := func(n int) string { return strings.Repeat(`\ud83d\ude00`, n) }
+	labels := make([]string, 8)
+	for i := range labels {
+		labels[i] = `"` + astral(199) + string(rune('a'+i)) + `"`
+	}
+	return `{"pending": true, "id": "` + screenPromptID + `", "title": "` + astral(2000) + `", "detail": "` + astral(2000) + `", "options": [` + strings.Join(labels, ", ") + `], "cursor": 0}` + "\n"
+}
+
+// A screen read that is not the script's output is logged once per pod, not
+// on every poll, and the screen goes on being read.
+func TestScreenPromptInvalidReadIsLoggedOncePerPod(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	screen := &fakeScreenExec{reads: []string{"not a document", "not a document", "not a document", samplePromptLine}}
+	s, _, h := promptServer(t, &fakeSubagentExec{stdout: noQuestionDoc}, screen, claudeAlpha()...)
+	for i := 0; i < 3; i++ {
+		expireSubagentCache(s)
+		if rr := subagentGet(h, "both-key", "/api/v1/agents/alpha/pending-question"); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"pending":false`) {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+	}
+	if got := strings.Count(logs.String(), "invalid document"); got != 1 {
+		t.Fatalf("logged %d times, want once: %s", got, logs.String())
+	}
+	expireSubagentCache(s)
+	if rr := subagentGet(h, "both-key", "/api/v1/agents/alpha/pending-question"); !strings.Contains(rr.Body.String(), `"kind":"prompt"`) {
+		t.Fatalf("the screen was not read again: %s", rr.Body.String())
+	}
+}
+
+// An ordinary question answered: a viewer holding agents:exec reads through
+// the merged cache entry, which must not go on showing the answered question.
+func TestQuestionAnswerDropsTheMergedCacheEntry(t *testing.T) {
+	screen := &fakeScreenExec{reads: []string{noPromptLine}}
+	reader := readerSequence(answerSingleDoc, answerSingleDoc, noQuestionDoc)
+	_, question, h := promptServer(t, reader, screen, claudeAlpha()...)
+	const path = "/api/v1/agents/alpha/pending-question"
+	if rr := subagentGet(h, "both-key", path); !strings.Contains(rr.Body.String(), `"kind":"question"`) {
+		t.Fatalf("before: %s", rr.Body.String())
+	}
+	if rr := answerPost(h, "both-key", path+"/answer", answerSingleBody); errorCode(t, rr.Body.Bytes()) != "closed" || question.count() != 1 {
+		t.Fatalf("answer: %d %s", rr.Code, rr.Body.String())
+	}
+	for _, key := range []string{"both-key", "reader-key"} {
+		if rr := subagentGet(h, key, path); !strings.Contains(rr.Body.String(), `"pending":false`) {
+			t.Fatalf("after, %s: %s", key, rr.Body.String())
+		}
 	}
 }
 
@@ -386,7 +454,7 @@ func TestScreenPromptTextStaysOutOfLogsAuditAndKubernetes(t *testing.T) {
 		t.Fatalf("read: %d %s", rr.Code, rr.Body.String())
 	}
 	// Reads that are refused or fail, each quoting the screen.
-	for _, bad := range []fakeScreenExec{
+	for _, bad := range []*fakeScreenExec{
 		{reads: []string{samplePromptLine + `{"extra":"` + promptCanary + `"}`}},
 		{reads: []string{`{"pending": true, "surprise": "` + promptCanary + `"}`}},
 		{reads: []string{promptCanary}},

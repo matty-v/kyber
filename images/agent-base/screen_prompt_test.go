@@ -169,8 +169,9 @@ func TestScreenPromptRead_IDIgnoresWrappingAndTheCursor(t *testing.T) {
 	if second.ID != trustID || second.Cursor == nil || *second.Cursor != 1 {
 		t.Errorf("cursor on the second row: %+v", second)
 	}
-	// Text over the rule (the conversation, an old composer) does not matter.
-	under := setupInputHarness(t, ccRealIdle+ccRealTrust).readPrompt("claude-code")
+	// The conversation over the rule does not matter, a rendered rule and
+	// the operator's message in it included: those are not a composer.
+	under := setupInputHarness(t, ccBuiltTranscriptAbove+ccRealTrust).readPrompt("claude-code")
 	if under.ID != trustID {
 		t.Errorf("with a conversation above: %+v", under)
 	}
@@ -204,6 +205,11 @@ func TestScreenPromptRead_NotAPrompt(t *testing.T) {
 		"built idle":                            ccIdle,
 		"narrow question":                       ccNarrow,
 		"prompt scrolled up, composer under it": ccRealTrust + ccRealIdle,
+		// A composer is still drawn above: what is under it is not a prompt.
+		"real composer, then the real prompt":      ccRealIdle + ccRealTrust,
+		"a look-alike prompt in the status line":   ccBuiltStatusLineImitation,
+		"a look-alike far below the composer":      ccRealIdle + strings.Repeat("  status\n", 45) + builtPrompt(" Title\n", " ❯ Yes", "   No"),
+		"a composer holding a queued-message hint": ccRealWorkingQueued + builtPrompt(" Title\n", " ❯ Yes", "   No"),
 		// multiSelect's Submit row: its footer ENDS with the prompt's footer.
 		"multiSelect on Submit": toppings(0, "1001", "extra olives"),
 		"multiSelect on Submit, footer wrapped so its last line is the prompt's footer": "────────────────────────────────────────\n  Ask · Toppings\n\n  ❯ Cheese\n    Ham\n\n  ↑/↓ to navigate ·\n  enter to confirm · esc to cancel\n",

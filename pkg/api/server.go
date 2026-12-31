@@ -355,6 +355,9 @@ type Server struct {
 	// screenPromptAbsent remembers the pods whose image has no
 	// kyber-screen-prompt, so each is asked once, not on every poll.
 	screenPromptAbsent screenPromptAbsentPods
+	// screenPromptInvalid remembers the pods whose screen read was already
+	// reported as not the script's output, so a poll does not repeat it.
+	screenPromptInvalid screenPromptAbsentPods
 
 	// SubagentExec runs a fixed reader in an agent pod's transcript-tailer
 	// container: the subagent reader (routes_subagents.go) and the

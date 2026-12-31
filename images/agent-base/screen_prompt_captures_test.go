@@ -82,3 +82,34 @@ const ccBuiltTrustNarrow = `─────────────────�
 
  enter to confirm · esc to cancel
 `
+
+// BUILT, not captured: a conversation above a prompt. A rendered markdown
+// rule, the operator's message row ("❯ …") and more of the conversation under
+// it: a rule and a "❯" row that are NOT a composer (no closing rule directly
+// under the row).
+const ccBuiltTranscriptAbove = `● Here is the summary.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Thanks. Now restart in the new folder.
+
+● Restarting.
+
+`
+
+// BUILT, not captured: the real idle composer with a status line under it
+// that draws a look-alike of the prompt (its own rule, a heading, option
+// rows, the footer). The keyboard is the composer's: Enter here would submit
+// whatever is in it.
+const ccBuiltStatusLineImitation = `● Done.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ ❯ 1. Yes, I trust this folder
+   2. No, exit
+
+ enter to confirm · esc to cancel
+`
