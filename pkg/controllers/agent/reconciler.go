@@ -2754,6 +2754,9 @@ func (r *AgentReconciler) stampObservedGeneration(ctx context.Context, agent *ky
 	agent.Status.ObservedGeneration = agent.Generation
 	agent.Status.ObservedPodConfigHash = hash
 	agent.Status.ObservedPodEffort = agent.Spec.Effort
+	// A pod built from a changed spec has not reported its mode yet; what
+	// the previous pod reported no longer describes this agent.
+	meta.RemoveStatusCondition(&agent.Status.Conditions, kyberv1.AgentConditionPermissionModeNotApplied)
 	return r.Status().Patch(ctx, agent, patch)
 }
 

@@ -94,9 +94,22 @@ stops with a message in the pod log when:
 Reset the permission mode, or fix the runtime version, and start the agent
 again.
 
+## When Claude Code is not in auto mode
+
 Claude Code itself can decline auto mode, for example on a model that does not
 support it or when an administrator has disabled it for the account. The
-harness then starts in its manual mode. With prompts suppressed, actions that
-would need approval are denied, so the agent can read but does little else.
-Kyber does not detect this yet; the terminal's status line shows the mode in
-use.
+harness then starts in its manual mode without saying so. With prompts
+suppressed, actions that would need approval are denied, so the agent can read
+but does little else. The same applies if someone changes the mode in the
+agent's terminal.
+
+Kyber shows this on the agent: Permission mode on the General tab carries an
+alert naming the mode the harness is really in, and the agent has the
+`PermissionModeNotApplied` condition. The API returns the text as
+`permissionModeProblem`.
+
+The harness only states its mode when it takes a prompt, so the alert appears
+after the first prompt of a session, not at start. It clears when the harness
+next reports the configured mode, and when the agent's configuration changes.
+After a plain restart it can remain until the new session takes its first
+prompt.

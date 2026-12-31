@@ -199,6 +199,7 @@ func runForwarder(ctx context.Context, cfg config, logger *slog.Logger, metrics 
 	// access/refresh/expires trio (kyber#681).
 	mux.HandleFunc("/job-events", forwardHandler(client, cfg, metrics, logger, "job-events", false))
 	mux.HandleFunc("/runtime-capabilities", forwardHandler(client, cfg, metrics, logger, "runtime-capabilities", false))
+	mux.HandleFunc("/permission-mode", forwardHandler(client, cfg, metrics, logger, "permission-mode", false))
 	mux.HandleFunc("/codex-auth", forwardHandler(client, cfg, metrics, logger, "codex-auth", false))
 	mux.HandleFunc("/goal-start", goalStartForwarder(client, cfg))
 	mux.HandleFunc("/mcp", (&requestMCPServer{client: client, cfg: cfg}).handle)

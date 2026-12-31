@@ -69,6 +69,7 @@ COPY images/claude-code/activity/mod /opt/kyber/claude-activity
 RUN ln -s /usr/local/bin/kyber-claude-work /usr/local/bin/kyber-observed-bash
 COPY --chmod=0755 images/claude-code/pending-question-hook.py /usr/local/bin/kyber-claude-question
 COPY --chmod=0755 images/claude-code/permission-denied-hook.py /usr/local/bin/kyber-claude-permission-denied
+COPY --chmod=0755 images/claude-code/permission-mode-check-hook.sh /usr/local/bin/kyber-claude-permission-mode
 COPY --chmod=0755 images/agent-base/scripts/kyber-task-receipt /usr/local/bin/kyber-task-receipt
 COPY --chmod=0755 images/agent-base/scripts/kyber-prompt-unwrap /usr/local/bin/kyber-prompt-unwrap
 COPY --chmod=0755 images/agent-base/scripts/kyber-goal-start /usr/local/bin/kyber-goal-start
