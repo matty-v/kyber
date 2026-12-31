@@ -80,6 +80,14 @@ COPY --chmod=0755 scripts/kyber-answer-question /usr/local/bin/kyber-answer-ques
 # directory for the paste; see scripts/kyber-session-input.
 COPY --chmod=0755 scripts/kyber-session-input /usr/local/bin/kyber-session-input
 
+# Screen prompt reader and answerer: reads the choice the harness is showing
+# on its own screen (a prompt it drew itself, such as Claude Code's "Trust
+# this folder?") off the tmux pane, and confirms one of its options with
+# verified Down presses and Enter. Exec'd by the control plane; Python 3
+# standard library only. `read` changes nothing; `answer` holds the shared
+# tmux input lock for its whole run; see scripts/kyber-screen-prompt.
+COPY --chmod=0755 scripts/kyber-screen-prompt /usr/local/bin/kyber-screen-prompt
+
 # Platform-owned Stop hook for scheduled jobs — clears the agent's context when
 # a job declared clearContextAfter, and releases the --exclusive agent-busy
 # guard by removing the job's pending marker. Registered into the runtime's

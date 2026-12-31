@@ -13,6 +13,10 @@ export const PENDING_QUESTION_MAX_TEXT = 2000
 export const PENDING_QUESTION_MAX_HEADER = 100
 export const PENDING_QUESTION_MAX_LABEL = 200
 export const PENDING_QUESTION_MAX_DESCRIPTION = 500
+// A prompt the harness drew on its own screen (kind `prompt`).
+export const PENDING_PROMPT_ID_RE = /^screen-[0-9a-f]{16}$/
+export const PENDING_PROMPT_MIN_OPTIONS = 2
+export const PENDING_PROMPT_MAX_OPTIONS = 8
 // An answer's text, in UTF-8 bytes.
 export const PENDING_ANSWER_MAX_TEXT_BYTES = 4000
 
@@ -57,6 +61,26 @@ function parseItem(v: unknown, position: number): PendingQuestionItem | null {
   return item
 }
 
+// The one question of a kind `prompt` document: index 0, a title, perhaps a
+// detail, two to eight options that are a label and nothing else, never
+// multiSelect and never a header.
+function parsePromptItem(v: unknown): PendingQuestionItem | null {
+  if (!isRecord(v) || v.index !== 0 || !bounded(v.text, PENDING_QUESTION_MAX_TEXT) || v.multiSelect !== false) return null
+  if (v.header !== undefined && v.header !== '') return null
+  const detail = optional(v.detail, PENDING_QUESTION_MAX_TEXT)
+  if (!detail.ok || !Array.isArray(v.options)) return null
+  if (v.options.length < PENDING_PROMPT_MIN_OPTIONS || v.options.length > PENDING_PROMPT_MAX_OPTIONS) return null
+  const options: PendingQuestionOption[] = []
+  for (const raw of v.options) {
+    const option = parseOption(raw)
+    if (!option || option.description !== undefined) return null
+    options.push(option)
+  }
+  const item: PendingQuestionItem = { index: 0, text: v.text, options, multiSelect: false }
+  if (detail.value !== undefined) item.detail = detail.value
+  return item
+}
+
 /**
  * The question in a pending-question body or snapshot line, or null when
  * nothing is pending. A document that is malformed, out of the server's
@@ -65,6 +89,9 @@ function parseItem(v: unknown, position: number): PendingQuestionItem | null {
  *
  * Kind `other` is a harness waiting for its operator's input whose question
  * could not be read: it carries an id, no questions and perhaps a time.
+ *
+ * Kind `prompt` is a choice the harness drew on its own screen: a `screen-`
+ * id, no time and exactly one question (parsePromptItem).
  */
 export function parsePendingQuestion(value: unknown): PendingQuestion | null {
   if (!isRecord(value) || value.supported !== true || value.pending !== true) return null
@@ -74,6 +101,12 @@ export function parsePendingQuestion(value: unknown): PendingQuestion | null {
     if (value.askedAt === undefined) return { id: value.id, kind: 'other', questions: [] }
     if (typeof value.askedAt !== 'string' || Number.isNaN(Date.parse(value.askedAt))) return null
     return { id: value.id, kind: 'other', askedAt: value.askedAt, questions: [] }
+  }
+  if (value.kind === 'prompt') {
+    if (!PENDING_PROMPT_ID_RE.test(value.id) || value.askedAt !== undefined) return null
+    if (!Array.isArray(value.questions) || value.questions.length !== 1) return null
+    const item = parsePromptItem(value.questions[0])
+    return item ? { id: value.id, kind: 'prompt', questions: [item] } : null
   }
   if (value.kind !== 'question') return null
   if (typeof value.askedAt !== 'string' || Number.isNaN(Date.parse(value.askedAt))) return null

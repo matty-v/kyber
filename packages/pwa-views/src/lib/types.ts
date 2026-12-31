@@ -2006,7 +2006,9 @@ export type SubagentStepsStreamLine = SubagentStreamStepsLine | SubagentStreamHe
 // Hand-written mirror of PendingQuestion, PendingQuestionStreamLine,
 // PendingQuestionAnswerRequest and PendingQuestionAnswerResult in
 // test/contract/openapi.yaml. The question and its options are prompt-derived;
-// reading requires transcripts:read and answering requires agents:exec. A
+// reading requires transcripts:read and answering requires agents:exec. Kind
+// `prompt` (a choice the harness drew on its own screen, read off the agent's
+// terminal) is served only to a caller who holds agents:exec as well. A
 // snapshot is checked by parsePendingQuestion (lib/pendingQuestion.ts) before
 // anything is shown.
 
@@ -2024,6 +2026,11 @@ export interface PendingQuestionItem {
   index: number
   text: string
   header?: string
+  /**
+   * Kind `prompt` only: the explanatory text the prompt shows under its
+   * title, its paragraphs separated by a newline.
+   */
+  detail?: string
   options: PendingQuestionOption[]
   multiSelect: boolean
 }
@@ -2032,25 +2039,33 @@ export interface PendingQuestionItem {
  * What the harness is waiting on: the checked form of a pending snapshot.
  * `question`: questions holds what is asked and askedAt is set. `other`: the
  * harness is waiting for its operator's input but what it asks could not be
- * read; questions is empty and the operator's terminal shows it.
+ * read; questions is empty and the operator's terminal shows it. `prompt`: a
+ * choice the harness drew on its own screen; questions holds exactly one
+ * question (index 0, its title as text, perhaps a detail, two to eight
+ * options, never multiSelect), askedAt is absent, and it is answered with
+ * one option and never with text.
  */
 export interface PendingQuestion {
-  /** The harness's own id for the call; `wait-<session id>` for `other`. */
+  /**
+   * The harness's own id for the call; `wait-<session id>` for `other`;
+   * `screen-<16 hex>` for `prompt`.
+   */
   id: string
-  kind: 'question' | 'other'
+  kind: 'question' | 'other' | 'prompt'
   askedAt?: string
   questions: PendingQuestionItem[]
 }
 
 /**
  * The plain response body; id and kind are present exactly when pending,
- * askedAt and questions as well when kind is `question`.
+ * askedAt and questions as well when kind is `question`, questions without
+ * askedAt when kind is `prompt`.
  */
 export interface PendingQuestionResponse {
   supported: true
   pending: boolean
   id?: string
-  kind?: 'question' | 'other'
+  kind?: 'question' | 'other' | 'prompt'
   askedAt?: string
   questions?: PendingQuestionItem[]
   observedAt: string
@@ -2058,8 +2073,9 @@ export interface PendingQuestionResponse {
 
 /**
  * The answer to one listed question, named by its index: one option of a
- * single-select question, the operator's own text, or any options of a
- * multiSelect question with optional text (empty options need text).
+ * single-select question (the only answer a `prompt` takes), the operator's
+ * own text, or any options of a multiSelect question with optional text
+ * (empty options need text).
  */
 export type PendingQuestionAnswer =
   | { index: number; option: number }

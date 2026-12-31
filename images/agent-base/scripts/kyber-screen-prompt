@@ -1,0 +1,616 @@
+#!/usr/bin/python3
+"""kyber-screen-prompt: read the choice a harness is showing on its own
+screen (a prompt it drew itself, such as Claude Code's "Trust this folder?"),
+and confirm one of its options.
+
+Such a prompt is in no file: the harness's registry does not say it is
+waiting and no hook runs, so the pending-question reader cannot see it. The
+only record is the tmux pane.
+
+Exec'd by the control plane in the agent container as the kyber user:
+
+    kyber-screen-prompt read   <claude-code>      (no stdin)
+    kyber-screen-prompt answer <claude-code>      (JSON on stdin)
+
+`read` prints one JSON line on stdout and exits 0:
+
+    {"pending": false}
+    {"pending": true, "id": "screen-<16 hex>", "title": "...", "detail": "...",
+     "options": ["label", ...], "cursor": <position of the cursor row>}
+
+It takes no lock, sends no key, does not resize the window and does not leave
+tmux copy-mode. Anything it is not certain about is `{"pending": false}`: a
+harness it does not know, no session, a pane that is not the harness alone or
+is in a mode, any screen that is not exactly the recognised shape.
+
+`answer` takes {"id": "<id from read>", "option": <position>} and prints one
+token and a newline, and exits 0:
+
+    sent                         the cursor was moved to the option and Enter
+                                 pressed (not: "the harness accepted it")
+    partly_sent                  the run stopped, for whatever reason, after
+                                 a key had gone out (a Down, or the Enter);
+                                 no more keys were sent
+    not_on_screen                the pane does not show a recognised prompt
+    question_changed             it shows a prompt with another id
+    busy                         something else is typing into the pane
+    session_restart_in_progress  session.lock is held
+    agent_session_absent         no tmux session
+    unsupported                  a harness this was not proven on, or an
+                                 option above the cursor row (Up is unproven)
+    failed                       malformed input, tmux failure, out of time
+
+Every token but `sent` and `partly_sent` means no key reached the harness.
+(Leaving tmux copy-mode and the window resize do not count.)
+
+THE RECOGNISED SHAPE (Claude Code 2.1.353; one real capture, "Trust this
+folder?", and one screen transcribed from a screenshot, the resume prompt).
+Blank lines are structure:
+
+    ────────────────────────────  a rule (only "─")
+     Title                        first paragraph under the rule
+
+     More text                    the other paragraphs: the detail
+
+     ❯ 1. Label                   the options: one run of non-blank lines.
+          wrapped label           A row starts in the run's row column, after
+       2. Label                   "❯ " (the cursor) or two spaces; a line
+                                  indented deeper continues the row above it.
+     enter to confirm · esc to cancel     the last line of the screen
+
+Rows are numbered "N. " from 1 in order, or none is. Two to eight rows,
+exactly one with the cursor. Nothing else is a prompt: AskUserQuestion's
+dialog (its own footer, which in a narrow pane can END with this one), a
+composer, a survey, text that quotes the footer.
+
+Proven keys (on the folder-trust prompt): Down moves the cursor one row,
+Enter confirms the cursor row. Nothing else is sent.
+
+PRIVACY. What the screen shows is terminal text. `read` writes it to its
+stdout and nowhere else; `answer` writes none of it anywhere. Neither puts it
+in an argv, the environment or a file, and stderr is closed at startup so not
+even a traceback can quote it.
+
+SAFETY (answer). The input lock (tmux-input.lock, shared with
+kyber_tmux_paste, kyber-answer-question and kyber-session-input) is held for
+the whole run; the pane is resolved once and every capture and key targets
+that id; the window is given a full-size screen for the run and handed back.
+Before EVERY key the session lock is probed, the pane re-checked, the screen
+re-captured and the prompt re-read: same id, cursor on the expected row.
+Enter is pressed only with the cursor read on the chosen row.
+
+The helpers marked "as in kyber-answer-question" are copies: the programs
+share no module, and the others' behaviour must not move when this one
+changes.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+TOKENS = ("sent", "partly_sent", "busy", "not_on_screen", "question_changed", "session_restart_in_progress",
+          "agent_session_absent", "unsupported", "failed")
+NOT_PENDING = '{"pending": false}'
+
+LOCK_DIR = os.environ.get("KYBER_JOBS_LOCK_DIR") or "/persist/var/lock"
+INPUT_LOCK = os.path.join(LOCK_DIR, "tmux-input.lock")
+SESSION_LOCK = os.path.join(LOCK_DIR, "session.lock")
+TMUX_SESSION = os.environ.get("KYBER_JOBS_TMUX_SESSION") or "agent"
+
+# The foreground command tmux reports for the pane, as in
+# kyber-answer-question, and adjustable per pod through the same variable,
+# KYBER_ANSWER_HARNESS_COMMANDS (comma-separated exact names). Only harnesses
+# whose prompt was seen on a real agent are listed.
+HARNESS_COMMANDS = {"claude-code": ("claude", "node")}
+
+MAX_STDIN_BYTES = 4096
+ID_RE = re.compile(r"\Ascreen-[0-9a-f]{16}\Z")
+PANE_ID_RE = re.compile(r"\A%[0-9]{1,9}\Z")
+PANE_FORMAT = "#{pane_id} #{session_windows} #{window_panes} #{pane_in_mode} #{pane_width} #{pane_current_command}"
+
+# Timing, as in kyber-answer-question; KYBER_ANSWER_WAIT_SCALE (0.01..1)
+# shortens every wait for the tests' stub tmux.
+try:
+    SCALE = min(1.0, max(0.01, float(os.environ.get("KYBER_ANSWER_WAIT_SCALE", "1"))))
+except ValueError:
+    SCALE = 1.0
+ANSWER_COLUMNS = 120
+ANSWER_ROWS = 50
+RESIZE_SETTLE = 1.0 * SCALE  # the harness redraws after the resize
+LOCK_WAIT = 2.0 * SCALE       # for the input lock, then `busy`
+SETTLE = 0.3 * SCALE          # after a key, before the first re-capture
+POLL = 0.15 * SCALE           # between captures while waiting for a redraw
+FIRST_LOOK = 1.0 * SCALE      # how long the first screen may take to match
+REDRAW = 3.0 * SCALE          # how long a screen may take to match after a key
+TOTAL = 22.0                  # the whole run after the input lock is held
+TMUX_TIMEOUT = 5.0
+
+# How far back the capture reaches above the visible screen: in a small pane
+# (a phone's terminal peek leaves it 42x13) the rule and the title can have
+# scrolled off.
+SCROLLBACK = "-40"
+
+CURSOR = "❯"
+# The prompt's footer, whitespace removed: the whole last line of the screen.
+FOOTER = "entertoconfirm·esctocancel"
+# AskUserQuestion's footer, as in kyber-answer-question. Its multiSelect
+# Submit screen ends "… · enter to confirm · esc to cancel", so in a narrow
+# pane its last line alone can be FOOTER.
+CLAUDE_FOOTER_START = "↑/↓tonavigate"
+CLAUDE_FOOTER_RE = re.compile(r"\A↑/↓tonavigate.{0,80}esctocancel\Z")
+FOOTER_MAX_LINES = 4
+NUMBER_RE = re.compile(r"\A([1-9])\.\s+(\S.*)\Z")
+RULE_MIN = 10
+MIN_OPTIONS = 2
+MAX_OPTIONS = 8
+HEADING_SEARCH = 20   # lines above the options in which the rule must stand
+HEADING_MAX_LINES = 12
+# The control plane's limits for a question's text and an option's label
+# (pkg/pendingquestion). A longer one is not shown in part.
+MAX_TEXT_CHARS = 2000
+MAX_LABEL_CHARS = 200
+
+
+class Stop(Exception):
+    """Ends the run with a result token."""
+
+    def __init__(self, token):
+        super().__init__(token)
+        self.token = token
+
+
+def squash(value):
+    """The text with all whitespace removed: how screen text is compared."""
+    return "".join(value.split())
+
+
+# ------------------------------------------------------------ reading a screen
+
+
+class Prompt:
+    def __init__(self, title, detail, labels, cursor):
+        self.title = title
+        self.detail = detail
+        self.labels = labels
+        self.cursor = cursor  # position of the row the cursor is on
+        # Whitespace is left out of the hash, so the harness re-wrapping the
+        # same prompt at another width does not change the id. The cursor is
+        # not part of it: moving it is how the prompt is answered.
+        parts = [squash(title), squash(detail)] + [squash(label) for label in labels]
+        self.id = "screen-" + hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def is_rule(line):
+    line = squash(line)
+    return len(line) >= RULE_MIN and set(line) == {"─"}
+
+
+def ask_dialog_footer(rows):
+    """Whether the screen ends in AskUserQuestion's footer, which may wrap
+    over a few lines. As claude_dialog_open in kyber-session-input."""
+    end = len(rows)
+    for n in range(end - 1, max(-1, end - 1 - FOOTER_MAX_LINES), -1):
+        if squash(rows[n]).startswith(CLAUDE_FOOTER_START):
+            return all(rows[n:end]) and CLAUDE_FOOTER_RE.match(squash("".join(rows[n:end]))) is not None
+    return False
+
+
+def composer_lower_rule(rows, rule):
+    """Whether the rule at this line closes the harness's composer: the
+    nearest rule above it has the composer's prompt row directly under it (as
+    kyber-session-input finds the composer). Text under a composer is its
+    footer area, not a prompt's heading."""
+    for n in range(rule - 1, max(-1, rule - 1 - HEADING_SEARCH), -1):
+        if is_rule(rows[n]):
+            return n + 1 < rule and rows[n + 1].startswith(CURSOR)
+    return False
+
+
+def read_options(run, width):
+    """(labels, cursor position) of the options run, or None.
+
+    The first line is a row and sets the row column: where its text starts,
+    after "❯ " or after at least two spaces. Every later line either starts
+    in that column (a row) or deeper without a cursor (the row above it,
+    wrapped)."""
+    found = []  # [has the cursor, text, its last line as captured]
+    column = None
+    for line in run:
+        lead = len(line) - len(line.lstrip(" "))
+        cursor = line[lead] == CURSOR
+        start = lead
+        if cursor:
+            if line[lead + 1:lead + 2] != " " or line[lead + 2:lead + 3] in ("", " "):
+                return None
+            start = lead + 2
+        if column is None:
+            if start < 2:
+                return None
+            column = start
+        if start == column:
+            found.append([cursor, line[start:], line])
+        elif not cursor and start > column:
+            found[-1][1] += " " + line[start:]
+            found[-1][2] = line
+        else:
+            return None
+    if not MIN_OPTIONS <= len(found) <= MAX_OPTIONS:
+        return None
+    at = [n for n, row in enumerate(found) if row[0]]
+    if len(at) != 1:
+        return None
+    numbers = [NUMBER_RE.match(row[1]) for row in found]
+    if any(numbers):
+        if not all(numbers) or [int(m.group(1)) for m in numbers] != list(range(1, len(found) + 1)):
+            return None
+        labels = [m.group(2) for m in numbers]
+    else:
+        labels = [row[1] for row in found]
+        # Without numbers nothing tells a row from the wrapped tail of the
+        # row above when the harness does not indent the tail (not seen). A
+        # row whose first word would not have fit on the line above may be
+        # such a tail: not a screen this can read.
+        for above, row in zip(found, found[1:]):
+            if width and len(above[2]) + 1 + len(row[1].split(" ", 1)[0]) > width:
+                return None
+    labels = [" ".join(label.split()) for label in labels]
+    if any(not label or len(label) > MAX_LABEL_CHARS for label in labels):
+        return None
+    return labels, at[0]
+
+
+def parse(lines, width):
+    """The prompt the captured screen ends in, or None. See the module
+    docstring for the shape; width is the pane's (0 when unknown)."""
+    rows = [line.rstrip() for line in lines]
+    end = len(rows)
+    while end and not rows[end - 1]:
+        end -= 1
+    rows = rows[:end]
+    if end < 5 or squash(rows[end - 1]) != FOOTER or ask_dialog_footer(rows):
+        return None
+    n = end - 2
+    if rows[n]:
+        return None  # no blank line between the options and the footer
+    while n >= 0 and not rows[n]:
+        n -= 1
+    last = n
+    while n >= 0 and rows[n]:
+        n -= 1
+    if n < 0:
+        return None  # nothing above the options
+    options = read_options(rows[n + 1:last + 1], width)
+    if options is None:
+        return None
+    while n >= 0 and not rows[n]:
+        n -= 1
+    bottom = n  # the heading's last line
+    rule = None
+    for m in range(bottom, max(-1, bottom - HEADING_SEARCH), -1):
+        if is_rule(rows[m]):
+            rule = m
+            break
+    if rule is None or rule == bottom or composer_lower_rule(rows, rule):
+        return None
+    paragraphs, current, count = [], [], 0
+    for line in rows[rule + 1:bottom + 1]:
+        text = " ".join(line.split())
+        if text:
+            current.append(text)
+            count += 1
+        elif current:
+            paragraphs.append(" ".join(current))
+            current = []
+    paragraphs.append(" ".join(current))
+    if count > HEADING_MAX_LINES:
+        return None
+    title, detail = paragraphs[0], "\n".join(paragraphs[1:])
+    if len(title) > MAX_TEXT_CHARS or len(detail) > MAX_TEXT_CHARS:
+        return None
+    return Prompt(title, detail, options[0], options[1])
+
+
+# ----------------------------------------------------------------------- tmux
+
+
+def tmux(*args, check=True):
+    """Run tmux -u; its stdout as text, or None on failure. Stop("failed")
+    when check is set. No argument ever carries screen text. As in
+    kyber-answer-question."""
+    try:
+        done = subprocess.run(("tmux", "-u") + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=TMUX_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        if check:
+            raise Stop("failed") from None
+        return None
+    if done.returncode != 0:
+        if check:
+            raise Stop("failed")
+        return None
+    return done.stdout.decode("utf-8", "replace")
+
+
+def session_restarting():
+    """The probe kyber-compact-session makes: session.lock exists and is
+    flocked by the restart handler. The lock is not kept. As in
+    kyber-answer-question."""
+    try:
+        fd = os.open(SESSION_LOCK, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def take_input_lock():
+    """The held lock's descriptor. Stop("busy") when another writer keeps it
+    for the whole wait; Stop("failed") when the lock cannot be used at all.
+    As in kyber-answer-question."""
+    try:
+        os.makedirs(LOCK_DIR, exist_ok=True)
+        fd = os.open(INPUT_LOCK, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    except OSError:
+        raise Stop("failed") from None
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise Stop("busy") from None
+            time.sleep(min(0.05, LOCK_WAIT))
+        except OSError:
+            os.close(fd)
+            raise Stop("failed") from None
+
+
+def harness_commands(runtime):
+    allowed = os.environ.get("KYBER_ANSWER_HARNESS_COMMANDS", "")
+    return tuple(name for name in (part.strip() for part in allowed.split(",")) if name) or HARNESS_COMMANDS[runtime]
+
+
+def pane_state(target):
+    """[pane id, windows, panes, in mode, width, command] or None."""
+    out = tmux("display-message", "-p", "-t", target, PANE_FORMAT, check=False)
+    if out is None:
+        return None
+    fields = out.strip().split(" ", 5)
+    if len(fields) != 6 or not PANE_ID_RE.match(fields[0]):
+        return None
+    return fields
+
+
+def harness_alone(state, commands):
+    """Whether the state is one window with one pane, not in a mode, with the
+    harness as its foreground command."""
+    return (state is not None and state[1] == "1" and state[2] == "1" and state[3] == "0"
+            and state[5].strip() in commands)
+
+
+def pane_width(state):
+    try:
+        return int(state[4])
+    except ValueError:
+        return 0
+
+
+def capture(target, check=True):
+    out = tmux("capture-pane", "-p", "-S", SCROLLBACK, "-t", target, check=check)
+    return None if out is None else out.split("\n")
+
+
+# ----------------------------------------------------------------------- read
+
+
+def read(runtime):
+    """The JSON line for the screen as it is now. Nothing is changed: no
+    lock, no key, no resize, and a pane in copy-mode is left in it."""
+    if runtime not in HARNESS_COMMANDS:
+        return NOT_PENDING
+    if tmux("has-session", "-t", "=" + TMUX_SESSION, check=False) is None:
+        return NOT_PENDING
+    state = pane_state("=" + TMUX_SESSION + ":")
+    if not harness_alone(state, harness_commands(runtime)):
+        return NOT_PENDING
+    lines = capture(state[0], check=False)
+    prompt = None if lines is None else parse(lines, pane_width(state))
+    if prompt is None:
+        return NOT_PENDING
+    return json.dumps({"pending": True, "id": prompt.id, "title": prompt.title, "detail": prompt.detail,
+                       "options": prompt.labels, "cursor": prompt.cursor})
+
+
+# --------------------------------------------------------------------- answer
+
+
+def read_request():
+    """(id, option position). Stop("failed") for input that is not the
+    contract's shape."""
+    raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+    if len(raw) > MAX_STDIN_BYTES:
+        raise Stop("failed")
+    try:
+        request = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise Stop("failed") from None
+    if not isinstance(request, dict) or set(request) != {"id", "option"}:
+        raise Stop("failed")
+    prompt_id, option = request["id"], request["option"]
+    if not isinstance(prompt_id, str) or not ID_RE.match(prompt_id):
+        raise Stop("failed")
+    if not isinstance(option, int) or isinstance(option, bool) or not 0 <= option < MAX_OPTIONS:
+        raise Stop("failed")
+    return prompt_id, option
+
+
+class Pane:
+    """The one pane of the agent session, and the checks made before every
+    key. After kyber-answer-question's Pane."""
+
+    def __init__(self, runtime, prompt_id):
+        self.prompt_id = prompt_id
+        self.deadline = time.monotonic() + TOTAL
+        # Whether a key has gone to the harness. A run that then stops short
+        # reports `partly_sent`.
+        self.sent = False
+        self.commands = harness_commands(runtime)
+        state = pane_state("=" + TMUX_SESSION + ":")
+        if state is None:
+            raise Stop("agent_session_absent")
+        self.target = state[0]
+        if state[3] != "0":
+            # tmux.conf has `mouse on`: a scroll leaves the pane in copy-mode,
+            # where keys go to tmux and not to the harness.
+            tmux("send-keys", "-t", self.target, "-X", "cancel", check=False)
+        self.require()
+
+    def require(self):
+        """Refuse unless this is still the one pane, showing the harness and
+        not in a mode. Returns its width."""
+        state = pane_state(self.target)
+        if state is None or state[0] != self.target or not harness_alone(state, self.commands):
+            raise Stop("not_on_screen")
+        return pane_width(state)
+
+    def guard(self, cursor, wait):
+        """The checks made before every key. Returns the prompt once the
+        screen shows the one being answered with the cursor on that row (any
+        row when cursor is None). If it never does within wait:
+        Stop("question_changed") when the last look showed another prompt,
+        else Stop("not_on_screen")."""
+        if session_restarting():
+            raise Stop("session_restart_in_progress")
+        until = time.monotonic() + wait
+        while True:
+            if time.monotonic() >= self.deadline:
+                raise Stop("failed")
+            width = self.require()
+            prompt = parse(capture(self.target), width)
+            same = prompt is not None and prompt.id == self.prompt_id
+            if same and cursor in (None, prompt.cursor):
+                return prompt
+            if time.monotonic() >= until:
+                raise Stop("not_on_screen" if prompt is None or same else "question_changed")
+            time.sleep(POLL)
+
+    def key(self, name):
+        self.sent = True  # before the call: a tmux that times out may still have sent it
+        tmux("send-keys", "-t", self.target, name)
+        time.sleep(SETTLE)
+
+
+def widen(pane):
+    """Give the harness a full-size screen for the run and return the undo.
+    As in kyber-answer-question (see there for why): the window is set to a
+    fixed size and handed back to tmux's automatic sizing afterwards, unless
+    it had a size setting of its own."""
+    before = tmux("show-options", "-w", "-t", pane.target, "window-size", check=False)
+    had_own = bool(before and before.strip())
+    if tmux("resize-window", "-t", pane.target, "-x", str(ANSWER_COLUMNS), "-y", str(ANSWER_ROWS), check=False) is None:
+        return lambda: None
+    time.sleep(RESIZE_SETTLE)
+
+    def restore():
+        if not had_own:
+            tmux("set-option", "-w", "-u", "-t", pane.target, "window-size", check=False)
+
+    return restore
+
+
+def choose(pane, option):
+    """Walk the cursor down to the option, one verified row at a time, and
+    confirm. Each key directly follows a guard: a fresh capture that shows
+    this prompt with the cursor where the key expects it."""
+    prompt = pane.guard(None, FIRST_LOOK)
+    if option >= len(prompt.labels):
+        raise Stop("failed")
+    if option < prompt.cursor:
+        # Up was never tried on a real prompt. In both known prompts the
+        # cursor starts on the first row.
+        raise Stop("unsupported")
+    while prompt.cursor < option:
+        pane.key("Down")
+        prompt = pane.guard(prompt.cursor + 1, REDRAW)
+    pane.key("Enter")
+
+
+def answer(runtime):
+    prompt_id, option = read_request()
+    if runtime not in HARNESS_COMMANDS:
+        # Codex, Hermes, and anything whose prompt was not seen.
+        raise Stop("unsupported")
+    lock = take_input_lock()
+    try:
+        if session_restarting():
+            raise Stop("session_restart_in_progress")
+        if tmux("has-session", "-t", "=" + TMUX_SESSION, check=False) is None:
+            raise Stop("agent_session_absent")
+        pane = Pane(runtime, prompt_id)
+        restore = widen(pane)
+        try:
+            choose(pane, option)
+        except BaseException:
+            if pane.sent:
+                # Whatever stopped the run, a key is already in the prompt.
+                raise Stop("partly_sent") from None
+            raise
+        finally:
+            restore()
+        return "sent"
+    finally:
+        os.close(lock)
+
+
+# ----------------------------------------------------------------------- main
+
+
+def run(argv):
+    """(the line for stdout, whether it is a token)."""
+    if len(argv) != 2 or argv[0] not in ("read", "answer"):
+        raise Stop("failed")
+    if argv[0] == "read":
+        try:
+            return read(argv[1]), False
+        except BaseException:  # noqa: B036 - not certain: nothing pending
+            return NOT_PENDING, False
+    return answer(argv[1]), True
+
+
+def main():
+    # Nothing but the result may leave this process: a traceback can quote
+    # the screen, so stderr goes nowhere, and stdout is written once.
+    out = os.dup(1)
+    sink = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(sink, 1)
+    os.dup2(sink, 2)
+    token = True
+    try:
+        line, token = run(sys.argv[1:])
+    except Stop as stop:
+        line = stop.token
+    except BaseException:  # noqa: B036 - whatever went wrong, say only "failed"
+        line = "failed"
+    if token and line not in TOKENS:
+        line = "failed"
+    try:
+        os.write(out, (line + "\n").encode("ascii"))
+    except OSError:
+        pass
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

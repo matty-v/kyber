@@ -548,3 +548,93 @@ describe('docked on the phone agent screen', () => {
     expect(screen.queryByTestId('question-handle')).not.toBeInTheDocument()
   })
 })
+
+// A prompt the harness drew on its own screen (kind `prompt`): Claude Code's
+// folder-trust prompt, as the control plane reports it.
+const trust: PendingQuestionState = {
+  status: 'pending',
+  question: {
+    id: 'screen-0123456789abcdef',
+    kind: 'prompt',
+    questions: [{ index: 0, text: 'Trust this folder?', detail: '/tmp/newproj\nFiles here can run code without asking. Learn more', options: [{ label: 'No, exit' }, { label: 'Yes, I trust this folder' }], multiSelect: false }],
+  },
+}
+
+describe('a prompt the harness drew itself', () => {
+  it.each(['card', 'docked'] as const)('shows its title, its detail and one button per choice, with no text box and no Send (%s)', (variant) => {
+    state = trust
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled variant={variant} />)
+    expect(screen.getByRole('heading', { level: 2, name: 'alice is asking' })).toBeInTheDocument()
+    expect(screen.getByText('Trust this folder?')).toBeInTheDocument()
+    const detail = screen.getByTestId('prompt-detail')
+    expect(detail).toHaveTextContent('/tmp/newproj Files here can run code without asking. Learn more')
+    // Its paragraphs stay apart.
+    expect(detail.className).toContain('whitespace-pre-line')
+    const group = screen.getByRole('group', { name: 'Trust this folder?' })
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['No, exit', 'Yes, I trust this folder'])
+    for (const b of within(group).getAllByRole('button')) expect(b.className).toContain('min-h-[44px]')
+    // Nothing to type into and nothing to press but the choices.
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    expect(container.querySelectorAll('textarea, input')).toHaveLength(0)
+    expect(screen.queryByText('Open the terminal to see it.')).not.toBeInTheDocument()
+  })
+
+  it('answers with one tap: the prompt id, index 0 and the option', async () => {
+    state = trust
+    const onSent = vi.fn()
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled onSent={onSent} />)
+    fireEvent.click(option('Yes, I trust this folder'))
+    expect(sends).toHaveLength(1)
+    expect(sends[0].body).toEqual({ id: 'screen-0123456789abcdef', answers: [{ index: 0, option: 1 }] })
+    expect(screen.getByRole('status')).toHaveTextContent('Sending…')
+    for (const c of controls(container)) expect(c).toBeDisabled()
+    await settle(SENT)
+    expect(screen.getByRole('status')).toHaveTextContent('Sent')
+    expect(onSent).toHaveBeenCalledWith('Yes, I trust this folder')
+  })
+
+  it('says what went wrong as for a question, and a failed tap can be tried again', async () => {
+    state = trust
+    render(<PendingQuestionCard agentName="alice" enabled />)
+    fireEvent.click(option('No, exit'))
+    await settle(FAILED)
+    expect(screen.getByRole('status')).toHaveTextContent('That did not go through. Open the terminal.')
+    fireEvent.click(option('No, exit'))
+    expect(sends).toHaveLength(2)
+    await settle(PARTIAL)
+    expect(screen.getByRole('status')).toHaveTextContent('Only part of the answer went through. Open the terminal.')
+    fireEvent.click(option('Yes, I trust this folder'))
+    await settle(UNSUPPORTED)
+    expect(screen.getByRole('status')).toHaveTextContent('This kind of question can only be answered in the terminal.')
+    // That cannot work from here: nothing more to press.
+    expect(option('No, exit')).toBeDisabled()
+  })
+})
+
+describe('telling the page that something is being asked', () => {
+  it('reports true while a question, a prompt or an unreadable wait is shown, and false when it goes', () => {
+    const showing = vi.fn()
+    state = { status: 'none' }
+    const { rerender, unmount } = render(<PendingQuestionCard agentName="alice" enabled onShowingChange={showing} />)
+    expect(showing.mock.calls).toEqual([[false]])
+    state = trust
+    rerender(<PendingQuestionCard agentName="alice" enabled onShowingChange={showing} />)
+    expect(showing).toHaveBeenLastCalledWith(true)
+    // A new callback each render (as a page passes one) does not re-report.
+    const calls = showing.mock.calls.length
+    rerender(<PendingQuestionCard agentName="alice" enabled onShowingChange={(v) => showing(v)} />)
+    expect(showing.mock.calls.length).toBe(calls)
+    state = pending([one])
+    rerender(<PendingQuestionCard agentName="alice" enabled onShowingChange={showing} />)
+    expect(showing).toHaveBeenLastCalledWith(true)
+    state = { status: 'unavailable' }
+    rerender(<PendingQuestionCard agentName="alice" enabled onShowingChange={showing} />)
+    expect(showing).toHaveBeenLastCalledWith(false)
+    state = { status: 'pending', question: { id: 'wait-11111111-2222-3333-4444-555555555555', kind: 'other', questions: [] } }
+    rerender(<PendingQuestionCard agentName="alice" enabled onShowingChange={showing} />)
+    expect(showing).toHaveBeenLastCalledWith(true)
+    unmount()
+    expect(showing).toHaveBeenLastCalledWith(false)
+  })
+})

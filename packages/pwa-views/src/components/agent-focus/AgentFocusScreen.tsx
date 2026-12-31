@@ -41,6 +41,7 @@ export function AgentFocusScreen({
   notices,
   terminal,
   dock,
+  waitingOnOperator = false,
 }: {
   agent: Agent
   /** Absent when the console was opened from Telegram: there is no list to go back to. */
@@ -51,6 +52,8 @@ export function AgentFocusScreen({
   terminal: ReactNode
   /** The question card while the agent is asking, else the message box and the Actions button. */
   dock: ReactNode
+  /** The dock is showing a question or prompt: the pill says "Waiting on you". */
+  waitingOnOperator?: boolean
 }) {
   return (
     <div data-testid="agent-focus" className="flex min-w-0 flex-col gap-4">
@@ -70,7 +73,7 @@ export function AgentFocusScreen({
           <h1 className="min-w-0 flex-1 truncate text-lg font-bold leading-tight text-text-primary">{agent.id}</h1>
           {modelChip && <span className="flex shrink-0">{modelChip}</span>}
         </div>
-        <div className="flex min-w-0 items-center">{activityEligible(agent) ? <AgentActivityBadge agent={agent} /> : <StatusBadge phase={agent.phase} className="shrink-0" />}</div>
+        <div className="flex min-w-0 items-center">{waitingOnOperator || activityEligible(agent) ? <AgentActivityBadge agent={agent} waitingOnOperator={waitingOnOperator} /> : <StatusBadge phase={agent.phase} className="shrink-0" />}</div>
       </div>
       {notices}
       {terminal}

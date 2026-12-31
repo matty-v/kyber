@@ -78,7 +78,12 @@ agent's pending question (`POST …/pending-question/answer`) types into the
 agent's terminal and is delegated by `agents:exec` on the exact Agent, not by
 `transcripts:read`; sending an agent a message (`POST …/message`) and
 interrupting its current turn (`POST …/interrupt`) type into the same
-terminal and are delegated the same way, not by `lifecycle:write`; handler guards run
+terminal and are delegated the same way, not by `lifecycle:write`; a prompt
+the harness drew on its own screen is terminal text, so
+`GET …/pending-question` reads the agent's screen and reports it (kind
+`prompt`) only to a caller who holds `agents:exec` on that Agent as well as
+`transcripts:read`, from a cache entry of its own: `transcripts:read` alone
+never receives it; handler guards run
 before lookup and WebSocket upgrade, independent of the rollout flag. Agent lifecycle delegation requires both a
 lifecycle grant and an exact allowed Agent resource; confirmed Agent deletion
 requires `lifecycle:admin`. Generic Agent PATCH only delegates a sole

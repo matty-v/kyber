@@ -1230,11 +1230,52 @@ outcome is `success` only when the script reports `sent` or `partly_sent`
 types into the agent's tmux pane shares one input lock,
 `${KYBER_JOBS_LOCK_DIR:-/persist/var/lock}/tmux-input.lock`: it is taken
 inside `kyber_tmux_paste` (`kyber-tmux-paste.sh`, used by the job dispatcher
-and compact) and held by `kyber-answer-question` and `kyber-session-input`
-for their whole key sequences, so a new writer must paste through that helper
-or take the same lock. A script that holds the lock itself pastes through
+and compact) and held by `kyber-answer-question`, `kyber-session-input` and
+`kyber-screen-prompt answer` for their whole key sequences, so a new writer
+must paste through that helper or take the same lock. A script that holds the lock itself pastes through
 `bash kyber-tmux-paste.sh --stdin` (no lock, no Enter) and never calls the
 sourced `kyber_tmux_paste`, which would wait on its own caller.
+**Screen prompts (MAT-264).** A choice the harness drew on its own screen
+(Claude Code's "Trust this folder?", its resume prompt) is in no file: the
+registry does not say it is waiting and no hook runs. The in-pod script
+`/usr/local/bin/kyber-screen-prompt <read|answer> <runtime>` reads it off the
+`agent` tmux pane (`routes_screen_prompt.go`, exec seam `ScreenPromptExec`,
+the `execJobDispatch` prefix). There is no new route: the read is merged into
+`GET …/pending-question` as `kind:"prompt"` (one question, index 0: `text` the
+title, `detail` the text under it, 2 to 8 options, no `askedAt`, id
+`screen-<16 hex of sha256 over the whitespace-free title, detail, labels>`)
+when the reader found nothing or kind `other`. **Terminal text needs
+`agents:exec`: the screen is read only when the GET's caller also holds
+`agents:exec` on that Agent** (`callerHoldsAgentExec`); a caller with
+`transcripts:read` alone gets the reader's document unchanged. The merged
+document has its own cache entry and its own flight
+(`pendingQuestionScreenSlot`), so it is never served to the other kind of
+caller. Only a Running agent whose runtime declares the `screen-prompt`
+feature (Claude Code only) is read; a failed, timed-out (5 s) or malformed
+screen read, or an image without the script (remembered per pod UID, asked
+once), leaves the reader's answer and never fails the route. **Never guess a
+screen shape:** the script recognises exactly one (last line
+`enter to confirm · esc to cancel`, a blank line, one run of option rows with
+exactly one `❯`, a blank line, a heading under the nearest rule; blank lines
+are structure) from one real capture and one transcribed screenshot, and
+answers `{"pending": false}` for anything else, including AskUserQuestion's
+dialog and a composer. Add a shape or a runtime only from a real capture.
+`read` takes no lock, sends no key, does not resize and leaves copy-mode
+alone. `answer` (`{"id","option"}` on stdin, from the answer route's branch
+on kind `prompt` before `fitPendingAnswer`; text or several options are
+`422 unsupported`) holds the input lock, widens the window, and before EVERY
+key re-captures and re-reads the prompt (same id, cursor on the expected
+row): **Down only**, one verified row at a time, then Enter; an option above
+the cursor is `unsupported` (Up is unproven); once a key has gone out any
+stop is `partly_sent`. After `sent` the screen is re-read: same id is
+`still_open`, anything else `closed`. Nothing read off the screen may reach a
+log, an audit field, an Event, the Agent resource, an argv, the environment
+or a file: it travels only in the script's stdout and the API response.
+The console shows kind `prompt` as title, detail and one button per choice
+(no text box), and says "Waiting on you" in the agent page's pill while the
+card shows anything (`onShowingChange`; lists and the dashboard still follow
+the activity report). Accepted gap: an inbound channel message pasted while
+such a prompt is up still confirms the cursor row.
 `POST …/message` (`{"text"}`) and `POST …/interrupt` (no body) are the
 operator's message to the agent and "interrupt the current turn"
 (`routes_session_input.go`): `agents:exec` on the exact Agent like the answer

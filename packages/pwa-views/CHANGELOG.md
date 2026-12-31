@@ -1,5 +1,12 @@
 # @matty-v/kyber-pwa-views
 
+## 0.98.0
+
+- Prompt card. A choice the agent's harness drew on its own screen (kind `prompt` from `GET /api/v1/agents/{name}/pending-question`: Claude Code's "Trust this folder?", its resume prompt) is shown in `PendingQuestionCard` as the prompt's title, the text under it (`detail`, paragraphs kept apart) and one full-width button per choice. One tap sends `{ id, answers: [{ index: 0, option }] }` through the existing answer hook; the card has no text box and no **Send** for a prompt, and failures are said as for a question. Same card on the phone agent screen (docked) and on the desktop Overview.
+- The agent page's state pill reads "Waiting on you" while the card shows a question, a prompt or a wait it cannot read, whatever the activity report says. `PendingQuestionCard` gains the optional `onShowingChange(showing)`, `AgentActivityBadge` and `AgentFocusScreen` the optional `waitingOnOperator`; no second stream is opened. Agent lists and the dashboard still follow the activity report.
+- `parsePendingQuestion` accepts kind `prompt` (a `screen-<16 hex>` id, no `askedAt`, exactly one question with index 0, 2 to 8 options that are a label only, an optional `detail` of at most 2000 code points) and treats any other prompt document as nothing pending. Types: `PendingQuestion['kind']` and `PendingQuestionResponse['kind']` gain `'prompt'`, `PendingQuestionItem` gains the optional `detail`.
+- Mock mode: `window.__mockPendingPrompt = true` before the page loads makes the mock agent show the folder-trust prompt until it is answered.
+
 ## 0.97.0
 
 - Permission mode on an agent's General tab, under Reasoning effort, for runtimes that declare `auto-permission-mode` (Claude Code): shows whether the agent skips permission checks or runs in auto mode, and switches between the two after a confirmation that says what changes and that a running agent restarts (MAT-263). New `AgentPermissionModeSettings` component, `setAgentPermissionMode()` on the API client, `permissionMode` on `Agent` and `CreateAgentRequest`.

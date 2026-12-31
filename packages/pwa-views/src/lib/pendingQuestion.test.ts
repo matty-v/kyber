@@ -345,3 +345,59 @@ describe('answerPendingQuestion', () => {
     })
   })
 })
+
+// Kind `prompt`: a choice the harness drew on its own screen, read off the
+// agent's terminal by the control plane.
+describe('parsePendingQuestion: kind prompt', () => {
+  const prompt = (o: Record<string, unknown> = {}, q: Record<string, unknown> = {}) => ({
+    supported: true,
+    pending: true,
+    id: 'screen-0123456789abcdef',
+    kind: 'prompt',
+    observedAt: '2026-12-30T10:00:03Z',
+    questions: [{ index: 0, text: 'Trust this folder?', detail: '/tmp/newproj\nFiles here can run code.', options: [{ label: 'No, exit' }, { label: 'Yes, I trust this folder' }], multiSelect: false, ...q }],
+    ...o,
+  })
+
+  it('returns the prompt as one question with its detail, keeping only known fields', () => {
+    expect(parsePendingQuestion({ type: 'snapshot', ...prompt({ extra: 1 }, { cursor: 0 }) })).toEqual({
+      id: 'screen-0123456789abcdef',
+      kind: 'prompt',
+      questions: [{ index: 0, text: 'Trust this folder?', detail: '/tmp/newproj\nFiles here can run code.', options: [{ label: 'No, exit' }, { label: 'Yes, I trust this folder' }], multiSelect: false }],
+    })
+  })
+
+  it('accepts a prompt without detail', () => {
+    const parsed = parsePendingQuestion(prompt({}, { detail: undefined }))
+    expect(parsed?.kind).toBe('prompt')
+    expect(parsed?.questions[0]).not.toHaveProperty('detail')
+  })
+
+  it.each([
+    ['a question id', prompt({ id: 'toolu_01AbC-9' })],
+    ['a short hash', prompt({ id: 'screen-0123' })],
+    ['a time', prompt({ askedAt: '2026-12-30T10:00:00Z' })],
+    ['no question', prompt({ questions: [] })],
+    ['questions missing', prompt({ questions: undefined })],
+    ['two questions', prompt({ questions: [prompt().questions[0], prompt().questions[0]] })],
+    ['an index that is not 0', prompt({}, { index: 1 })],
+    ['no index', prompt({}, { index: undefined })],
+    ['no title', prompt({}, { text: '' })],
+    ['a header', prompt({}, { header: 'Ask' })],
+    ['multiSelect', prompt({}, { multiSelect: true })],
+    ['detail not a string', prompt({}, { detail: 7 })],
+    ['detail over the limit', prompt({}, { detail: 'x'.repeat(2001) })],
+    ['one option', prompt({}, { options: [{ label: 'Yes' }] })],
+    ['nine options', prompt({}, { options: Array.from({ length: 9 }, (_, i) => ({ label: `o${i}` })) })],
+    ['an option with a description', prompt({}, { options: [{ label: 'No' }, { label: 'Yes', description: 'd' }] })],
+    ['an option without a label', prompt({}, { options: [{ label: 'No' }, {}] })],
+    ['not pending', prompt({ pending: false })],
+  ])('treats a malformed prompt (%s) as nothing pending', (_name, value) => {
+    expect(parsePendingQuestion(value)).toBeNull()
+  })
+
+  it('does not keep a detail on a question', () => {
+    const parsed = parsePendingQuestion(doc({ questions: [{ text: 'Q', detail: 'not a prompt', options: [], multiSelect: false }] }))
+    expect(parsed?.questions[0]).not.toHaveProperty('detail')
+  })
+})

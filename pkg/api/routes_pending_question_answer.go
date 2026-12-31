@@ -34,6 +34,13 @@ import (
 // question text and option labels it must see on screen before any key) comes
 // from a fresh read of the agent's disk, never from the caller.
 //
+// A prompt the harness drew on its own screen (kind "prompt", see
+// routes_screen_prompt.go) is answered through the same route and body: one
+// answer, index 0, an option. It is carried out by kyber-screen-prompt, which
+// moves the prompt's cursor to that row and presses Enter; free text and
+// several options are 422 unsupported. After `sent` the screen is read
+// again: the same prompt still there is still_open, anything else closed.
+//
 // The answer is the operator's own words to the agent. It leaves this file
 // only on the script's stdin: never in argv, a log line, an Event, the Agent
 // resource, an audit field, an error message or a response. The script's
@@ -206,11 +213,18 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 		return
 	}
 
-	doc, _, readProblem := s.readPendingQuestionFresh(r.Context(), target)
+	// With the screen: this caller holds agents:exec.
+	doc, _, readProblem := s.readPendingQuestionFresh(r.Context(), target, true)
 	if readProblem != nil {
 		if r.Context().Err() == nil {
 			readProblem.write(w)
 		}
+		return
+	}
+	if doc.Pending && doc.Kind == pendingquestion.KindPrompt {
+		// Before fitPendingAnswer: a prompt is not a question, and its
+		// answer goes to another script.
+		s.answerScreenPrompt(w, r, name, target, doc, in)
 		return
 	}
 	input, code := fitPendingAnswer(doc, in)
@@ -236,6 +250,17 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 	defer cancel()
 	beginManagementMutation(r)
 	stdout, stderr, err := exec(execCtx, "agent-"+name, target.runtime, bytes.NewReader(stdin))
+	s.reportPendingAnswer(w, r, name, target.runtime, pendingAnswerScript, execCtx, stdout, stderr, err, func() (string, bool) {
+		return s.confirmPendingAnswer(r.Context(), context.WithoutCancel(r.Context()), target, input)
+	})
+}
+
+// reportPendingAnswer turns one run of an answering script (script is its
+// file name) into the log line, the audit completion and the response.
+// confirm is called after `sent` and returns the 200's result, or gone when
+// the caller left and there is nobody to tell.
+func (s *Server) reportPendingAnswer(w http.ResponseWriter, r *http.Request, name, runtimeID, script string, execCtx context.Context,
+	stdout, stderr []byte, err error, confirm func() (result string, gone bool)) {
 	token := strings.TrimSpace(string(stdout))
 	if !knownAnswerToken(token) || len(stdout) > pendingAnswerStdoutMax {
 		token = ""
@@ -248,23 +273,23 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 	// which shows the question and the answer.
 	switch {
 	case token == "":
-		slog.Warn("pending-question answer exec did not report a result", "agent", name, "runtime", target.runtime,
+		slog.Warn("pending-question answer exec did not report a result", "agent", name, "runtime", runtimeID,
 			"exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stdout_bytes", len(stdout), "stderr_bytes", len(stderr))
 	case err != nil:
 		// The script writes its token once, as the last thing it does, so
 		// the token stands whatever happened to the stream afterwards. That
 		// matters most for `sent`: the keys went out, and saying "failed"
 		// would invite a second answer.
-		slog.Warn("pending-question answer exec reported a result and an error", "agent", name, "runtime", target.runtime,
+		slog.Warn("pending-question answer exec reported a result and an error", "agent", name, "runtime", runtimeID,
 			"result", token, "exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stderr_bytes", len(stderr))
 	default:
-		slog.Info("pending-question answer", "agent", name, "runtime", target.runtime, "result", token)
+		slog.Info("pending-question answer", "agent", name, "runtime", runtimeID, "result", token)
 	}
 
 	switch token {
 	case answerSent:
 		completeManagementMutation(r, string(ScopeAgentExec))
-		result, gone := s.confirmPendingAnswer(r.Context(), context.WithoutCancel(r.Context()), target, input)
+		result, gone := confirm()
 		if gone {
 			return
 		}
@@ -290,7 +315,7 @@ func (s *Server) handleAgentPendingQuestionAnswer(w http.ResponseWriter, r *http
 	default:
 		// No token: the script did not run its own logic, most often because
 		// the agent's image was built before it existed.
-		if err != nil && execCtx.Err() == nil && (exitCode == 126 || exitCode == 127 || isMissingInPodScriptNamed(string(stderr), pendingAnswerScript)) {
+		if err != nil && execCtx.Err() == nil && (exitCode == 126 || exitCode == 127 || isMissingInPodScriptNamed(string(stderr), script)) {
 			writeJSONError(w, http.StatusNotImplemented, "runtime_image_too_old",
 				fmt.Sprintf("agent '%s' is running a runtime image that predates answering from here. Restart the agent onto a newer image to enable it; the terminal works in the meantime.", name))
 			return
@@ -454,7 +479,7 @@ func (s *Server) confirmPendingAnswer(request, ctx context.Context, t *subagentT
 			return result, false
 		case <-tick.C:
 		}
-		doc, _, problem := s.readPendingQuestionFresh(ctx, t)
+		doc, _, problem := s.readPendingQuestionFresh(ctx, t, false)
 		if problem != nil {
 			if ctx.Err() == nil {
 				result = answerResultUnconfirmed

@@ -2824,6 +2824,22 @@ paths:
         for Claude Code and Codex agents (Codex: async questions, verified
         on Codex 0.179.0).
 
+        A choice the harness drew on its own screen (for example Claude
+        Code's "Trust this folder?") is in none of those files. When the
+        caller ALSO holds agents:exec on the Agent (the permission that
+        already shows its terminal), the Agent is Running and its runtime
+        declares the `screen-prompt` feature (Claude Code only), and the
+        reader found no question it can show, the control plane reads the
+        agent's terminal screen with the in-pod script
+        `kyber-screen-prompt` and reports a recognised prompt as kind
+        `prompt`: one question whose `text` is the prompt's title, `detail`
+        the text under it, and `options` its rows. The script recognises
+        one exact screen shape and reports nothing for any other screen.
+        A caller with transcripts:read alone always gets the reader's
+        answer and is never served a document read off the screen; an
+        image without the script, or a screen read that fails, also leaves
+        the reader's answer as it is.
+
         With `stream=1` the response is one long-lived NDJSON stream for a
         whole viewing session, authorized and audited once, exactly like
         the subagent list stream: it re-reads every 5 s and writes a
@@ -2931,6 +2947,15 @@ paths:
         caller. Available for Claude Code and Codex agents; a question
         with more than 8 options is refused (422 `unsupported`).
 
+        A pending question of kind `prompt` (a choice the harness drew on
+        its own screen) is answered here too: exactly one answer, `index`
+        0, with `option`. The in-pod script `kyber-screen-prompt` re-reads
+        the screen, moves the prompt's cursor down to that row one verified
+        row at a time and presses Enter. `text` or `options` for a prompt
+        is 422 `unsupported`, and so is an option above the row the cursor
+        is on. After the keys, `closed` means the screen no longer shows
+        that prompt, `still_open` that it still does.
+
         The answer text is sent to the in-pod script on its standard input
         and is stored nowhere by Kyber: not in a log line, an Event, the
         Agent resource, the security history or any response.
@@ -2994,8 +3019,8 @@ paths:
         '422':
           description: >
             `unsupported`: the question cannot be answered from here (for
-            example more than 8 options). Nothing was typed. Answer it in
-            the terminal.
+            example more than 8 options, or text for a kind `prompt`).
+            Nothing was typed. Answer it in the terminal.
           content:
             application/json:
               schema:
@@ -4094,22 +4119,29 @@ components:
           description: >
             Whether the harness is waiting for the operator's answer. id
             and kind are present exactly when it is true; askedAt and
-            questions as well when kind is `question`.
+            questions as well when kind is `question`; questions without
+            askedAt when kind is `prompt`.
         id:
           type: string
           pattern: '^[0-9A-Za-z_-]{1,128}$'
           description: >
             The harness's own id for the call (Claude Code's tool-use id).
             For kind `other` it is `wait-` followed by the harness's session
-            id: it is derived from no question content.
+            id: it is derived from no question content. For kind `prompt`
+            it is `screen-` followed by 16 hexadecimal digits, a hash of
+            what the prompt shows.
         kind:
           type: string
-          enum: [question, other]
+          enum: [question, other, prompt]
           description: >
             `question`: questions holds what is being asked. `other`: the
             harness is waiting for its operator's input, but what it asks
             could not be read; questions is absent or empty and askedAt may
-            be absent. The operator's terminal shows it.
+            be absent. The operator's terminal shows it. `prompt`: a choice
+            the harness drew on its own screen, read off the agent's
+            terminal; questions holds exactly one question (index 0, two to
+            eight options, never multiSelect) and askedAt is absent. Served
+            only to callers who also hold agents:exec on the Agent.
         askedAt: {type: string, format: date-time}
         questions:
           type: array
@@ -4138,6 +4170,14 @@ components:
           minLength: 1
           maxLength: 100
           description: A short label for the question, when the harness gives one.
+        detail:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: >
+            Kind `prompt` only: the explanatory text the prompt shows under
+            its title, its paragraphs separated by a newline. Absent when
+            the prompt has none.
         options:
           type: array
           maxItems: 12
@@ -4186,7 +4226,8 @@ components:
       additionalProperties: false
       required: [index]
       description: >
-        One of three shapes: `option` alone (a single-select question);
+        One of three shapes: `option` alone (a single-select question, or
+        a kind `prompt`, which takes nothing else);
         `text` alone (the operator's own words, for any question); or
         `options`, optionally with `text` (a multiSelect question; an empty
         `options` needs `text`).
@@ -4245,22 +4286,29 @@ components:
           description: >
             Whether the harness is waiting for the operator's answer. id
             and kind are present exactly when it is true; askedAt and
-            questions as well when kind is `question`.
+            questions as well when kind is `question`; questions without
+            askedAt when kind is `prompt`.
         id:
           type: string
           pattern: '^[0-9A-Za-z_-]{1,128}$'
           description: >
             The harness's own id for the call (Claude Code's tool-use id).
             For kind `other` it is `wait-` followed by the harness's session
-            id: it is derived from no question content.
+            id: it is derived from no question content. For kind `prompt`
+            it is `screen-` followed by 16 hexadecimal digits, a hash of
+            what the prompt shows.
         kind:
           type: string
-          enum: [question, other]
+          enum: [question, other, prompt]
           description: >
             `question`: questions holds what is being asked. `other`: the
             harness is waiting for its operator's input, but what it asks
             could not be read; questions is absent or empty and askedAt may
-            be absent. The operator's terminal shows it.
+            be absent. The operator's terminal shows it. `prompt`: a choice
+            the harness drew on its own screen, read off the agent's
+            terminal; questions holds exactly one question (index 0, two to
+            eight options, never multiSelect) and askedAt is absent. Served
+            only to callers who also hold agents:exec on the Agent.
         askedAt: {type: string, format: date-time}
         questions:
           type: array
