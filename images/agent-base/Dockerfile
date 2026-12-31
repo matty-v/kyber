@@ -73,8 +73,9 @@ COPY --chmod=0755 scripts/kyber-compact-session /usr/local/bin/kyber-compact-ses
 COPY --chmod=0755 scripts/kyber-answer-question /usr/local/bin/kyber-answer-question
 
 # Operator message and interrupt — pastes the operator's message into the
-# harness's composer and presses Enter, or sends one Escape when the screen
-# shows a turn in progress. Exec'd by the control plane (the message on
+# harness's composer and presses Enter, sends one Escape when the screen
+# shows a turn in progress, or sends the one key the operator named from a
+# fixed list. Exec'd by the control plane (the message or the key's name on
 # stdin); Python 3 standard library only. Like the answerer it holds the
 # shared tmux input lock itself and runs kyber-tmux-paste.sh from its own
 # directory for the paste; see scripts/kyber-session-input.

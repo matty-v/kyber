@@ -22,12 +22,15 @@ import (
 
 // POST /api/v1/agents/{name}/message     {"text": "..."}
 // POST /api/v1/agents/{name}/interrupt   (no body)
+// POST /api/v1/agents/{name}/key         {"key": "enter"}
 //
-// The operator's message to the agent, and "interrupt the turn it is working
-// on". Both are carried out by the in-pod script kyber-session-input, which
-// types into the harness's tmux pane: a bracketed paste and Enter for a
-// message, one Escape for an interrupt. They type into the agent's terminal,
-// so both need agents:exec on the exact Agent, the terminal's permission.
+// The operator's message to the agent, "interrupt the turn it is working
+// on", and "press this one key in its terminal". All three are carried out
+// by the in-pod script kyber-session-input, which types into the harness's
+// tmux pane: a bracketed paste and Enter for a message, one Escape for an
+// interrupt, the one named key for a key. They type into the agent's
+// terminal, so all need agents:exec on the exact Agent, the terminal's
+// permission.
 //
 // What decides whether anything is typed is the agent's own screen, read by
 // the script under the pane's input lock, never a control-plane read: a
@@ -36,31 +39,45 @@ import (
 // status area says a turn is running (an idle Codex that gets Escape opens
 // its history view).
 //
+// A key is the safety net for a wait Kyber cannot read (2026-12-31: an agent
+// stopped on a permission prompt and the console had nothing to act on). The
+// body names ONE key from a fixed list (sessionKeys); it is checked here and
+// again by the script, and it is never text: no string can be typed through
+// this route. Unlike the other two, the script does not read the screen for
+// it: no composer is required and an open dialog is not a refusal, because a
+// prompt is exactly when it is used. The key's name is not private: it is
+// logged, and it is the script's stdin.
+//
 // The message is the operator's own words to the agent. It leaves this file
 // only on the script's stdin: never in argv, a log line, an Event, the Agent
 // resource, an audit field, an error message or a response. The script's
 // stdout is read as one result token and its stderr is counted, not read.
 //
-// Results, both routes. 204: the keys were sent (not: the harness acted on
-// them). 400 bad_request (message only: a malformed body, or text that is
+// Results, all routes. 204: the keys were sent (not: the harness acted on
+// them). 400 bad_request (message: a malformed body, or text that is
 // blank or over 4000 bytes once control characters other than newline are
-// removed); 404 not_found; 409 agent_not_running, busy, dialog_open,
-// session_restart_in_progress, agent_session_absent and, for interrupt only,
-// not_working; 422 unsupported (the runtime does not declare the
-// session-input feature); 500 failed (or internal_error); 501
+// removed; key: a malformed body or a key that is not on the list); 404
+// not_found; 409 agent_not_running, busy, session_restart_in_progress,
+// agent_session_absent, for message and interrupt dialog_open and, for
+// interrupt only, not_working; 422 unsupported (the runtime does not declare
+// the session-input feature or, for key, the session-keys feature); 500
+// failed (or internal_error); 501
 // runtime_image_too_old (the script is not in the agent's image); 503
 // service_unavailable. Every 4xx and 5xx but 500 failed means nothing was
 // typed.
 
 const (
 	sessionInputScript = "kyber-session-input"
-	// The script's two modes, its first argument.
+	// The script's three modes, its first argument.
 	sessionInputMessage   = "message"
 	sessionInputInterrupt = "interrupt"
+	sessionInputKey       = "key"
 	// 4000 bytes of text, every byte escaped as \u00XX, plus framing.
 	sessionInputMaxBodyBytes = 32 << 10
-	sessionInputStdoutMax    = 256
-	sessionInputStderrMax    = 4 << 10
+	// {"key":"escape"} and room for whitespace.
+	sessionKeyMaxBodyBytes = 256
+	sessionInputStdoutMax  = 256
+	sessionInputStderrMax  = 4 << 10
 )
 
 // sessionInputExecTimeout bounds the script. It waits up to 2 s for the
@@ -82,12 +99,25 @@ const (
 	inputFailed            = "failed"
 )
 
+// sessionKeys is every key the key route accepts: the names
+// kyber-session-input's KEYS maps to tmux keys. The two lists must stay the
+// same; a name only this one has is answered `failed` by the script.
+var sessionKeys = map[string]bool{
+	"up": true, "down": true, "enter": true, "escape": true, "tab": true, "space": true,
+	"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
+	"y": true, "n": true,
+}
+
 // SessionInputExecFunc runs kyber-session-input <mode> <runtimeID> in the
 // agent container of podName, with stdin attached.
 type SessionInputExecFunc func(ctx context.Context, podName, mode, runtimeID string, stdin io.Reader) (stdout, stderr []byte, err error)
 
 type agentMessageRequest struct {
 	Text *string `json:"text"`
+}
+
+type agentKeyRequest struct {
+	Key *string `json:"key"`
 }
 
 func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, name string) {
@@ -109,6 +139,39 @@ func (s *Server) handleAgentInterrupt(w http.ResponseWriter, r *http.Request, na
 	}
 	// The request has no body; one that was sent is not read.
 	s.runSessionInput(w, r, name, sessionInputInterrupt, nil)
+}
+
+func (s *Server) handleAgentKey(w http.ResponseWriter, r *http.Request, name string) {
+	if !s.requireManagementAudit(w, r, string(ScopeAgentExec), "agent", name, ScopeAgentExec, false) {
+		return
+	}
+	key, problem := decodeAgentKey(w, r)
+	if problem != "" {
+		// A fixed sentence: a decode error can quote the body.
+		writeJSONError(w, http.StatusBadRequest, "bad_request", problem)
+		return
+	}
+	s.runSessionInput(w, r, name, sessionInputKey, []byte(key))
+}
+
+// decodeAgentKey reads the body and returns a name from sessionKeys, or a
+// fixed description of what is wrong. The body is matched exactly: no
+// trimming, no case folding, nothing that could let text through.
+func decodeAgentKey(w http.ResponseWriter, r *http.Request) (string, string) {
+	r.Body = http.MaxBytesReader(w, r.Body, sessionKeyMaxBodyBytes)
+	var in agentKeyRequest
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.Decode(&struct{}{}) != io.EOF {
+		return "", "invalid key body"
+	}
+	if in.Key == nil {
+		return "", "key is required"
+	}
+	if !sessionKeys[*in.Key] {
+		return "", "key must be one of up, down, enter, escape, tab, space, 1 to 9, y, n"
+	}
+	return *in.Key, ""
 }
 
 // decodeAgentMessage reads and checks the body on its own terms. It returns
@@ -133,9 +196,10 @@ func decodeAgentMessage(w http.ResponseWriter, r *http.Request) (string, string)
 	return text, ""
 }
 
-// runSessionInput is everything the two routes share after the caller is
+// runSessionInput is everything the three routes share after the caller is
 // allowed in and the body is read: the Agent checks, the exec and the
-// mapping of the script's token. stdin is the message, or nil.
+// mapping of the script's token. stdin is the message, the key's name, or
+// nil.
 func (s *Server) runSessionInput(w http.ResponseWriter, r *http.Request, name, mode string, stdin []byte) {
 	agent := &kyberv1.Agent{}
 	if err := s.K8sClient.Get(r.Context(), types.NamespacedName{Name: name, Namespace: s.Namespace}, agent); err != nil {
@@ -148,9 +212,17 @@ func (s *Server) runSessionInput(w http.ResponseWriter, r *http.Request, name, m
 		return
 	}
 	runtimeID := agent.Spec.Runtime
-	if d, ok := runtimes.Describe(runtimeID); !ok || !d.Supports(runtimes.SessionInput) {
+	feature, what := runtimes.SessionInput, "messages or interrupts"
+	// Only what may be logged about the request: for a key, its name (one of
+	// sessionKeys); for a message, nothing.
+	logAttrs := []any{"agent", name, "mode", mode, "runtime", runtimeID}
+	if mode == sessionInputKey {
+		feature, what = runtimes.SessionKeys, "keys"
+		logAttrs = append(logAttrs, "key", string(stdin))
+	}
+	if d, ok := runtimes.Describe(runtimeID); !ok || !d.Supports(feature) {
 		writeJSONError(w, http.StatusUnprocessableEntity, inputUnsupported,
-			fmt.Sprintf("runtime '%s' does not take messages or interrupts from here; use the terminal", runtimeID))
+			fmt.Sprintf("runtime '%s' does not take %s from here; use the terminal", runtimeID, what))
 		return
 	}
 	if agent.Status.Phase != kyberv1.AgentPhaseRunning {
@@ -187,17 +259,17 @@ func (s *Server) runSessionInput(w http.ResponseWriter, r *http.Request, name, m
 	// or the message.
 	switch {
 	case token == "":
-		slog.Warn("session input exec did not report a result", "agent", name, "mode", mode, "runtime", runtimeID,
-			"exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stdout_bytes", len(stdout), "stderr_bytes", len(stderr))
+		slog.Warn("session input exec did not report a result", append(logAttrs,
+			"exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stdout_bytes", len(stdout), "stderr_bytes", len(stderr))...)
 	case err != nil:
 		// The script writes its token once, as the last thing it does, so
 		// the token stands whatever happened to the stream afterwards. That
 		// matters most for `sent`: saying "failed" would invite a second
 		// copy of the message.
-		slog.Warn("session input exec reported a result and an error", "agent", name, "mode", mode, "runtime", runtimeID,
-			"result", token, "exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stderr_bytes", len(stderr))
+		slog.Warn("session input exec reported a result and an error", append(logAttrs,
+			"result", token, "exit_code", exitCode, "timed_out", execCtx.Err() != nil, "stderr_bytes", len(stderr))...)
 	default:
-		slog.Info("session input", "agent", name, "mode", mode, "runtime", runtimeID, "result", token)
+		slog.Info("session input", append(logAttrs, "result", token)...)
 	}
 
 	switch token {
@@ -215,29 +287,34 @@ func (s *Server) runSessionInput(w http.ResponseWriter, r *http.Request, name, m
 	case inputSessionAbsent:
 		writeJSONError(w, http.StatusConflict, token, fmt.Sprintf("agent '%s' has no live runtime session", name))
 	case inputUnsupported:
-		writeJSONError(w, http.StatusUnprocessableEntity, token, "this agent's runtime does not take messages or interrupts from here; use the terminal")
+		writeJSONError(w, http.StatusUnprocessableEntity, token, "this agent's runtime does not take "+what+" from here; use the terminal")
 	default:
 		// No token: the script did not run its own logic, most often because
 		// the agent's image was built before it existed.
 		if err != nil && execCtx.Err() == nil && (exitCode == 126 || exitCode == 127 || isMissingInPodScriptNamed(string(stderr), sessionInputScript)) {
 			writeJSONError(w, http.StatusNotImplemented, "runtime_image_too_old",
-				fmt.Sprintf("agent '%s' is running a runtime image that predates messages and interrupts from here. Restart the agent onto a newer image to enable them; the terminal works in the meantime.", name))
+				fmt.Sprintf("agent '%s' is running a runtime image that predates %s from here. Restart the agent onto a newer image to enable them; the terminal works in the meantime.", name, strings.Replace(what, " or ", " and ", 1)))
 			return
 		}
+		// For a key this is also an image whose script predates the key
+		// action: it prints `failed` for a mode it does not know.
 		writeJSONError(w, http.StatusInternalServerError, inputFailed, "it could not be delivered; check the terminal")
 	}
 }
 
 // knownSessionInputToken reports whether token is one the script can print
-// in this mode. `sent` from an interrupt, or `interrupted` and `not_working`
-// from a message, is not a result.
+// in this mode. `sent` from an interrupt, `interrupted` and `not_working`
+// from a message or a key, or `dialog_open` from a key (which reads no
+// screen), is not a result.
 func knownSessionInputToken(mode, token string) bool {
 	switch token {
 	case inputSent:
-		return mode == sessionInputMessage
+		return mode == sessionInputMessage || mode == sessionInputKey
 	case inputInterrupted, inputNotWorking:
 		return mode == sessionInputInterrupt
-	case inputDialogOpen, inputBusy, inputRestartInProgress, inputSessionAbsent, inputUnsupported, inputFailed:
+	case inputDialogOpen:
+		return mode != sessionInputKey
+	case inputBusy, inputRestartInProgress, inputSessionAbsent, inputUnsupported, inputFailed:
 		return true
 	}
 	return false
@@ -271,7 +348,8 @@ func (s *Server) execSessionInput(ctx context.Context, podName, mode, runtimeID 
 
 // sessionInputArgv is the whole command. Its variable parts are the mode, a
 // constant of this file, and the runtime id, a registered runtime that
-// declares the session-input feature. The prefix is execJobDispatch's: the
+// declares the session-input feature (session-keys for the key mode). A
+// key's name is not in it: it travels on stdin like a message. The prefix is execJobDispatch's: the
 // harness and its tmux session live inside PID 1's namespaces and run as the
 // kyber user.
 func sessionInputArgv(mode, runtimeID string) []string {

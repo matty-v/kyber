@@ -41,7 +41,7 @@ token and a newline, and exits 0:
     failed                       malformed input, tmux failure, out of time
 
 Every token but `sent` and `partly_sent` means no key reached the harness.
-(Leaving tmux copy-mode and the window resize do not count.)
+(Leaving tmux copy-mode does not count.)
 
 THE RECOGNISED SHAPE (Claude Code 2.1.353; two real captures of "Trust this
 folder?", at 100 columns and in a 42x13 pane, and one screen transcribed from
@@ -58,6 +58,43 @@ harness draws the same prompt with no blank lines at all:
        2. Label
 
      enter to confirm · esc to cancel     the last line of the screen
+
+The footer is a row of key hints, "<key> to <action>" joined by " · ", one of
+them "esc to cancel" and none a toggle. Which other hints stand there varies
+by prompt and by pane width (real captures: "enter to confirm · esc to
+cancel", "tab to amend · esc to cancel", "tab to amend · ctrl+x r to report
+unwanted prompt · esc to cancel"). Matching one exact footer is what hid a
+permission prompt from the operator on 2026-12-31 (MAT-272). Between the
+options and the footer there may be one blank line and the lines that say the
+harness clipped the prompt to the pane ("↑ 4 more lines").
+
+A QUESTION PROMPT (real captures of Claude Code 2.1.353 permission prompts
+for a Bash command, an MCP tool and a file write, at 100x40, 47x32 and
+42x13): when the line directly above the options ends with "?" that question
+is the title, and the detail is what stands above it, nearest lines first
+kept, rules left out, up to the rule that opens the prompt when one is in
+the capture. No rule is required: in a short pane the harness clips the top
+of the prompt away.
+
+     ──────────────────────────────────
+      Bash command
+      Create empty file a.txt
+     ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      touch /tmp/permproj/a.txt
+     ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+      Do you want to proceed?
+      ❯ 1. Yes
+        2. Yes, and always allow access to …
+        3. No
+      ↑ 4 more lines
+      tab to amend · esc to cancel
+
+The harness rewords a prompt by pane width, labels included (option 2 of the
+MCP prompt reads "…for kyber-request-reply — Set Goal commands in
+/tmp/permproj" at 100 columns and "…for this tool in this project" at 47), so
+an id belongs to one pane size and `answer` never resizes the window. A
+countdown in the text ("… in 0:46 …") is left out of the id.
 
 The options: the one line "<indent>❯ <text>" among the non-blank lines above
 the footer (at most one blank line between) sets the label column, two right
@@ -84,8 +121,10 @@ agent's own settings can fill with any text, a look-alike prompt included.
 (So a prompt drawn under the last frame of an earlier harness run that is
 still in the capture is not read either.)
 
-Proven keys (on the folder-trust prompt): Down moves the cursor one row,
-Enter confirms the cursor row. Nothing else is sent.
+Proven keys (on the folder-trust prompt and on permission prompts): Down
+moves the cursor one row, Enter confirms the cursor row. Nothing else is
+sent. A prompt this does not read is still answerable: every wait is
+reported to the operator, with the terminal keys of kyber-session-input.
 
 PRIVACY. What the screen shows is terminal text. `read` writes it to its
 stdout and nowhere else; `answer` writes none of it anywhere. Neither puts it
@@ -95,7 +134,8 @@ even a traceback can quote it.
 SAFETY (answer). The input lock (tmux-input.lock, shared with
 kyber_tmux_paste, kyber-answer-question and kyber-session-input) is held for
 the whole run; the pane is resolved once and every capture and key targets
-that id; the window is given a full-size screen for the run and handed back.
+that id; the window keeps its size (the harness rewords a prompt by width,
+option labels included, so the answer is given on the screen the operator saw).
 Before EVERY key the session lock is probed, the pane re-checked, the screen
 re-captured and the prompt re-read: same id, cursor on the expected row.
 Enter is pressed only with the cursor read on the chosen row.
@@ -139,9 +179,6 @@ try:
     SCALE = min(1.0, max(0.01, float(os.environ.get("KYBER_ANSWER_WAIT_SCALE", "1"))))
 except ValueError:
     SCALE = 1.0
-ANSWER_COLUMNS = 120
-ANSWER_ROWS = 50
-RESIZE_SETTLE = 1.0 * SCALE  # the harness redraws after the resize
 LOCK_WAIT = 2.0 * SCALE       # for the input lock, then `busy`
 SETTLE = 0.3 * SCALE          # after a key, before the first re-capture
 POLL = 0.15 * SCALE           # between captures while waiting for a redraw
@@ -167,10 +204,32 @@ FOOTER_MAX_LINES = 4
 CURSOR_ROW_RE = re.compile(r"\A *❯ \S")
 NUMBER_RE = re.compile(r"\A([1-9])\.\s+(\S.*)\Z")
 RULE_MIN = 10
+TITLE_IN_RULE_MAX = 60
 MIN_OPTIONS = 2
 MAX_OPTIONS = 8
 HEADING_SEARCH = 20   # lines above the options in which the rule must stand
 HEADING_MAX_LINES = 12
+# A question prompt ("Do you want to proceed?"): what stands above the
+# question is the request itself (a command, a diff), of any length. The
+# lines nearest the question are kept.
+CONTEXT_SEARCH = 40
+CONTEXT_MAX_LINES = 12
+# The footer is one row of key hints, "<key> to <action>" joined by " · ",
+# one of them "esc to cancel". Which other hints stand there varies by prompt
+# and by pane width (seen: "enter to confirm", "tab to amend", "ctrl+x r to
+# report unwanted prompt").
+HINT_RE = re.compile(r"\A\S[^·]{0,47} to \S[^·]{0,47}\Z")
+CANCEL_HINT = "esctocancel"
+# A list whose rows are ticked one by one is not answered by one row.
+TOGGLE_HINT = "totoggle"
+# "↑ 4 more lines": the harness clipped the prompt to the pane.
+# The wrapped tail of a row that takes typed text, not a choice ("3. Tell
+# Claude what to change / shift+tab to approve with this feedback").
+TEXT_ROW_HINT_RE = re.compile(r"\A(?:shift\+tab|tab|enter|ctrl\+\S+) to \S")
+MORE_LINES_RE = re.compile(r"\A[↑↓]\d{1,6}morelines?\Z")
+# A countdown ("… block this request in 0:46 …") changes every second; it is
+# left out of what identifies a prompt.
+CLOCK_RE = re.compile(r"\d{1,3}:\d\d")
 # The control plane's limits for a question's text and an option's label
 # (pkg/pendingquestion). A longer one is not shown in part.
 MAX_TEXT_CHARS = 2000
@@ -202,13 +261,87 @@ class Prompt:
         # Whitespace is left out of the hash, so the harness re-wrapping the
         # same prompt at another width does not change the id. The cursor is
         # not part of it: moving it is how the prompt is answered.
-        parts = [squash(title), squash(detail)] + [squash(label) for label in labels]
+        parts = [squash(title), steady(detail)] + [squash(label) for label in labels]
         self.id = "screen-" + hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def steady(text):
+    """The text as it is compared between two looks at one prompt: no
+    whitespace (re-wrapping) and no countdown."""
+    return CLOCK_RE.sub("", squash(text))
 
 
 def is_rule(line):
     line = squash(line)
     return len(line) >= RULE_MIN and set(line) == {"─"}
+
+
+def is_dashed_rule(line):
+    """The rule the harness draws around a request's command or diff."""
+    line = squash(line)
+    return len(line) >= RULE_MIN and set(line) == {"╌"}
+
+
+def is_titled_rule(line):
+    """A rule with a short title set into its right end."""
+    line = line.strip()
+    body = line.rstrip("─").rstrip()
+    lead = len(body) - len(body.lstrip("─"))
+    title = body[lead:].strip()
+    return (line.endswith("─") and lead >= RULE_MIN and 0 < len(title) <= TITLE_IN_RULE_MAX
+            and "─" not in title and len(line) - len(body) <= 4)
+
+
+def is_top_rule(line):
+    """The rule that opens the plan prompt."""
+    line = squash(line)
+    return len(line) >= RULE_MIN and set(line) == {"▔"}
+
+
+def is_footer(line):
+    """Whether this line is a row of key hints that offers "esc to cancel"."""
+    hints = [" ".join(part.split()) for part in line.split("·")]
+    if not all(HINT_RE.match(hint) for hint in hints):
+        return False
+    squashed = [squash(hint) for hint in hints]
+    return CANCEL_HINT in squashed and not any(hint.endswith(TOGGLE_HINT) for hint in squashed)
+
+
+def question_heading(rows, bottom, width):
+    """(title, detail) when the heading's last paragraph is a question, else
+    None. rows[bottom] is the line directly above the options.
+
+    Seen on real permission prompts (Claude Code 2.1.353, 100x40, 47x32 and
+    42x13): a rule, the kind of request, a dashed rule, the command, a dashed
+    rule, then "Do you want to proceed?" and the options. In a short pane the
+    top of that is clipped away ("↑ 4 more lines"), so no rule is required:
+    the title is the question and the detail is what is left above it."""
+    if not rows[bottom].rstrip().endswith("?"):
+        return None
+    first = bottom  # the question may be wrapped over several lines
+    while (first > 0 and rows[first - 1] and not is_rule(rows[first - 1]) and not is_dashed_rule(rows[first - 1])
+           and width and len(rows[first - 1]) + 1 + len(rows[first].split()[0]) > width):
+        first -= 1
+    title = " ".join(" ".join(rows[first:bottom + 1]).split())
+    context = []
+    for n in range(first - 1, max(-1, first - 1 - CONTEXT_SEARCH), -1):
+        if is_top_rule(rows[n]):
+            break
+        if is_rule(rows[n]):
+            # The rule that opens the prompt, unless nothing stands between
+            # it and the question: the plan prompt draws one under the plan.
+            if context or any(is_rule(row) for row in rows[n + 1:first]):
+                break
+            continue
+        if rows[n] and not is_dashed_rule(rows[n]):
+            line = " ".join(rows[n].split()).lstrip("│ ")  # the bar the harness draws beside quoted text
+            if line:
+                context.append(line)
+    context = context[:CONTEXT_MAX_LINES][::-1]  # the lines nearest the question, in reading order
+    detail = "\n".join(context)[-MAX_TEXT_CHARS:]
+    if not title or len(title) > MAX_TEXT_CHARS:
+        return None
+    return title, detail
 
 
 def ask_dialog_footer(rows):
@@ -245,7 +378,7 @@ def read_options(run, column, width):
     column is the label column. Every line either has its text start there,
     after "❯ " or after spaces (a row), or starts deeper without a cursor
     (the row above it, wrapped). The first line is a row."""
-    found = []  # [has the cursor, text, its last line as captured]
+    found = []  # [has the cursor, text, its last line as captured, takes typed text]
     for line in run:
         lead = indent(line)
         cursor = line[lead] == CURSOR
@@ -255,9 +388,12 @@ def read_options(run, column, width):
                 return None
             start = lead + 2
         if start == column:
-            found.append([cursor, line[start:], line])
+            found.append([cursor, line[start:], line, False])
         elif found and not cursor and start > column:
-            found[-1][1] += " " + line[start:]
+            if TEXT_ROW_HINT_RE.match(line[start:]):
+                found[-1][3] = True
+            else:
+                found[-1][1] += " " + line[start:]
             found[-1][2] = line
         else:
             return None
@@ -281,6 +417,16 @@ def read_options(run, column, width):
             if width and len(above[2]) + 1 + len(row[1].split(" ", 1)[0]) > width:
                 return None
     labels = [" ".join(label.split()) for label in labels]
+    # A row that takes typed text is not offered: one key does not answer it.
+    # Seen only as the last row (the plan prompt); it stays on the screen, for
+    # the terminal. Anywhere else, or under the cursor, this is not a screen
+    # to answer by row.
+    if any(row[3] for row in found[:-1]) or (found[-1][3] and at[0] == len(found) - 1):
+        return None
+    if found[-1][3]:
+        labels = labels[:-1]
+        if len(labels) < MIN_OPTIONS:
+            return None
     if any(not label or len(label) > MAX_LABEL_CHARS for label in labels):
         return None
     return labels, at[0]
@@ -293,18 +439,31 @@ def parse(lines, width):
     end = len(rows)
     while end and not rows[end - 1]:
         end -= 1
+    if end and is_titled_rule(rows[end - 1]):
+        # Under the footer the harness may close the prompt with a rule that
+        # carries the session's title (real capture: "──── create-c-txt-file ─").
+        end -= 1
+        while end and not rows[end - 1]:
+            end -= 1
     rows = rows[:end]
-    if end < 5 or squash(rows[end - 1]) != FOOTER or ask_dialog_footer(rows):
+    if end < 4 or not is_footer(rows[end - 1]) or ask_dialog_footer(rows):
         return None
     last = end - 2
-    if not rows[last]:
-        last -= 1  # one blank line may stand between the options and the footer
+    # Between the options and the footer: at most one blank line, and the
+    # lines that say the prompt was clipped ("↑ 4 more lines").
+    blank = False
+    while last >= 0:
+        if not rows[last] and not blank:
+            blank = True
+        elif not MORE_LINES_RE.match(squash(rows[last])):
+            break
+        last -= 1
     if last < 0 or not rows[last]:
         return None
     # The non-blank lines above the footer, up to a rule: the options, and in
     # a short pane the heading too. The one cursor row sets the label column.
     top = last
-    while top >= 0 and rows[top] and not is_rule(rows[top]):
+    while top >= 0 and rows[top] and not is_rule(rows[top]) and not is_dashed_rule(rows[top]):
         top -= 1
     cursors = [n for n in range(top + 1, last + 1) if CURSOR_ROW_RE.match(rows[n])]
     if len(cursors) != 1:
@@ -322,6 +481,13 @@ def parse(lines, width):
     while n >= 0 and not rows[n]:
         n -= 1
     bottom = n  # the heading's last line
+    if bottom < 0:
+        return None
+    question = question_heading(rows, bottom, width)
+    if question is not None:
+        if composer_above(rows, first):
+            return None
+        return Prompt(question[0], question[1], options[0], options[1])
     rule = None
     for m in range(bottom, max(-1, bottom - HEADING_SEARCH), -1):
         if is_rule(rows[m]):
@@ -551,24 +717,6 @@ class Pane:
         time.sleep(SETTLE)
 
 
-def widen(pane):
-    """Give the harness a full-size screen for the run and return the undo.
-    As in kyber-answer-question (see there for why): the window is set to a
-    fixed size and handed back to tmux's automatic sizing afterwards, unless
-    it had a size setting of its own."""
-    before = tmux("show-options", "-w", "-t", pane.target, "window-size", check=False)
-    had_own = bool(before and before.strip())
-    if tmux("resize-window", "-t", pane.target, "-x", str(ANSWER_COLUMNS), "-y", str(ANSWER_ROWS), check=False) is None:
-        return lambda: None
-    time.sleep(RESIZE_SETTLE)
-
-    def restore():
-        if not had_own:
-            tmux("set-option", "-w", "-u", "-t", pane.target, "window-size", check=False)
-
-    return restore
-
-
 def choose(pane, option):
     """Walk the cursor down to the option, one verified row at a time, and
     confirm. Each key directly follows a guard: a fresh capture that shows
@@ -598,7 +746,10 @@ def answer(runtime):
         if tmux("has-session", "-t", "=" + TMUX_SESSION, check=False) is None:
             raise Stop("agent_session_absent")
         pane = Pane(runtime, prompt_id)
-        restore = widen(pane)
+        # The window is NOT resized for the run (kyber-answer-question does
+        # that for its dialog). The harness rewords a prompt by pane width,
+        # option labels included, so at another size the operator's choice
+        # could land on a row they never saw. Every look is at their size.
         try:
             choose(pane, option)
         except BaseException:
@@ -606,8 +757,6 @@ def answer(runtime):
                 # Whatever stopped the run, a key is already in the prompt.
                 raise Stop("partly_sent") from None
             raise
-        finally:
-            restore()
         return "sent"
     finally:
         os.close(lock)

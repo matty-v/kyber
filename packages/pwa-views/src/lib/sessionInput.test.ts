@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentMessageTooLong, sessionInputFailed, sessionInputSucceeded } from './sessionInput'
-import { sessionInputAvailable } from './design/agent-actions'
+import { sessionInputAvailable, sessionKeysAvailable } from './design/agent-actions'
 import type { RuntimeFeatureAvailability } from './types'
 
 const err = (status: number, code = 'UNKNOWN') => ({ status, code, message: 'server words that are never shown' })
@@ -33,6 +33,26 @@ describe('sessionInputFailed', () => {
     [500, 'failed', 'error', 'han could not be interrupted. Open the terminal.'],
   ])('interrupt: %i %s', (status, code, kind, message) => {
     expect(sessionInputFailed(err(status, code), 'han', 'interrupt')).toEqual({ kind, message })
+  })
+
+  it.each<[number, string, 'warning' | 'error', string]>([
+    [409, 'busy', 'warning', 'Something else is typing into han. Try again in a moment.'],
+    [409, 'session_restart_in_progress', 'warning', 'han is restarting its session. Try again in a moment.'],
+    [409, 'agent_not_running', 'warning', 'han is not running.'],
+    [409, 'agent_session_absent', 'warning', 'han has no session open right now. Try again in a moment.'],
+    [422, 'unsupported', 'error', 'han cannot take keys from here.'],
+    [501, 'runtime_image_too_old', 'error', 'han needs an update before it can take keys from here.'],
+    [501, 'not_implemented', 'error', 'han needs an update before it can take keys from here.'],
+    [500, 'failed', 'error', 'That key may not have gone through. Check the terminal.'],
+    [400, 'bad_request', 'error', 'That key cannot be sent from here.'],
+    [403, 'forbidden', 'error', "You are not allowed to press keys in han's terminal."],
+    [404, 'not_found', 'error', 'han cannot take keys from here.'],
+  ])('key: %i %s', (status, code, kind, message) => {
+    expect(sessionInputFailed(err(status, code), 'han', 'key')).toEqual({ kind, message })
+  })
+
+  it('a key request that got no response may have gone through', () => {
+    expect(sessionInputFailed(new TypeError('Failed to fetch'), 'han', 'key')).toEqual({ kind: 'error', message: 'Could not confirm that han got the key. Check the terminal.' })
   })
 
   it('a request that got no response may have gone through', () => {
@@ -73,5 +93,21 @@ describe('sessionInputAvailable', () => {
     expect(sessionInputAvailable('Running', { 'session-restart': available })).toBe(false)
     expect(sessionInputAvailable('Running', {})).toBe(false)
     expect(sessionInputAvailable('Running', undefined)).toBe(false)
+  })
+})
+
+describe('sessionKeysAvailable', () => {
+  const available: RuntimeFeatureAvailability = { supported: true, state: 'available', reason: 'supported' }
+  it('needs a running agent whose runtime reports session-keys available', () => {
+    expect(sessionKeysAvailable('Running', { 'session-keys': available })).toBe(true)
+    expect(sessionKeysAvailable('Stopped', { 'session-keys': available })).toBe(false)
+    expect(sessionKeysAvailable('NeedsAuth', { 'session-keys': available })).toBe(false)
+    expect(sessionKeysAvailable('Running', { 'session-keys': { supported: false, state: 'unavailable', reason: 'unsupported' } })).toBe(false)
+    expect(sessionKeysAvailable('Running', { 'session-keys': { supported: true, state: 'unknown', reason: 'evidence_missing_or_stale' } })).toBe(false)
+  })
+  it('does not follow session-input, and a missing key hides it: an older control plane has no route for it', () => {
+    expect(sessionKeysAvailable('Running', { 'session-input': available })).toBe(false)
+    expect(sessionKeysAvailable('Running', {})).toBe(false)
+    expect(sessionKeysAvailable('Running', undefined)).toBe(false)
   })
 })

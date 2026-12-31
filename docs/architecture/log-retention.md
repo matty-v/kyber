@@ -670,9 +670,9 @@ case in which it cannot be certain the harness is still waiting is
   process of that session is the live one. If they name different sessions,
   carry no usable session id, or the container's start time is unknown, the
   reader cannot tell which process the terminal shows and answers not
-  pending. Any status but `waiting` is not pending. A wait that is not a
-  question (`permission prompt`, `goal proposal`, `worker request`,
-  `sandbox request`) is not reported; that is future work.
+  pending. Any status but `waiting` is not pending. Every wait is reported,
+  whatever its label (`permission prompt`, `goal proposal`, `worker request`,
+  `sandbox request`, `approve <tool>`, none): see *the answer* below.
 - *Claude Code: which question.* The session JSONL is **not** read. Claude
   Code often writes the `AskUserQuestion` record there only once the question
   has been answered (2 of 5 on a real agent), so a reader of that file misses
@@ -721,13 +721,21 @@ case in which it cannot be certain the harness is still waiting is
   by name), so once the first of two is answered the second is reported.
 - *Claude Code: the answer.* `status: "waiting"` (whatever `waitingFor` says)
   with a trusted file is `kind: "question"` with the tool-use id.
-  `waitingFor: "input needed"` without one (no file, an unreadable or
+  `status: "waiting"` without one (no file, an unreadable or
   out-of-bounds one, one older than the live process or than the wait) is
-  `kind: "other"`: `pending: true`, id `wait-<session id>`, no questions and
-  no `askedAt`. The console then shows "Open the terminal to see it." Any
-  other label without a trusted file is not pending, and so is a file while
-  the registry does not say waiting (a dismissed question before the next
-  prompt).
+  `kind: "other"`, whatever `waitingFor` says: `pending: true`, id
+  `wait-<session id>`, no questions and no `askedAt`. The label is never
+  copied into the answer. The console then shows "Open the terminal to see
+  it." with the terminal keys under it (see
+  [Pressing one key](#pressing-one-key)). A file while the registry does not
+  say waiting (a dismissed question before the next prompt) is not pending.
+  Until 2026-12-31 only `waitingFor: "input needed"` was reported without a
+  file. That day an agent stopped on a permission prompt ("Do you want to
+  proceed?"): the registry said `waiting` under another label, the activity
+  report (which reads the same status) said "Waiting on you", and the
+  console showed no card and nothing to act on. The registry's status is the
+  harness's own statement that it waits for its operator; no list of labels
+  is complete, so none is kept.
 - *Codex.* The active session is the newest
   `<sessions root>/YYYY/MM/DD/rollout-*.jsonl`; the tailer points the same
   three root variables at `.codex/sessions` for a Codex agent. The last
@@ -920,9 +928,15 @@ that) and the screen goes on being read.
 
 **The recognised shape (Claude Code).** Columns are structure: in a short
 pane (42x13 was captured) the harness draws the same prompt with no blank
-lines. The last line of the screen is exactly
-`enter to confirm · esc to cancel`. Among the non-blank lines above it (one
-blank line may stand between) exactly one is the cursor row, `❯ ` and text;
+lines. The last line of the screen is a row of key hints (`<key> to <action>`
+joined by ` · `), one of them `esc to cancel` and none a toggle; under it
+there may be one closing rule that carries the session's title. Real footers:
+`enter to confirm · esc to cancel`, `tab to amend · esc to cancel`,
+`tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`,
+`esc to cancel`. (Until 2026-12-31 only the first was accepted, which hid a
+permission prompt from the operator.) Among the non-blank lines above it (one
+blank line and the lines that say the prompt was clipped, `↑ 4 more lines`,
+may stand between) exactly one is the cursor row, `❯ ` and text;
 the label column is two right of the `❯`. The options are the unbroken run
 of lines directly above the footer whose text starts in that column (a row)
 or deeper (the row above, wrapped); a blank line or a line that starts left
@@ -935,6 +949,16 @@ first word would not have fit on that line at the pane's width (the
 harness's wrap) and starts a paragraph otherwise. The first paragraph is the
 title, the others the detail, one per line. Both real captures of the trust
 prompt give the same title, detail and labels, and so the same id.
+A question prompt is read differently: when the line directly above the
+options ends in `?` (a permission prompt's "Do you want to proceed?", the
+plan prompt's "Would you like to proceed?") that question is the title and
+the detail is the request above it: the nearest 12 lines, rules and the bar
+the harness draws beside quoted text left out, up to the rule that opens the
+prompt when the capture still shows it. No rule is required, since a short
+pane clips the top of the prompt away. A countdown (`0:46`) is left out of
+the id, so the id holds while a timed request counts down. A last row that
+takes typed text (the plan prompt's "Tell Claude what to change") is not
+offered.
 AskUserQuestion's dialog (its footer can end with
 the same words in a narrow pane) and anything else are "nothing pending". So
 is every screen whose capture shows the harness's composer (a rule, exactly
@@ -955,8 +979,11 @@ id, count or index, or an option the prompt does not have:
 `409 question_changed`) and runs `kyber-screen-prompt answer <runtime>` with
 `{"id","option"}` on stdin, detached from the request, 40 s. The script
 holds the pane's input lock for the whole run, refuses during a session
-restart, leaves copy-mode, gives the window a 120x50 screen and hands it
-back. Before EVERY key it re-captures the screen and re-reads the prompt:
+restart and leaves copy-mode. It does not resize the window: the harness
+rewords a prompt by pane width, option labels included (seen on an MCP tool's
+permission prompt at 100 and at 47 columns), so the answer is given on the
+screen the operator saw, and an id read at one width does not answer the
+prompt as another width draws it (`question_changed`). Before EVERY key it re-captures the screen and re-reads the prompt:
 the same id, the cursor on the row the key expects. It presses Down one
 verified row at a time and then Enter. An option above the cursor row is
 `unsupported` (Up was never proven). Tokens and statuses are the question
@@ -979,6 +1006,58 @@ such a prompt is up still confirms the cursor row (the paste helper does not
 look at the screen). The agent lists and the dashboard follow the activity
 report and can say Working while the agent's page says "Waiting on you".
 Codex and Hermes prompts were not examined.
+
+### Pressing one key
+
+`POST /api/v1/agents/{name}/key` (`{"key": "enter"}`) presses ONE key in the
+agent's harness. It is the safety net for a wait Kyber cannot read: a
+permission prompt, or any dialog the readers above report as kind `other` or
+not at all. The console offers it as the "Terminal keys" row (↑, ↓, ⏎, esc,
+1, 2, 3) under "Open the terminal to see it." in the kind `other` card, and
+in the phone Actions sheet, where it is in reach even when nothing was
+detected. `pkg/api/routes_session_input.go`, beside the two routes of the
+next section, whose permission (`agents:exec` on the exact Agent), exec seam,
+audit admission and error mapping it shares.
+
+- **Never text.** The key is one name from a fixed list: `up`, `down`,
+  `enter`, `escape`, `tab`, `space`, `1` to `9`, `y`, `n`. The control plane
+  matches the body exactly against that list (`400 bad_request` otherwise,
+  256-byte body ceiling) and the script matches its stdin against the same
+  list again (`failed`, no key). There is no way to type a string through
+  it, and one request sends one key.
+- **Order of work.** Admission and its audit record; the body; the Agent
+  exists; its runtime declares the `session-keys` feature (Claude Code,
+  Codex: the runtimes that declare `session-input`; else `422 unsupported`);
+  it is Running (`409 agent_not_running`); the control plane can exec.
+- **The exec.** `/usr/local/bin/kyber-session-input key <runtime>`, the
+  key's name its whole stdin. The script holds the pane's input lock
+  (`409 busy`), refuses during a session restart
+  (`409 session_restart_in_progress`), requires the one pane to be the
+  harness (`409 agent_session_absent`) and leaves tmux copy-mode, exactly as
+  for a message. Then it sends the key with one `tmux send-keys` (`Up`,
+  `Down`, `Enter`, `Escape`, `Tab`, `Space`; a digit or letter as that
+  literal character, `-l`) and prints `sent` (`204`).
+- **What it does not do, on purpose.** It does not read the screen: no
+  composer is required and an open dialog is not a refusal, because a prompt
+  is exactly when it is used. So there is no `dialog_open` and no
+  `not_working`, and its `escape` is not guarded by the "esc to interrupt"
+  check that `/interrupt` keeps: it is the operator's own key, as at the
+  terminal (an idle Codex that gets Escape twice opens its history view). It
+  does not resize the window: nothing is read that would need the room, and
+  a resize redraws the prompt the operator is looking at.
+- **What is recorded.** The key's name is not private (it is one of 17
+  fixed strings): it is in the control plane's `session input` log line.
+  The security history holds the `agents:exec` admission and outcome
+  (`success` only on `sent`); the event has no field for the key. Nothing is
+  read off the screen, so nothing of it can be recorded.
+- **Older images.** An image without the script answers
+  `501 runtime_image_too_old`; one whose script predates the `key` action
+  prints `failed` for it (`500 failed`, no key sent).
+
+`204` means the key was sent, not that the harness acted on it. Proven by
+tests against a stub tmux only (`images/agent-base/session_input_key_test.go`);
+the keys reaching a real Claude Code and a real Codex prompt is the
+acceptance run still to be recorded here.
 
 ### Sending a message and interrupting a turn
 

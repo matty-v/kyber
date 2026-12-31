@@ -346,8 +346,8 @@ func TestScreenPromptAnswer_SecondRow(t *testing.T) {
 	if err := exec.Command("flock", "-n", filepath.Join(h.lockDir, "tmux-input.lock"), "true").Run(); err != nil {
 		t.Errorf("the input lock is still held after the run: %v", err)
 	}
-	if got := h.read("size.log"); got != sizeWidenedAndRestored {
-		t.Errorf("size.log = %q, want a resize then automatic sizing", got)
+	if got := h.read("size.log"); got != "" {
+		t.Errorf("size.log = %q, want no resize: the harness rewords a prompt by width", got)
 	}
 }
 
@@ -392,8 +392,8 @@ func TestScreenPromptAnswer_StopsWhenTheScreenIsNotAsExpected(t *testing.T) {
 			h := setupInputHarness(t, tc.screens...)
 			out, _ := h.runPrompt("answer", "claude-code", choice(tc.id, tc.option))
 			h.want(out, tc.token, tc.keys...)
-			if got := h.read("size.log"); got != sizeWidenedAndRestored {
-				t.Errorf("size.log = %q, want automatic sizing restored", got)
+			if got := h.read("size.log"); got != "" {
+				t.Errorf("size.log = %q, want no resize", got)
 			}
 		})
 	}

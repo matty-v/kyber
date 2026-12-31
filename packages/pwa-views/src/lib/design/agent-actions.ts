@@ -43,6 +43,15 @@ export function sessionInputAvailable(phase: AgentPhase, capabilities?: Record<s
   return phase === 'Running' && capabilities?.['session-input']?.state === 'available'
 }
 
+// Whether the console can press a key in the agent's terminal: the "Terminal
+// keys" row, the safety net for a wait it cannot read. Like the message box,
+// the agent must be Running and its runtime must declare the feature
+// (`session-keys`), and a server that does not report it hides the row: it
+// has no route for it.
+export function sessionKeysAvailable(phase: AgentPhase, capabilities?: Record<string, RuntimeFeatureAvailability>): boolean {
+  return phase === 'Running' && capabilities?.['session-keys']?.state === 'available'
+}
+
 export type AgentLifecycleKind =
   | 'start'
   | 'stop'

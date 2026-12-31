@@ -2137,6 +2137,24 @@ export interface AgentMessageRequest {
   text: string
 }
 
+// ---- Terminal keys ----
+// Hand-written mirror of AgentKeyRequest in test/contract/openapi.yaml.
+// POST /api/v1/agents/{name}/key answers 204 with no body and needs
+// agents:exec; the agent's runtimeCapabilities['session-keys'] says whether
+// its runtime takes it. The server accepts exactly these names: it is one
+// key, never text.
+
+/** One key the console can press in an agent's terminal. */
+export type AgentTerminalKey =
+  | 'up' | 'down' | 'enter' | 'escape' | 'tab' | 'space'
+  | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+  | 'y' | 'n'
+
+/** Body of POST /api/v1/agents/{name}/key. */
+export interface AgentKeyRequest {
+  key: AgentTerminalKey
+}
+
 export type PendingQuestionStreamEndReason =
   | 'max_duration'
   | 'pod_replaced'

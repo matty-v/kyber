@@ -20,6 +20,7 @@ const { forceAuth, startAgent, restartAgent, restartSession, setAgentModel, idle
   input: {
     messages: [] as { agent: string; text: string; settle: (outcome: unknown) => void }[],
     interrupts: [] as { agent: string; settle: (outcome: unknown) => void }[],
+    keys: [] as { agent: string; key: string; settle: (outcome: unknown) => void }[],
   },
   toasts: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
   forceAuth: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false },
@@ -101,6 +102,7 @@ vi.mock('../hooks/usePendingQuestion', () => ({
 vi.mock('../hooks/useSessionInput', () => ({
   useSendAgentMessage: (agent: string) => (text: string) => new Promise((settle) => { input.messages.push({ agent, text, settle }) }),
   useInterruptAgent: (agent: string) => () => new Promise((settle) => { input.interrupts.push({ agent, settle }) }),
+  useSendAgentKey: (agent: string) => (key: string) => new Promise((settle) => { input.keys.push({ agent, key, settle }) }),
 }))
 vi.mock('sonner', async (original) => ({ ...(await original<typeof import('sonner')>()), toast: toasts }))
 
@@ -183,6 +185,7 @@ beforeEach(() => {
   question.settle = undefined
   input.messages.length = 0
   input.interrupts.length = 0
+  input.keys.length = 0
   agentModels.mockReturnValue({ data: undefined, isLoading: false, isError: false })
   restartSession.mutateAsync.mockResolvedValue(undefined)
   forceAuth.mutateAsync.mockResolvedValue(undefined)
@@ -665,5 +668,61 @@ describe('the state pill while a question or prompt is showing', () => {
     expect(card.compareDocumentPosition(peek) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByRole('button', { name: 'No, exit' })).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: /Type an answer/ })).not.toBeInTheDocument()
+  })
+})
+
+// A wait the console cannot read (a permission prompt): the card says where
+// to look and offers single keys, and the same keys are in the Actions sheet.
+describe('terminal keys for a wait that cannot be read', () => {
+  const available = { supported: true, state: 'available', reason: 'supported' } as const
+  const takesKeys = { ...running, runtimeCapabilities: { 'session-restart': available, 'session-keys': available } } as Agent
+  const waiting: PendingQuestionState = { status: 'pending', question: { id: 'wait-11111111-2222-3333-4444-555555555555', kind: 'other', questions: [] } }
+  const keyNames = ['Up', 'Down', 'Enter', 'Escape', '1', '2', '3']
+
+  it('docks the keys under the terminal line on the phone screen and sends the one pressed', async () => {
+    useAgentReturns(takesKeys)
+    question.state = waiting
+    render(<Page url="/agents/lando" />)
+    const dock = screen.getByTestId('agent-focus-dock')
+    expect(within(dock).getByText('Open the terminal to see it.')).toBeInTheDocument()
+    const keys = within(dock).getByRole('group', { name: 'Terminal keys' })
+    expect(within(keys).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(keyNames)
+    fireEvent.click(within(keys).getByRole('button', { name: '2' }))
+    expect(input.keys.map((k) => [k.agent, k.key])).toEqual([['lando', '2']])
+    await act(async () => input.keys[0].settle({ kind: 'ok', message: '' }))
+    expect(toasts.success).not.toHaveBeenCalled()
+    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
+  })
+
+  it('shows them in the desktop card too', () => {
+    phoneViewport(false)
+    useAgentReturns(takesKeys)
+    question.state = waiting
+    render(<Page url="/agents/lando" />)
+    expect(screen.getByText('Open the terminal to see it.')).toBeInTheDocument()
+    const keys = screen.getByRole('group', { name: 'Terminal keys' })
+    fireEvent.click(within(keys).getByRole('button', { name: 'Escape' }))
+    expect(input.keys.map((k) => [k.agent, k.key])).toEqual([['lando', 'escape']])
+  })
+
+  it('leaves the card with only the terminal line for an agent whose runtime takes no keys', () => {
+    question.state = waiting
+    render(<Page url="/agents/lando" />)
+    expect(screen.getByText('Open the terminal to see it.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
+  })
+
+  it('keeps them in the Actions sheet when nothing was detected, above Restart pod, and the sheet stays open', async () => {
+    const user = userEvent.setup()
+    useAgentReturns(takesKeys)
+    render(<Page url="/agents/lando" />)
+    await user.click(actionsButton())
+    const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
+    const keys = within(sheet).getByRole('group', { name: 'Terminal keys' })
+    expect(keys.compareDocumentPosition(within(sheet).getByRole('button', { name: 'Restart pod' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.click(within(keys).getByRole('button', { name: 'Enter' }))
+    expect(input.keys.map((k) => [k.agent, k.key])).toEqual([['lando', 'enter']])
+    await act(async () => input.keys[0].settle({ kind: 'ok', message: '' }))
+    expect(screen.getByRole('dialog', { name: 'Actions for lando' })).toBeInTheDocument()
   })
 })

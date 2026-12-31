@@ -928,6 +928,12 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentInterrupt(w, r, name)
 		return
 	}
+	// One named key into the agent's terminal, for a wait Kyber cannot read:
+	// the same permission and file.
+	if action == "key" && r.Method == http.MethodPost {
+		s.handleAgentKey(w, r, name)
+		return
+	}
 
 	// Disk export (MAT-87): async jobs that archive the agent's volume.
 	if action == "exports" || strings.HasPrefix(action, "exports/") {

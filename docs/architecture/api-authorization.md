@@ -81,7 +81,9 @@ agent's pending question (`POST …/pending-question/answer`) types into the
 agent's terminal and is delegated by `agents:exec` on the exact Agent, not by
 `transcripts:read`; sending an agent a message (`POST …/message`) and
 interrupting its current turn (`POST …/interrupt`) type into the same
-terminal and are delegated the same way, not by `lifecycle:write`; a prompt
+terminal and are delegated the same way, not by `lifecycle:write`, and so is
+pressing one named key in it (`POST …/key`, a fixed list of keys, never
+text); a prompt
 the harness drew on its own screen is terminal text, so
 `GET …/pending-question` reads the agent's screen and reports it (kind
 `prompt`) only to a caller who holds `agents:exec` on that Agent as well as

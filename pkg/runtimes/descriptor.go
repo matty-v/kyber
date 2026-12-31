@@ -73,6 +73,18 @@ const (
 	// with 422, and the console shows neither the message box nor the
 	// interrupt action.
 	SessionInput Feature = "session-input"
+	// SessionKeys declares that Kyber can press ONE named key in the
+	// runtime's live session on an operator's word
+	// (POST /api/v1/agents/{name}/key), through `kyber-session-input key`:
+	// the safety net for a wait Kyber cannot read (a permission prompt, any
+	// dialog no reader recognises). The key comes from a fixed list and is
+	// never text. The script reads no screen for it, so it needs no proof of
+	// what a screen looks like; it does need the harness to run alone in the
+	// `agent` tmux pane, which is what the script checks. Declared by the
+	// runtimes that ship the script and declare SessionInput. A runtime that
+	// does not declare it is refused with 422, and the console shows no
+	// terminal keys.
+	SessionKeys Feature = "session-keys"
 	// ScreenPrompt declares that Kyber can read, off the runtime's own
 	// screen, a choice the harness drew itself (a prompt that is in no file
 	// and that the pending-question reader cannot see, such as Claude Code's

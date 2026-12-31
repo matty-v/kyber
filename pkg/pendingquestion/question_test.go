@@ -322,22 +322,25 @@ func TestClaudeRegistryDecides(t *testing.T) {
 // The label of the wait varies by Claude Code version ("input needed" on
 // 2.1.353 and 2.1.358; "approve <tool>" for a tool dialog in some builds), so
 // a trusted question file is the question whatever the label says. Without
-// one only "input needed" is reported.
+// one every wait is reported as kind "other", whatever the label: on
+// 2026-12-31 an agent stopped on a permission prompt and the console showed
+// nothing to act on, because only "input needed" was reported.
 func TestClaudeWaitingLabel(t *testing.T) {
 	requirePython(t)
 	for _, tc := range []struct {
 		name   string
 		fields obj
-		other  bool // with no question file: a wait with no text
 	}{
-		{"input needed", waiting(), true},
-		{"no label", obj{"status": "waiting"}, false},
-		{"approve the tool", obj{"status": "waiting", "waitingFor": "approve AskUserQuestion"}, false},
-		{"a permission prompt", obj{"status": "waiting", "waitingFor": "permission prompt"}, false},
-		{"a goal proposal", obj{"status": "waiting", "waitingFor": "goal proposal"}, false},
-		{"a worker request", obj{"status": "waiting", "waitingFor": "worker request"}, false},
-		{"a sandbox request", obj{"status": "waiting", "waitingFor": "sandbox request"}, false},
-		{"a label that is not a string", obj{"status": "waiting", "waitingFor": 7}, false},
+		{"input needed", waiting()},
+		{"no label", obj{"status": "waiting"}},
+		{"approve the tool", obj{"status": "waiting", "waitingFor": "approve AskUserQuestion"}},
+		{"approve another tool", obj{"status": "waiting", "waitingFor": "approve Bash"}},
+		{"a permission prompt", obj{"status": "waiting", "waitingFor": "permission prompt"}},
+		{"a goal proposal", obj{"status": "waiting", "waitingFor": "goal proposal"}},
+		{"a worker request", obj{"status": "waiting", "waitingFor": "worker request"}},
+		{"a sandbox request", obj{"status": "waiting", "waitingFor": "sandbox request"}},
+		{"a label that is not a string", obj{"status": "waiting", "waitingFor": 7}},
+		{"a label never seen", obj{"status": "waiting", "waitingFor": "something new"}},
 	} {
 		t.Run(tc.name+", with a question file", func(t *testing.T) {
 			tr := newTree(t, ".claude/projects")
@@ -348,23 +351,13 @@ func TestClaudeWaitingLabel(t *testing.T) {
 		t.Run(tc.name+", with no question file", func(t *testing.T) {
 			tr := newTree(t, ".claude/projects")
 			tr.registryEntry(4242, base, tc.fields)
-			doc := read(t, tr, "claude-code", base)
-			if tc.other {
-				wantOther(t, doc)
-			} else {
-				wantNotPending(t, doc)
-			}
+			wantOther(t, read(t, tr, "claude-code", base))
 		})
 		t.Run(tc.name+", with a question file that is not trusted", func(t *testing.T) {
 			tr := newTree(t, ".claude/projects")
 			tr.registryEntry(4242, base, tc.fields)
 			tr.rawQuestionFile("synthetic garbage {")
-			doc := read(t, tr, "claude-code", base)
-			if tc.other {
-				wantOther(t, doc)
-			} else {
-				wantNotPending(t, doc)
-			}
+			wantOther(t, read(t, tr, "claude-code", base))
 		})
 	}
 }
@@ -490,11 +483,11 @@ func TestClaudeQuestionOlderThanTheWait(t *testing.T) {
 			}
 		})
 	}
-	t.Run("an old file under another label is not pending", func(t *testing.T) {
+	t.Run("an old file under another label is a wait with no question", func(t *testing.T) {
 		tr := newTree(t, ".claude/projects")
 		tr.registryEntry(4242, base, obj{"status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": status.UnixMilli()})
 		tr.questionFile("toolu_ask", askedAt, colourQuestion())
-		wantNotPending(t, read(t, tr, "claude-code", base))
+		wantOther(t, read(t, tr, "claude-code", base))
 	})
 	t.Run("an old file is passed over for one of this wait", func(t *testing.T) {
 		tr := newTree(t, ".claude/projects")

@@ -36,7 +36,7 @@ export { UpgradeBanner } from './components/UpgradeBanner'
 export { useLiveVersion, type LiveVersionState } from './hooks/useLiveVersion'
 export { usePendingQuestion, useAnswerPendingQuestion, type PendingQuestionState } from './hooks/usePendingQuestion'
 export type { PendingAnswerOutcome } from './lib/pendingQuestion'
-export { useSendAgentMessage, useInterruptAgent } from './hooks/useSessionInput'
+export { useSendAgentMessage, useInterruptAgent, useSendAgentKey } from './hooks/useSessionInput'
 export type { SessionInputOutcome } from './lib/sessionInput'
 
 // Cluster context — Phase A introduces this; consumers must wrap <App /> in

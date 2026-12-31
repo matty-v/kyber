@@ -1,5 +1,14 @@
 # @matty-v/kyber-pwa-views
 
+## 0.101.0
+
+- Terminal keys. New `TerminalKeys` component: a labelled row, "Terminal keys", of seven buttons (↑, ↓, ⏎, esc, 1, 2, 3; `aria-label` Up, Down, Enter, Escape, 1, 2, 3; at least 44 px tall). Each press sends that one key to the agent's terminal through `POST /api/v1/agents/{name}/key`. All seven are disabled while a key is on its way; a key that went through says nothing (the terminal shows what it did), and one that did not says why in one line under the row. There is no text box: the route takes one named key, never text.
+- A wait the console cannot read is now answerable in place. `PendingQuestionCard` gains the optional `terminalKeys` (default off): when set, a kind `other` card ("Open the terminal to see it.") shows the row under that line, in both the docked (phone) and the card (desktop) variants. The agent page sets it from `sessionKeysAvailable`. Questions and prompts the card can read are unchanged and never show the row. With a control plane from this release, kind `other` now also covers every wait Claude Code reports without a readable question (a permission prompt, for example), not only the one it labelled "input needed".
+- The phone Actions sheet (`AgentActionsSheet`) shows the same row in a group of its own above **Restart pod**, so the keys are in reach even when no question was detected. A key acts at once and the sheet stays open, so a choice can be moved to and then confirmed.
+- The row is shown only when the agent is Running and `agent.runtimeCapabilities['session-keys']` is `available` (`sessionKeysAvailable()` in `lib/design/agent-actions`). A missing key hides it: an older control plane has no such route.
+- New `sendAgentKey(name, key)` on the API client (204, needs `agents:exec`); the `useSendAgentKey()` hook, which never rejects and resolves to a `SessionInputOutcome`; `sessionInputFailed()` takes `'key'` as its action; types `AgentTerminalKey` and `AgentKeyRequest`.
+- Mock mode: the mock agent reports `session-keys` for Claude Code and Codex and accepts `POST …/key` for a listed key (400 otherwise).
+
 ## 0.100.0
 
 - Prompt card. A choice the agent's harness drew on its own screen (kind `prompt` from `GET /api/v1/agents/{name}/pending-question`: Claude Code's "Trust this folder?", its resume prompt) is shown in `PendingQuestionCard` as the prompt's title, the text under it (`detail`, paragraphs kept apart) and one full-width button per choice. One tap sends `{ id, answers: [{ index: 0, option }] }` through the existing answer hook; the card has no text box and no **Send** for a prompt, and failures are said as for a question. Same card on the phone agent screen (docked) and on the desktop Overview.

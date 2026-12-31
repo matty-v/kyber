@@ -217,6 +217,10 @@ export const handlers = [
         'session-input': agent.runtime === 'claude-code' || agent.runtime === 'codex'
           ? { supported: true, state: 'available' as const, reason: 'supported' }
           : { supported: false, state: 'unavailable' as const, reason: 'unsupported' },
+        // The same runtimes take a single key (the "Terminal keys" row).
+        'session-keys': agent.runtime === 'claude-code' || agent.runtime === 'codex'
+          ? { supported: true, state: 'available' as const, reason: 'supported' }
+          : { supported: false, state: 'unavailable' as const, reason: 'unsupported' },
         ...agent.runtimeCapabilities,
         'subagent-visibility': agent.runtime === 'claude-code'
           ? { supported: true, state: 'available' as const, reason: 'supported' }
@@ -259,6 +263,16 @@ export const handlers = [
   // as from a running agent that is working.
   http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/message`, () => new HttpResponse(null, { status: 204 })),
   http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/interrupt`, () => new HttpResponse(null, { status: 204 })),
+  // One key into the agent's terminal ("Terminal keys"): accepted when it is
+  // a key the server takes, refused like the server otherwise.
+  http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/key`, async ({ request }) => {
+    const body = (await request.json().catch(() => null)) as { key?: unknown } | null
+    const keys = ['up', 'down', 'enter', 'escape', 'tab', 'space', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'y', 'n']
+    if (typeof body?.key !== 'string' || !keys.includes(body.key)) {
+      return HttpResponse.json({ error: { code: 'bad_request', message: 'key must be one of the listed keys' } }, { status: 400 })
+    }
+    return new HttpResponse(null, { status: 204 })
+  }),
   // The agent's own authenticated model catalog, for the model sheet.
   http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/models`, () =>
     HttpResponse.json({
