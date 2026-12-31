@@ -899,6 +899,12 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentPendingQuestion(w, r, name)
 		return
 	}
+	// The actions the harness refused in auto permission mode, read from the
+	// agent's disk under transcripts:read. See routes_permission_denials.go.
+	if action == "permission-denials" {
+		s.handleAgentPermissionDenials(w, r, name)
+		return
+	}
 	// Answering it is the one subpath, and a POST only: every other method
 	// and subpath stays not-a-route. See routes_pending_question_answer.go.
 	if action == "pending-question/answer" && r.Method == http.MethodPost {

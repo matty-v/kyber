@@ -7,6 +7,7 @@ import { readJsonLines, SubagentRequestError, type SubagentStreamOpen } from './
 import type {
   AgentMessageRequest,
   PendingQuestionAnswerRequest,
+  PermissionDenialsResponse,
   PendingQuestionAnswerResponse,
   PendingQuestionStreamLine,
   SubagentListStreamLine,
@@ -621,6 +622,11 @@ export function createApiClient(cluster: Cluster) {
     // '' resets to the runtime's default (no action is reviewed).
     setAgentPermissionMode: (name: string, permissionMode: string): Promise<Agent> =>
       request<Agent>('POST', `/api/v1/agents/${encodeURIComponent(name)}/set-permission-mode`, { permissionMode }),
+
+    // The newest actions the harness refused in auto permission mode, read
+    // from the agent's disk. Needs transcripts:read on the agent.
+    getAgentPermissionDenials: (name: string): Promise<PermissionDenialsResponse> =>
+      request<PermissionDenialsResponse>('GET', `/api/v1/agents/${encodeURIComponent(name)}/permission-denials`),
 
     setAgentModel: (name: string, model: string): Promise<Agent> => {
       const req: SetModelRequest = { model }

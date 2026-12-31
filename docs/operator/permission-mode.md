@@ -64,23 +64,37 @@ settings are not touched. It sets two things:
 - `permissions.denyInsteadOfPrompting`. After three blocks in a row Claude
   Code would otherwise show a confirmation prompt in the terminal and wait two
   minutes for an answer. With this set, the action is denied at once.
-- A `PermissionDenied` hook that records each block.
+- Hooks on `PermissionDenied` and `PermissionRequest` that record each
+  refused action. They only observe: neither returns a decision.
 
 ## Seeing what was blocked
 
-Each block the classifier makes is appended as one JSON line to
-`~/.claude/kyber-permission-denials.jsonl` in the agent's home:
+On a running agent in auto mode, Permission mode on the General tab has
+**Show blocked actions**. It lists the newest 50 refused actions with the
+time, the tool, its input and the reason. There are two kinds:
+
+- **Blocked by the reviewer**: the auto mode classifier refused the action.
+- **Needed approval**: Claude Code would have asked at the terminal, and
+  prompts are suppressed. This is what happens from the third block in a row,
+  and to anything that needs approval when Claude Code is not in auto mode.
+
+The list is read from the agent's disk when the button is pressed, not kept
+open. It quotes the conversation, so it needs `transcripts:read` on the
+agent, like the transcript. The API is
+`GET /api/v1/agents/{name}/permission-denials`.
+
+The source is `~/.claude/kyber-permission-denials.jsonl` in the agent's home,
+one JSON line per refused action:
 
 ```json
-{"atMs": 1798657970612, "sessionId": "…", "toolName": "Bash", "toolInput": "{\"command\":\"…\"}", "reason": "…"}
+{"atMs": 1798657970612, "kind": "classifier", "sessionId": "…", "toolName": "Bash", "toolInput": "{\"command\":\"…\"}", "reason": "…"}
 ```
 
-`toolInput` is cut to 2,000 characters and `reason` to 1,000. The file is kept
-to its newest 1,000 lines. An action denied because a prompt was suppressed,
-rather than by the classifier, is not recorded there. Inside the agent's
-terminal, `/permissions` lists recent blocks.
-
-The console does not show blocks yet.
+`kind` is `classifier` or `approval`. `toolInput` is cut to 2,000 characters
+and `reason` to 1,000. The file is kept to its newest 1,000 lines and
+survives restarts, so the list can include actions from before the agent was
+last started. Inside the agent's terminal, `/permissions` lists recent
+blocks.
 
 ## When it cannot start
 
