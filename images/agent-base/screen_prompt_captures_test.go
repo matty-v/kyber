@@ -47,6 +47,27 @@ const ccRealTrust = `
 
 `
 
+// REAL, verbatim (tmux capture-pane -p -S -40 on a real agent): Claude Code
+// 2.1.353's folder-trust prompt in a 42x13 pane. The harness draws it with no
+// blank lines; "Learn more" is the harness's own wrap; the upper rule is an
+// older one left in the scrollback.
+const ccRealTrustShort = `
+──────────────────────────────────────────
+
+──────────────────────────────────────────
+ Trust this folder?
+ /tmp/newproj2
+ Files here can run code without asking.
+ Learn more
+ ❯ No, exit
+   Yes, I trust this folder
+ enter to confirm · esc to cancel
+
+
+
+
+`
+
 // TRANSCRIBED, not captured: Claude Code 2.1.353's resume prompt, typed out
 // from a phone screenshot of a narrow pane (lines wrapped by the harness).
 // The words and the layout are the screenshot's; the exact indentation, the
@@ -67,8 +88,9 @@ const ccTranscribedResume = `─────────────────
  enter to confirm · esc to cancel
 `
 
-// BUILT: the folder-trust prompt re-wrapped by hand to 42 columns. How the
-// harness really draws it at that width was not captured.
+// BUILT: the folder-trust prompt re-wrapped by hand to 42 columns with its
+// blank lines kept, as a pane that narrow but tall enough might show it (not
+// captured; the real 42x13 drawing is ccRealTrustShort).
 const ccBuiltTrustNarrow = `──────────────────────────────────────────
  Trust this folder?
 

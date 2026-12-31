@@ -43,20 +43,36 @@ token and a newline, and exits 0:
 Every token but `sent` and `partly_sent` means no key reached the harness.
 (Leaving tmux copy-mode and the window resize do not count.)
 
-THE RECOGNISED SHAPE (Claude Code 2.1.353; one real capture, "Trust this
-folder?", and one screen transcribed from a screenshot, the resume prompt).
-Blank lines are structure:
+THE RECOGNISED SHAPE (Claude Code 2.1.353; two real captures of "Trust this
+folder?", at 100 columns and in a 42x13 pane, and one screen transcribed from
+a screenshot, the resume prompt). Columns are structure; in a short pane the
+harness draws the same prompt with no blank lines at all:
 
-    ────────────────────────────  a rule (only "─")
-     Title                        first paragraph under the rule
+    ────────────────────────────  a rule (only "─")       ──────────────
+     Title                        the heading             Title
+                                                           More text
+     More text                                             ❯ Label
+                                                             Label
+     ❯ 1. Label                   the options             enter to confirm · …
+          wrapped label
+       2. Label
 
-     More text                    the other paragraphs: the detail
-
-     ❯ 1. Label                   the options: one run of non-blank lines.
-          wrapped label           A row starts in the run's row column, after
-       2. Label                   "❯ " (the cursor) or two spaces; a line
-                                  indented deeper continues the row above it.
      enter to confirm · esc to cancel     the last line of the screen
+
+The options: the one line "<indent>❯ <text>" among the non-blank lines above
+the footer (at most one blank line between) sets the label column, two right
+of the "❯". The options are the unbroken run of lines directly above the
+footer whose text starts in that column (a row) or deeper (the row above,
+wrapped); the run ends at a blank line or at a line that starts left of the
+column (the heading stands in the cursor's column).
+
+The heading: the lines between the options and the nearest rule above. With
+blank lines in it, its paragraphs are what the blank lines separate. With
+none, a line continues the paragraph above when its first word would not
+have fit on that line at the pane's width (the harness wrapped it), and
+starts a paragraph otherwise. The first paragraph is the title, the others
+the detail, one per line. Both real captures give the same title, detail and
+labels, and so the same id.
 
 Rows are numbered "N. " from 1 in order, or none is. Two to eight rows,
 exactly one with the cursor. Nothing else is a prompt: AskUserQuestion's
@@ -148,6 +164,7 @@ FOOTER = "entertoconfirm·esctocancel"
 CLAUDE_FOOTER_START = "↑/↓tonavigate"
 CLAUDE_FOOTER_RE = re.compile(r"\A↑/↓tonavigate.{0,80}esctocancel\Z")
 FOOTER_MAX_LINES = 4
+CURSOR_ROW_RE = re.compile(r"\A *❯ \S")
 NUMBER_RE = re.compile(r"\A([1-9])\.\s+(\S.*)\Z")
 RULE_MIN = 10
 MIN_OPTIONS = 2
@@ -218,30 +235,28 @@ def composer_above(rows, rule):
                for n in range(rule - 1))
 
 
-def read_options(run, width):
+def indent(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def read_options(run, column, width):
     """(labels, cursor position) of the options run, or None.
 
-    The first line is a row and sets the row column: where its text starts,
-    after "❯ " or after at least two spaces. Every later line either starts
-    in that column (a row) or deeper without a cursor (the row above it,
-    wrapped)."""
+    column is the label column. Every line either has its text start there,
+    after "❯ " or after spaces (a row), or starts deeper without a cursor
+    (the row above it, wrapped). The first line is a row."""
     found = []  # [has the cursor, text, its last line as captured]
-    column = None
     for line in run:
-        lead = len(line) - len(line.lstrip(" "))
+        lead = indent(line)
         cursor = line[lead] == CURSOR
         start = lead
         if cursor:
             if line[lead + 1:lead + 2] != " " or line[lead + 2:lead + 3] in ("", " "):
                 return None
             start = lead + 2
-        if column is None:
-            if start < 2:
-                return None
-            column = start
         if start == column:
             found.append([cursor, line[start:], line])
-        elif not cursor and start > column:
+        elif found and not cursor and start > column:
             found[-1][1] += " " + line[start:]
             found[-1][2] = line
         else:
@@ -281,19 +296,29 @@ def parse(lines, width):
     rows = rows[:end]
     if end < 5 or squash(rows[end - 1]) != FOOTER or ask_dialog_footer(rows):
         return None
-    n = end - 2
-    if rows[n]:
-        return None  # no blank line between the options and the footer
-    while n >= 0 and not rows[n]:
-        n -= 1
-    last = n
-    while n >= 0 and rows[n]:
-        n -= 1
-    if n < 0:
-        return None  # nothing above the options
-    options = read_options(rows[n + 1:last + 1], width)
+    last = end - 2
+    if not rows[last]:
+        last -= 1  # one blank line may stand between the options and the footer
+    if last < 0 or not rows[last]:
+        return None
+    # The non-blank lines above the footer, up to a rule: the options, and in
+    # a short pane the heading too. The one cursor row sets the label column.
+    top = last
+    while top >= 0 and rows[top] and not is_rule(rows[top]):
+        top -= 1
+    cursors = [n for n in range(top + 1, last + 1) if CURSOR_ROW_RE.match(rows[n])]
+    if len(cursors) != 1:
+        return None
+    column = indent(rows[cursors[0]]) + 2
+    first = last + 1  # the options run: rows[first..last]
+    while first - 1 > top and (first - 1 == cursors[0] or indent(rows[first - 1]) >= column):
+        first -= 1
+    if first > cursors[0]:
+        return None  # the cursor row is not in the run above the footer
+    options = read_options(rows[first:last + 1], column, width)
     if options is None:
         return None
+    n = first - 1
     while n >= 0 and not rows[n]:
         n -= 1
     bottom = n  # the heading's last line
@@ -304,18 +329,24 @@ def parse(lines, width):
             break
     if rule is None or rule == bottom or composer_above(rows, rule):
         return None
-    paragraphs, current, count = [], [], 0
-    for line in rows[rule + 1:bottom + 1]:
-        text = " ".join(line.split())
-        if text:
-            current.append(text)
-            count += 1
-        elif current:
-            paragraphs.append(" ".join(current))
-            current = []
-    paragraphs.append(" ".join(current))
-    if count > HEADING_MAX_LINES:
+    body = rows[rule + 1:bottom + 1]
+    while not body[0]:
+        body = body[1:]
+    if len(body) > HEADING_MAX_LINES + sum(1 for line in body if not line):
         return None
+    paragraphs = []
+    above = None  # the line above, as captured; None after a blank line
+    spaced = not all(body)
+    for line in body:
+        text = " ".join(line.split())
+        if not text:
+            above = None
+        elif above is not None and (spaced or (width and len(above) + 1 + len(text.split(" ", 1)[0]) > width)):
+            paragraphs[-1] += " " + text
+            above = line
+        else:
+            paragraphs.append(text)
+            above = line
     title, detail = paragraphs[0], "\n".join(paragraphs[1:])
     if len(title) > MAX_TEXT_CHARS or len(detail) > MAX_TEXT_CHARS:
         return None

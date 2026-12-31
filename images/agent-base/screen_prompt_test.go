@@ -146,6 +146,35 @@ func TestScreenPromptRead_RealTrustPrompt(t *testing.T) {
 	}
 }
 
+// The same prompt as a 42x13 pane shows it: no blank lines, one line wrapped.
+// The title, the detail, the labels and so the id are those of the 100-column
+// drawing. That capture was of another folder (/tmp/newproj), so the
+// 100-column screen compared here is DERIVED from the real one by replacing
+// the path with this capture's (/tmp/newproj2); nothing else differs.
+func TestScreenPromptRead_RealTrustPromptInAShortPane(t *testing.T) {
+	short := setupInputHarness(t, ccRealTrustShort).readPrompt("claude-code", "TMUX_STUB_WIDTH=42")
+	zero := 0
+	want := promptRead{Pending: true, ID: screenPromptID("Trust this folder?", "/tmp/newproj2\nFiles here can run code without asking. Learn more", "No, exit", "Yes, I trust this folder"),
+		Title:   "Trust this folder?",
+		Detail:  "/tmp/newproj2\nFiles here can run code without asking. Learn more",
+		Options: []string{"No, exit", "Yes, I trust this folder"}, Cursor: &zero}
+	if !reflect.DeepEqual(short, want) {
+		t.Errorf("read = %+v, want %+v", short, want)
+	}
+	if strings.Count(ccRealTrust, "/tmp/newproj") != 1 {
+		t.Fatal("the real capture names its folder once")
+	}
+	wide := setupInputHarness(t, strings.Replace(ccRealTrust, "/tmp/newproj", "/tmp/newproj2", 1)).readPrompt("claude-code", "TMUX_STUB_WIDTH=100")
+	if !reflect.DeepEqual(wide, short) {
+		t.Errorf("100 columns = %+v, 42x13 = %+v", wide, short)
+	}
+	// With the width unknown every heading line is its own paragraph; the id
+	// (whitespace left out) is the same.
+	if unknown := setupInputHarness(t, ccRealTrustShort).readPrompt("claude-code", "TMUX_STUB_WIDTH=0"); unknown.ID != want.ID {
+		t.Errorf("width unknown: %+v", unknown)
+	}
+}
+
 func TestScreenPromptRead_TranscribedResumePrompt(t *testing.T) {
 	h := setupInputHarness(t, ccTranscribedResume)
 	got := h.readPrompt("claude-code", "TMUX_STUB_WIDTH=44")
@@ -225,8 +254,15 @@ func TestScreenPromptRead_NotAPrompt(t *testing.T) {
 		"a row left of the row column":                                                  builtPrompt(" Title\n", "   ❯ Yes", "   No"),
 		"a cursor on a wrapped line":                                                    builtPrompt(" Title\n", " ❯ Yes", "     ❯ more"),
 		"first row without room for a cursor":                                           builtPrompt(" Title\n", "Yes", "❯ No"),
-		"no blank line under the options":                                               "────────────────────────────────────────\n Title\n\n ❯ Yes\n   No\n enter to confirm · esc to cancel\n",
-		"no blank line over the options":                                                "────────────────────────────────────────\n Title\n ❯ Yes\n   No\n\n enter to confirm · esc to cancel\n",
+		"two blank lines under the options":                                             "────────────────────────────────────────\n Title\n\n ❯ Yes\n   No\n\n\n enter to confirm · esc to cancel\n",
+		"a blank line inside the options":                                               "────────────────────────────────────────\n Title\n\n ❯ Yes\n\n   No\n\n enter to confirm · esc to cancel\n",
+		"short pane: the cursor row is not in the run above the footer":                 "────────────────────────────────────────\n Title\n ❯ Yes\n   No\n more text\n enter to confirm · esc to cancel\n",
+		"short pane: a second cursor mark in the heading":                               "────────────────────────────────────────\n ❯ Title\n ❯ Yes\n   No\n enter to confirm · esc to cancel\n",
+		"short pane: no heading":                                                        "────────────────────────────────────────\n ❯ Yes\n   No\n enter to confirm · esc to cancel\n",
+		"short pane: no rule":                                                           " Title\n ❯ Yes\n   No\n enter to confirm · esc to cancel\n",
+		"short pane: one option":                                                        "────────────────────────────────────────\n Title\n ❯ Yes\n enter to confirm · esc to cancel\n",
+		"short pane: a question dialog's wrapped footer":                                "────────────────────────────────────────\n Ask · Toppings\n ❯ Cheese\n   Ham\n ↑/↓ to navigate ·\n enter to confirm · esc to cancel\n",
+		"short pane: under the real composer":                                           ccRealIdle + ccRealTrustShort,
 		"no heading":                                                                    builtPrompt("", " ❯ Yes", "   No"),
 		"no rule":                                                                       strings.SplitN(ccRealTrust, "\n", 3)[2],
 		"a heading of thirteen lines":                                                   builtPrompt(thirteen, " ❯ Yes", "   No"),

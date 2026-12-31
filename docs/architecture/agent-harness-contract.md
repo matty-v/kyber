@@ -185,7 +185,9 @@ have none.
   During the trust prompt the harness's registry had no waiting entry, and
   during the resume prompt the activity report said the agent was working.
   Not proven: Up, digits, the resume prompt's keys, a permission prompt (the
-  harness ran in auto mode), and how either prompt is drawn in a 42x13 pane.
+  harness ran in auto mode), and how the resume prompt is drawn in a short
+  pane. The trust prompt was also captured in a 42x13 pane, where it is drawn
+  with no blank lines, and was read and answered on a real agent at 80x24.
 - Availability (HC-09): the feature needs no boot evidence. Nothing in the
   console is gated on it: the control plane decides per read.
 - Failure behavior (HC-10): a runtime that does not declare the feature is

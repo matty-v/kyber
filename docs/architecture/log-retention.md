@@ -918,15 +918,24 @@ image without the script is remembered per pod UID, asked once and logged
 once; output that is not accepted is logged once per pod UID (debug after
 that) and the screen goes on being read.
 
-**The recognised shape (Claude Code).** Blank lines are structure. The last
-line of the screen is exactly `enter to confirm · esc to cancel`; above a
-blank line stands one run of non-blank option rows; above another blank
-line, the heading, which reaches up to the nearest rule (a line of `─`, at
-most 20 lines up, at most 12 lines of text): its first paragraph is the
-title and the rest the detail. A row starts in the run's row column, after
-`❯ ` (the cursor) or two spaces; a line indented deeper continues the row
-above. Rows are numbered `N. ` from 1 in order, or none is. Two to eight
-rows, exactly one cursor. AskUserQuestion's dialog (its footer can end with
+**The recognised shape (Claude Code).** Columns are structure: in a short
+pane (42x13 was captured) the harness draws the same prompt with no blank
+lines. The last line of the screen is exactly
+`enter to confirm · esc to cancel`. Among the non-blank lines above it (one
+blank line may stand between) exactly one is the cursor row, `❯ ` and text;
+the label column is two right of the `❯`. The options are the unbroken run
+of lines directly above the footer whose text starts in that column (a row)
+or deeper (the row above, wrapped); a blank line or a line that starts left
+of the column ends the run. Rows are numbered `N. ` from 1 in order, or none
+is. Two to eight rows, exactly one cursor. The heading is what stands
+between the options and the nearest rule above (a line of `─`, at most 20
+lines up, at most 12 lines of text). With blank lines in it, they separate
+its paragraphs; with none, a line continues the paragraph above when its
+first word would not have fit on that line at the pane's width (the
+harness's wrap) and starts a paragraph otherwise. The first paragraph is the
+title, the others the detail, one per line. Both real captures of the trust
+prompt give the same title, detail and labels, and so the same id.
+AskUserQuestion's dialog (its footer can end with
 the same words in a narrow pane) and anything else are "nothing pending". So
 is every screen whose capture shows the harness's composer (a rule, exactly
 one line starting with `❯`, a rule, directly under each other) at or above
@@ -935,8 +944,9 @@ which the agent's own settings can fill with any text, a look-alike prompt
 included, and Enter there would go to the composer. A rule and a `❯` row in
 the conversation, followed by other lines, are not a composer. The cost: a
 real prompt drawn under the last frame of an earlier harness run that is
-still in the capture is not read. Evidence: one real capture (folder
-trust, 100 columns) and one screen transcribed from a screenshot (resume).
+still in the capture is not read. Evidence: two real captures (folder
+trust, at 100 columns and in a 42x13 pane) and one screen transcribed from a
+screenshot (resume).
 
 **The answer.** `POST …/pending-question/answer` (`agents:exec`, the same
 body) re-reads with the screen; for kind `prompt` it takes exactly one

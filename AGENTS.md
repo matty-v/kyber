@@ -1255,9 +1255,12 @@ feature (Claude Code only) is read; a failed, timed-out (5 s) or malformed
 screen read, or an image without the script (remembered per pod UID, asked
 once), leaves the reader's answer and never fails the route. **Never guess a
 screen shape:** the script recognises exactly one (last line
-`enter to confirm · esc to cancel`, a blank line, one run of option rows with
-exactly one `❯`, a blank line, a heading under the nearest rule; blank lines
-are structure) from one real capture and one transcribed screenshot, and
+`enter to confirm · esc to cancel`; directly above it, or above one blank
+line, the run of option rows whose text starts in the label column, two right
+of the one `❯`; above that, where a blank line or a line starting left of
+that column ends the run, the heading under the nearest rule; columns are
+structure, because a short pane draws the prompt with no blank lines) from
+two real captures (100 columns and 42x13) and one transcribed screenshot, and
 answers `{"pending": false}` for anything else, including AskUserQuestion's
 dialog and ANY screen whose capture shows the composer (rule, one `❯` line,
 rule, consecutive) at or above the prompt's rule: a status line under the
