@@ -3977,3 +3977,33 @@ func TestStartClaudePermissionModeFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// With the pod's UID known, the auto-mode settings also register the prompt
+// hook that reports the mode Claude Code is really in (MAT-267).
+func TestStartClaudePermissionModeAutoRegistersTheModeReport(t *testing.T) {
+	home, env := permissionModeEnv(t, "2.1.358", "KYBER_PERMISSION_MODE=auto", "KYBER_POD_UID=0f6c1c2e-aaaa-bbbb-cccc-123456789abc",
+		"KYBER_TEST_PERMISSION_MODE_HELPER=/opt/test/mode-helper")
+	bootPrepRunInHome(t, home, env...)
+	data, err := os.ReadFile(filepath.Join(home, "run", "auto-mode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatalf("settings are not JSON: %v\n%s", err, data)
+	}
+	prompt := settings.Hooks["UserPromptSubmit"]
+	if len(prompt) != 1 || len(prompt[0].Hooks) != 1 ||
+		!strings.Contains(prompt[0].Hooks[0].Command, "/opt/test/mode-helper auto 0f6c1c2e-aaaa-bbbb-cccc-123456789abc") {
+		t.Fatalf("mode report hook not registered as expected: %s", data)
+	}
+	if len(settings.Hooks["PermissionDenied"]) != 1 {
+		t.Fatalf("PermissionDenied hook missing: %s", data)
+	}
+}

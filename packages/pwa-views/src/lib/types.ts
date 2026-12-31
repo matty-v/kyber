@@ -158,6 +158,9 @@ export interface Agent {
   // '' or absent: the runtime's default, no action is reviewed. 'auto': the
   // harness's reviewed mode (Claude Code auto mode).
   permissionMode?: string
+  // Set while the harness reports a different mode than the configured one
+  // (for example Claude Code declined auto mode). Safe to show as is.
+  permissionModeProblem?: string
   startupPrompt?: string
   // kyber#118: resume the previous harness session after an unexpected
   // session end (pod recreate, preemption, crash). Intentional session

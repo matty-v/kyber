@@ -1022,8 +1022,10 @@ fi
 KYBER_AUTO_MODE_MIN_VERSION="2.1.319"
 KYBER_AUTO_MODE_SETTINGS="${KYBER_AUTO_MODE_SETTINGS:-/persist/var/run/kyber-claude-auto-mode.json}"
 _denied_helper=/usr/local/bin/kyber-claude-permission-denied
+_mode_helper=/usr/local/bin/kyber-claude-permission-mode
 if [ "${KYBER_BOOTPREP_DRY_RUN:-}" = "1" ]; then
     _denied_helper="${KYBER_TEST_PERMISSION_DENIED_HELPER:-$_denied_helper}"
+    _mode_helper="${KYBER_TEST_PERMISSION_MODE_HELPER:-$_mode_helper}"
 fi
 case "${KYBER_PERMISSION_MODE:-}" in
     "")
@@ -1043,9 +1045,20 @@ case "${KYBER_PERMISSION_MODE:-}" in
         fi
         # Same shape as the pending-question hooks: a silent no-op when the
         # helper is missing, so a block is never turned into a hook failure.
+        # The second hook reports the mode Claude Code is really in: it can
+        # decline auto mode and start in manual mode without saying so
+        # (MAT-267). The pod UID is baked into the command because a hook's
+        # environment is the tmux server's, not this script's.
+        _auto_pod_uid="${KYBER_POD_UID:-}"
+        if [[ ! "$_auto_pod_uid" =~ ^[0-9A-Za-z-]{1,128}$ ]]; then
+            _auto_pod_uid=""
+        fi
         if ! jq -n --arg cmd "sh -c '[ -x $_denied_helper ] && exec $_denied_helper; exit 0'" \
+            --arg mode "sh -c '[ -x $_mode_helper ] && exec $_mode_helper auto $_auto_pod_uid; exit 0'" \
+            --arg pod "$_auto_pod_uid" \
             '{permissions:{denyInsteadOfPrompting:true},
-              hooks:{PermissionDenied:[{hooks:[{type:"command",command:$cmd,timeout:5}]}]}}' \
+              hooks:({PermissionDenied:[{hooks:[{type:"command",command:$cmd,timeout:5}]}]}
+                + (if $pod == "" then {} else {UserPromptSubmit:[{hooks:[{type:"command",command:$mode,timeout:5}]}]} end))}' \
             > "$KYBER_AUTO_MODE_SETTINGS.tmp" || [ ! -s "$KYBER_AUTO_MODE_SETTINGS.tmp" ] \
             || ! mv "$KYBER_AUTO_MODE_SETTINGS.tmp" "$KYBER_AUTO_MODE_SETTINGS"; then
             rm -f "$KYBER_AUTO_MODE_SETTINGS.tmp"

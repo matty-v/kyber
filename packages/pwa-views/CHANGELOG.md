@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.98.0
+
+- Permission mode on an agent's General tab shows an alert when the harness reports a different mode than the configured one, for example when Claude Code declined auto mode (MAT-267). New optional `permissionModeProblem` on `Agent`.
+
 ## 0.97.0
 
 - Permission mode on an agent's General tab, under Reasoning effort, for runtimes that declare `auto-permission-mode` (Claude Code): shows whether the agent skips permission checks or runs in auto mode, and switches between the two after a confirmation that says what changes and that a running agent restarts (MAT-263). New `AgentPermissionModeSettings` component, `setAgentPermissionMode()` on the API client, `permissionMode` on `Agent` and `CreateAgentRequest`.
