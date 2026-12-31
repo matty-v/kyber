@@ -12,13 +12,13 @@ const workboxRequire = createRequire(require.resolve('workbox-build'));
 
 // Workbox still declares glob ^11. This gate exercises the real consumer of
 // the scoped major upgrade, rather than relying on a matcher-only test.
-test('Workbox resolves glob 14 and a patched supported minimatch 11', () => {
+test('Workbox resolves glob 15 and a patched supported minimatch 11', () => {
   const glob = workboxRequire('glob');
   assert.equal(typeof glob.globSync, 'function');
-  assert.equal(workboxRequire('glob/package.json').version, '14.0.6');
+  assert.equal(workboxRequire('glob/package.json').version, '15.0.20');
   const globRequire = createRequire(workboxRequire.resolve('glob'));
   const [major, minor, patch] = globRequire('minimatch/package.json').version.split('.').map(Number);
-  assert.ok(major === 11 && (minor > 0 || patch >= 1));
+  assert.ok(major === 11 && (minor > 0 || patch >= 31));
 });
 
 test('actual Workbox manifest preserves asset filtering, ignores, content revisions and byte totals', async () => {
@@ -29,6 +29,7 @@ test('actual Workbox manifest preserves asset filtering, ignores, content revisi
     'assets/nested/app.css': 'body { color: white; }',
     'space file.js': 'export default true;',
     'assets/ignored.js': 'ignored',
+    'assets/private/internal.js': 'excluded subtree',
     '.hidden.js': 'hidden',
     'notes.txt': 'not an asset',
   };
@@ -42,7 +43,7 @@ test('actual Workbox manifest preserves asset filtering, ignores, content revisi
     const result = await getManifest({
       globDirectory: root,
       globPatterns: ['**/*.{js,css,html}'],
-      globIgnores: ['**/ignored.js'],
+      globIgnores: ['**/ignored.js', 'assets/private/**'],
       globFollow: false,
     });
     const expected = ['index.html', 'assets/main.js', 'assets/nested/app.css', 'space file.js'].sort();

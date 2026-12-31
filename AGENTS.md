@@ -816,8 +816,8 @@ Go:
 - API handler files: `pkg/api/routes_<group>.go` + `routes_<group>_test.go`.
 
 TypeScript/PWA (npm workspaces monorepo, root package `kyber-monorepo`):
-- Workbox has a scoped exact glob 14.0.6 override for patched minimatch 11.
-  This crosses Workbox's declared glob ^11 range;
+- Workbox has a scoped exact glob 15.0.20 override for ignore-rule fixes
+  and patched minimatch 11. This crosses Workbox's declared glob ^11 range.
   `node --test build-support/workbox-glob-compat.test.mjs` verifies its
   real manifest filtering/revisions/empty-match warnings in CI. Reassess
   the override when Workbox adopts a patched glob dependency.
