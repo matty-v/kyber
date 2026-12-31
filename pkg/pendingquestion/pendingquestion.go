@@ -57,9 +57,23 @@ const (
 // KindQuestion is a question whose text and options are known. KindOther is
 // a harness that is waiting for its operator's input while what it asks is
 // not known (no valid question file): it carries an id and nothing else.
+// KindPrompt is a choice the harness drew on its own screen (Claude Code's
+// "Trust this folder?"): it is in no file, so the reader never writes it. The
+// control plane builds it from the in-pod script kyber-screen-prompt, which
+// reads the agent's tmux pane (pkg/api/routes_screen_prompt.go). It is one
+// question with index 0: Text is the prompt's title, Detail the text under
+// it, and each option a row of the prompt. It has no AskedAt, takes no free
+// text, and its id is "screen-" and 16 hex digits hashed from what it shows.
 const (
 	KindQuestion = "question"
 	KindOther    = "other"
+	KindPrompt   = "prompt"
+)
+
+// A prompt has two to eight rows; the script reads no other.
+const (
+	MinPromptOptions = 2
+	MaxPromptOptions = 8
 )
 
 // Stable error codes the reader prints as {"error": code}.
@@ -119,9 +133,12 @@ type Option struct {
 // document lists only the questions still unanswered, each under its own
 // index (the second of two is {index: 1} alone once the first is answered).
 type Question struct {
-	Index       int      `json:"index"`
-	Text        string   `json:"text"`
-	Header      string   `json:"header,omitempty"`
+	Index  int    `json:"index"`
+	Text   string `json:"text"`
+	Header string `json:"header,omitempty"`
+	// Detail is set only for KindPrompt: the explanatory text the prompt
+	// shows under its title, paragraphs separated by a newline.
+	Detail      string   `json:"detail,omitempty"`
 	Options     []Option `json:"options"`
 	MultiSelect bool     `json:"multiSelect"`
 }
@@ -136,7 +153,7 @@ type Document struct {
 	// or Codex's call id. For KindOther it is
 	// "wait-<session id>": derived from no content.
 	ID string `json:"id,omitempty"`
-	// Kind is KindQuestion or KindOther.
+	// Kind is KindQuestion, KindOther or KindPrompt.
 	Kind string `json:"kind,omitempty"`
 	// AskedAt is always set for KindQuestion and may be absent for KindOther.
 	AskedAt   string     `json:"askedAt,omitempty"`
@@ -150,8 +167,11 @@ type Failure struct {
 
 var idPattern = regexp.MustCompile(`^[0-9A-Za-z_-]{1,128}$`)
 
-// ValidID reports whether id is a native question id the reader emits.
+// ValidID reports whether id is a native question id the reader emits, or a
+// screen prompt's id.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
+
+var promptIDPattern = regexp.MustCompile(`^screen-[0-9a-f]{16}$`)
 
 // Valid reports whether d is a document the reader can have written. The
 // control plane refuses anything else instead of passing it on.
@@ -170,6 +190,9 @@ func (d Document) Valid() bool {
 		}
 		return len(d.Questions) == 0
 	}
+	if d.Kind == KindPrompt {
+		return d.validPrompt()
+	}
 	if d.Kind != KindQuestion || len(d.Questions) < 1 || len(d.Questions) > MaxQuestions {
 		return false
 	}
@@ -183,13 +206,34 @@ func (d Document) Valid() bool {
 			return false
 		}
 		next = q.Index + 1
-		if !bounded(q.Text, MaxTextRunes) || (q.Header != "" && !bounded(q.Header, MaxHeaderRunes)) || q.Options == nil || len(q.Options) > MaxOptions {
+		if !bounded(q.Text, MaxTextRunes) || (q.Header != "" && !bounded(q.Header, MaxHeaderRunes)) || q.Detail != "" || q.Options == nil || len(q.Options) > MaxOptions {
 			return false
 		}
 		for _, o := range q.Options {
 			if !bounded(o.Label, MaxLabelRunes) || (o.Description != "" && !bounded(o.Description, MaxDescriptionRunes)) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// validPrompt is Valid for KindPrompt: exactly what the control plane builds
+// from a screen read, and nothing a reader could have written.
+func (d Document) validPrompt() bool {
+	if !promptIDPattern.MatchString(d.ID) || d.AskedAt != "" || len(d.Questions) != 1 {
+		return false
+	}
+	q := d.Questions[0]
+	if q.Index != 0 || q.Header != "" || q.MultiSelect || !bounded(q.Text, MaxTextRunes) || (q.Detail != "" && !bounded(q.Detail, MaxTextRunes)) {
+		return false
+	}
+	if len(q.Options) < MinPromptOptions || len(q.Options) > MaxPromptOptions {
+		return false
+	}
+	for _, o := range q.Options {
+		if !bounded(o.Label, MaxLabelRunes) || o.Description != "" {
+			return false
 		}
 	}
 	return true

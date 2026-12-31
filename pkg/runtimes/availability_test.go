@@ -244,3 +244,34 @@ func TestSessionInputDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
 		}
 	}
 }
+
+// Screen prompts (a choice the harness drew itself, read off its tmux pane
+// and answered with verified keys) are declared per runtime: only Claude
+// Code's prompt was captured and its keys proven on a real agent; Codex and
+// Hermes were not examined. Enumerates the whole registry so a new runtime
+// cannot be screen-read by accident.
+func TestScreenPromptDeclaredOnlyByQualifiedRuntimes(t *testing.T) {
+	qualified := map[string]bool{"claude-code": true}
+	descriptors := runtimes.Descriptors()
+	if len(descriptors) < 3 {
+		t.Fatalf("expected every registered runtime, got %d descriptors", len(descriptors))
+	}
+	now := time.Now()
+	for _, d := range descriptors {
+		t.Run(d.ID, func(t *testing.T) {
+			if got := d.Supports(runtimes.ScreenPrompt); got != qualified[d.ID] {
+				t.Fatalf("%s declares screen-prompt=%v, want %v", d.ID, got, qualified[d.ID])
+			}
+			a := &kyberv1.Agent{}
+			a.Spec.Runtime = d.ID
+			a.Status.Phase = kyberv1.AgentPhaseRunning
+			got, present := runtimes.AvailabilityMap(a, now)[runtimes.ScreenPrompt]
+			if !present {
+				t.Fatal("runtimeCapabilities omits screen-prompt")
+			}
+			if got.Supported != qualified[d.ID] || (got.State == "available") != qualified[d.ID] {
+				t.Fatalf("%s reports %+v", d.ID, got)
+			}
+		})
+	}
+}

@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Button } from './Button'
 import { Card } from './Card'
 import { useAnswerPendingQuestion, usePendingQuestion } from '../hooks/usePendingQuestion'
@@ -11,6 +11,16 @@ import type { PendingQuestion, PendingQuestionAnswer, PendingQuestionItem } from
 // could not be read (kind `other`), the card says only where to look and
 // offers nothing to press: typing blind into an unknown dialog is not safe.
 // The stream is open only while `enabled` and the tab is visible.
+//
+// A prompt the harness drew on its own screen (kind `prompt`, MAT-264: Claude
+// Code's "Trust this folder?") is shown as its title, the text under it and
+// one button per choice. One tap answers it. It takes no text, so the card
+// has no text box and no Send for it.
+//
+// `onShowingChange` is told whether the card is showing something the agent
+// is waiting on (a question, a prompt, or a wait it cannot read), so the page
+// can say "Waiting on you" in the agent's state pill without a second stream.
+// It is told `false` when the card goes away.
 //
 // `onSent` is told, once per answer that went through (the agent is no longer
 // asking), what was answered: the chosen label(s) or the typed text, cut to
@@ -27,13 +37,22 @@ interface Props {
   agentName: string
   enabled: boolean
   onSent?: (summary: string) => void
+  onShowingChange?: (showing: boolean) => void
   variant?: 'card' | 'docked'
   fallback?: ReactNode
   headerAction?: ReactNode
 }
 
-export function PendingQuestionCard({ agentName, enabled, onSent, variant = 'card', fallback = null, headerAction }: Props) {
+export function PendingQuestionCard({ agentName, enabled, onSent, onShowingChange, variant = 'card', fallback = null, headerAction }: Props) {
   const state = usePendingQuestion(agentName, enabled)
+  const showing = state.status === 'pending'
+  // The latest callback, so a new function per render does not re-report.
+  const report = useRef(onShowingChange)
+  report.current = onShowingChange
+  useEffect(() => {
+    report.current?.(showing)
+  }, [showing, agentName])
+  useEffect(() => () => report.current?.(false), [])
   if (state.status !== 'pending') return <>{fallback}</>
   const { question } = state
   const docked = variant === 'docked'
@@ -46,7 +65,7 @@ export function PendingQuestionCard({ agentName, enabled, onSent, variant = 'car
         {headerAction}
       </div>
       {question.kind === 'other' && <p className="mt-2 text-sm text-text-muted">Open the terminal to see it.</p>}
-      {question.kind === 'question' && question.questions.length > 0 && (
+      {(question.kind === 'question' || question.kind === 'prompt') && question.questions.length > 0 && (
         // Keyed by the question: what was chosen or typed for one question
         // never carries over to the next.
         <AnswerForm key={`${agentName}\n${question.id}`} agentName={agentName} question={question} onSent={onSent} docked={docked} />
@@ -124,8 +143,11 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
   const shown = outcome && (outcome.value.kind !== 'sent' || outcome.listed === listed) ? outcome.value : null
   // Sent: the card clears when the stream reports no question. Denied, too
   // old or a kind of question that cannot be answered here: trying again
-  // cannot work.
-  const locked = sending || shown?.kind === 'sent' || shown?.kind === 'denied' || shown?.kind === 'too_old' || shown?.kind === 'unsupported'
+  // cannot work. A prompt is the exception for "cannot be answered here":
+  // that is said of the one choice tapped (a row above the prompt's cursor
+  // cannot be reached), and the other choices may still go through.
+  const prompt = question.kind === 'prompt'
+  const locked = sending || shown?.kind === 'sent' || shown?.kind === 'denied' || shown?.kind === 'too_old' || (shown?.kind === 'unsupported' && !prompt)
   const formId = useId()
 
   // One single-select question is answered by one tap, or by Send: for text,
@@ -133,6 +155,7 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
   // of several questions, or one whose send did not go through). Anything
   // else is chosen per question and sent together.
   const single = question.questions.length === 1 && !question.questions[0].multiSelect
+  // A prompt takes one of its options and nothing else: no text box, no Send.
   const draftOf = (q: PendingQuestionItem) => drafts[q.index] ?? EMPTY
   const update = (q: PendingQuestionItem, change: Partial<Draft>) => setDrafts((d) => ({ ...d, [q.index]: { ...(d[q.index] ?? EMPTY), ...change } }))
 
@@ -181,9 +204,10 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
           return (
             <div key={q.index}>
               {q.header && <p className="mb-1 text-xs font-medium text-text-secondary">{q.header}</p>}
-              <p id={textId} className="whitespace-pre-wrap text-sm leading-relaxed text-text-primary">
+              <p id={textId} className={`whitespace-pre-wrap text-sm leading-relaxed text-text-primary ${prompt ? 'font-medium' : ''}`}>
                 {q.text}
               </p>
+              {q.detail && <p data-testid="prompt-detail" className="mt-2 whitespace-pre-line text-sm leading-relaxed text-text-secondary">{q.detail}</p>}
               {q.multiSelect && q.options.length > 0 && <p className="mt-1 text-xs text-text-muted">Choose any that apply.</p>}
               {q.options.length > 0 && (
                 // The group says which question these buttons answer.
@@ -211,6 +235,7 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
                   </ul>
                 </div>
               )}
+              {!prompt && (
               <div className={`mt-3 flex gap-2 ${docked ? 'flex-col' : 'flex-col sm:flex-row sm:items-end'}`}>
                 <textarea
                   rows={2}
@@ -235,6 +260,7 @@ function AnswerForm({ agentName, question, onSent, docked }: { agentName: string
                   </Button>
                 )}
               </div>
+              )}
               {tooLong(draft.text) && <p className="mt-1 text-xs text-danger">That is too long to send.</p>}
             </div>
           )

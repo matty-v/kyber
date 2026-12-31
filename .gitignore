@@ -75,3 +75,7 @@ kubeconfig
 *.tfvars.json
 *credentials*.json
 *service-account*.json
+
+# Python bytecode (running an in-pod script locally leaves it next to the script)
+__pycache__/
+*.pyc

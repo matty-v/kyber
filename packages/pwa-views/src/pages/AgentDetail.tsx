@@ -610,6 +610,12 @@ export function AgentDetail() {
   // The last answer that went through, shown briefly. Display only: a new
   // object per answer so the same answer twice restarts the timer.
   const [answered, setAnswered] = useState<{ summary: string } | null>(null)
+  // Whether the question card is showing something this agent is waiting on
+  // (a question, or a prompt the harness drew itself). The card owns the only
+  // question stream and reports it; the state pill then says "Waiting on
+  // you" even while the activity report says Working. The card reports
+  // false when it goes away or the agent changes.
+  const [waitingOnOperator, setWaitingOnOperator] = useState(false)
   // The message being typed to the agent. Held here, not in the box: on the
   // phone screen the question card takes the box's place while the agent is
   // asking, and the draft has to be there when the box comes back. It
@@ -1008,6 +1014,7 @@ export function AgentDetail() {
       onBack={chromeless ? undefined : () => navigate(prefixed('/agents'))}
       modelChip={modelChip}
       notices={blockers}
+      waitingOnOperator={waitingOnOperator}
       terminal={
         <AgentTerminalPeek
           // Re-attach after a session restart or a new pod.
@@ -1028,6 +1035,7 @@ export function AgentDetail() {
           enabled={agent.phase === 'Running'}
           variant="docked"
           onSent={(summary) => setAnswered({ summary })}
+          onShowingChange={setWaitingOnOperator}
           headerAction={
             <Button variant="ghost" size="sm" aria-label="Actions" disabled={isActing || pending !== null} onClick={() => setActionsOpen(true)}>
               <MoreHorizontal className="h-4 w-4" />
@@ -1071,7 +1079,7 @@ export function AgentDetail() {
         <div className="order-3 flex w-full flex-wrap items-center gap-2 pl-10 sm:order-none sm:w-auto sm:pl-0">
           <StatusBadge phase={agent.phase} />
           <SchedulingFailureBadge agent={agent} />
-          <AgentActivityBadge agent={agent} />
+          <AgentActivityBadge agent={agent} waitingOnOperator={waitingOnOperator} />
           {modelChip}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1148,7 +1156,7 @@ export function AgentDetail() {
         {activeSection === 'overview' && (
           <div className="space-y-4">
           {blockers}
-          <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} />
+          <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} onShowingChange={setWaitingOnOperator} />
           <AgentTerminalPeek agentName={name} hasPod={Boolean(agent.status.podName)} goal={agent.goal} />
           {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} />}
           <TokenUsageCard data={tokenUsage.data} isLoading={tokenUsage.isLoading} />

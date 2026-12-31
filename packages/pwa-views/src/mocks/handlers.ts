@@ -19,7 +19,24 @@ import {
   mockTokenUsage,
 } from './fixtures'
 import { subagentFanOutJsonl, twoSessionJsonl } from '../lib/transcript-fixtures'
-import { subagentHandlers } from './subagents'
+import { NDJSON, ndjson, subagentHandlers } from './subagents'
+
+// Claude Code's folder-trust prompt as the control plane reports it (kind
+// `prompt`): the words are the real prompt's, the folder is made up.
+const mockPendingPrompt = {
+  pending: true,
+  id: 'screen-0123456789abcdef',
+  kind: 'prompt' as const,
+  questions: [
+    {
+      index: 0,
+      text: 'Trust this folder?',
+      detail: '/home/kyber/dev/newproj\nFiles here can run code without asking. Learn more',
+      options: [{ label: 'No, exit' }, { label: 'Yes, I trust this folder' }],
+      multiSelect: false,
+    },
+  ],
+}
 
 // The last avatar uploaded in mock mode.
 let mockAvatar: { bytes: ArrayBuffer; type: string } | null = null
@@ -207,6 +224,36 @@ export const handlers = [
       },
     }
     return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
+  }),
+  // A prompt the agent's harness drew on its own screen (kind `prompt`,
+  // MAT-264), for screenshots and e2e runs of the prompt card. Off unless
+  // window.__mockPendingPrompt is set before the page loads (addInitScript);
+  // answering it clears it. Without the flag the request goes unhandled, as
+  // it always did in mock mode, and the card shows nothing.
+  http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/pending-question`, ({ request }) => {
+    const mockWindow = window as unknown as { __mockPendingPrompt?: boolean }
+    if (!mockWindow.__mockPendingPrompt) return undefined
+    // The prompt until it is answered, then nothing pending.
+    const body = () => ({
+      supported: true as const,
+      ...(mockWindow.__mockPendingPrompt ? mockPendingPrompt : { pending: false }),
+      observedAt: new Date().toISOString(),
+    })
+    const stream = new URL(request.url).searchParams.get('stream')
+    if (stream !== '1' && stream !== 'true') return HttpResponse.json(body())
+    return new HttpResponse(
+      ndjson([{ type: 'snapshot', ...body() }], (write) => {
+        write({ type: 'snapshot', ...body() })
+        return true
+      }, 2000),
+      { headers: NDJSON },
+    )
+  }),
+  http.post(`*/api/v1/agents/${MOCK_AGENT_NAME}/pending-question/answer`, () => {
+    const mockWindow = window as unknown as { __mockPendingPrompt?: boolean }
+    if (!mockWindow.__mockPendingPrompt) return undefined
+    mockWindow.__mockPendingPrompt = false
+    return HttpResponse.json({ result: 'closed' })
   }),
   // A message to the agent and "Interrupt": both are accepted,
   // as from a running agent that is working.

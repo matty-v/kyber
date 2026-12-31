@@ -614,3 +614,56 @@ describe('the full console on a phone', () => {
     expect(screen.getByText('Live pod resources')).toBeInTheDocument()
   })
 })
+
+// A prompt the harness drew itself never reaches the activity report, which
+// goes on saying Working. The question card's own read decides the pill.
+describe('the state pill while a question or prompt is showing', () => {
+  const prompt: PendingQuestionState = {
+    status: 'pending',
+    question: { id: 'screen-0123456789abcdef', kind: 'prompt', questions: [{ index: 0, text: 'Trust this folder?', detail: '/tmp/newproj', options: [{ label: 'No, exit' }, { label: 'Yes, I trust this folder' }], multiSelect: false }] },
+  }
+  const workingAgent = () => {
+    const now = Date.now()
+    const work = { state: 'working', needsInput: false, serverTime: new Date(now).toISOString(), observedAt: new Date(now).toISOString(), expiresAt: new Date(now + 60000).toISOString(), foregroundCount: 1, backgroundCount: 0 }
+    return recordActivityReceipt([{ ...running, activity: { work } } as Agent])[0]
+  }
+
+  it('says Waiting on you on the phone screen, over an activity report that says Working, and docks the prompt with no text box', async () => {
+    useAgentReturns(workingAgent())
+    const { rerender } = render(<Page url="/agents/lando" />)
+    expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Working')
+
+    question.state = prompt
+    rerender(<Page url="/agents/lando" />)
+    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
+    expect(within(focus()).getByTestId('agent-activity-badge').className).toContain('text-warn')
+    const dock = screen.getByTestId('agent-focus-dock')
+    expect(within(dock).getByText('Trust this folder?')).toBeInTheDocument()
+    expect(within(dock).getByRole('button', { name: 'Yes, I trust this folder' })).toBeInTheDocument()
+    expect(within(dock).queryByRole('textbox')).not.toBeInTheDocument()
+
+    // The prompt is gone: the pill follows the activity report again.
+    question.state = { status: 'none' }
+    rerender(<Page url="/agents/lando" />)
+    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Working'))
+  })
+
+  it('says it for a question too, and with no activity report at all', async () => {
+    question.state = asking
+    render(<Page url="/agents/lando" />)
+    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
+  })
+
+  it('says Waiting on you in the desktop header, with the prompt card over the terminal', async () => {
+    phoneViewport(false)
+    useAgentReturns(workingAgent())
+    question.state = prompt
+    render(<Page url="/agents/lando" />)
+    await waitFor(() => expect(screen.getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
+    const card = screen.getByRole('heading', { name: 'lando is asking' })
+    const peek = screen.getByTestId('agent-terminal-peek')
+    expect(card.compareDocumentPosition(peek) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'No, exit' })).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: /Type an answer/ })).not.toBeInTheDocument()
+  })
+})

@@ -24,7 +24,8 @@
 # The input lock. Everything Kyber types into the agent's pane is serialised
 # by one flock, $KYBER_JOBS_LOCK_DIR/tmux-input.lock (default
 # /persist/var/lock): kyber_tmux_paste takes it around its paste and Enter,
-# and kyber-answer-question and kyber-session-input hold it for their whole
+# and kyber-answer-question, kyber-session-input and kyber-screen-prompt
+# (answer) hold it for their whole
 # key sequences. Without it a scheduled prompt could land in the middle of an
 # answer's keys, or the answer's digits inside a half-delivered prompt.
 #

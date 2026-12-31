@@ -30,12 +30,17 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 	hermes.Spec.Runtime = "hermes"
 	idle := sampleAgentObj("finn")
 	waiting := sampleAgentObj("lando")
-	objs := []client.Object{waiting, subagentContractPod("lando"), asking, subagentContractPod("vader"), codex, subagentContractPod("rey"), quiet, subagentContractPod("leia"),
+	// A prompt the harness drew on its own screen: nothing in the files, and
+	// the screen is read because the caller (the administrator) also holds
+	// agents:exec and the Agent is Running.
+	prompted := sampleAgentObj("padme")
+	prompted.Status.Phase = kyberv1.AgentPhaseRunning
+	objs := []client.Object{prompted, subagentContractPod("padme"), waiting, subagentContractPod("lando"), asking, subagentContractPod("vader"), codex, subagentContractPod("rey"), quiet, subagentContractPod("leia"),
 		hermes, subagentContractPod("chewie"), idle}
 
 	reader := func(_ context.Context, pod, _ string, argv []string, _ io.Reader) ([]byte, []byte, error) {
 		switch {
-		case pod == "agent-leia":
+		case pod == "agent-leia", pod == "agent-padme":
 			return []byte(`{"pending":false}`), nil, nil
 		case pod == "agent-lando":
 			// Waiting for input, question not readable: no text at all.
@@ -57,6 +62,12 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 		APIKey:       contractAPIKey,
 		Namespace:    contractNS,
 		SubagentExec: reader,
+		ScreenPromptExec: func(_ context.Context, pod, mode, _ string, _ io.Reader) ([]byte, []byte, error) {
+			if pod != "agent-padme" || mode != "read" {
+				return []byte(`{"pending": false}` + "\n"), nil, nil
+			}
+			return []byte(contractScreenPrompt), nil, nil
+		},
 	}
 	h := srv.BuildHandler()
 
@@ -66,6 +77,7 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 		want int
 	}{
 		{"pending on Claude Code", "/api/v1/agents/vader/pending-question", http.StatusOK},
+		{"a prompt on the harness's screen", "/api/v1/agents/padme/pending-question", http.StatusOK},
 		{"waiting, question not readable", "/api/v1/agents/lando/pending-question", http.StatusOK},
 		{"pending on Codex", "/api/v1/agents/rey/pending-question", http.StatusOK},
 		{"nothing pending", "/api/v1/agents/leia/pending-question", http.StatusOK},
@@ -86,6 +98,20 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 	t.Run("stream", func(t *testing.T) {
 		lines := validateSubagentStream(t, h, "/api/v1/agents/vader/pending-question?stream=1", "PendingQuestionStreamLine", 1)
 		if len(lines) != 1 || lines[0]["type"] != "snapshot" || lines[0]["pending"] != true {
+			t.Fatalf("stream lines = %v", lines)
+		}
+	})
+	t.Run("a prompt is kind prompt with a detail", func(t *testing.T) {
+		rr := validateContract(t, h, authedReq(t, http.MethodGet, "/api/v1/agents/padme/pending-question", nil))
+		for _, part := range []string{`"kind":"prompt"`, `"id":"screen-0123456789abcdef"`, `"detail":"/tmp/synthetic\nFiles here can run code without asking."`, `{"label":"Yes, I trust this folder"}`} {
+			if !strings.Contains(rr.Body.String(), part) {
+				t.Errorf("body lacks %s: %s", part, rr.Body.String())
+			}
+		}
+	})
+	t.Run("stream with a prompt", func(t *testing.T) {
+		lines := validateSubagentStream(t, h, "/api/v1/agents/padme/pending-question?stream=1", "PendingQuestionStreamLine", 1)
+		if len(lines) != 1 || lines[0]["type"] != "snapshot" || lines[0]["kind"] != "prompt" || lines[0]["askedAt"] != nil {
 			t.Fatalf("stream lines = %v", lines)
 		}
 	})
@@ -110,6 +136,9 @@ func TestContract_AgentPendingQuestion(t *testing.T) {
 	})
 }
 
+// contractScreenPrompt is kyber-screen-prompt's `read` line for a prompt.
+const contractScreenPrompt = `{"pending": true, "id": "screen-0123456789abcdef", "title": "Trust this folder?", "detail": "/tmp/synthetic\nFiles here can run code without asking.", "options": ["No, exit", "Yes, I trust this folder"], "cursor": 0}` + "\n"
+
 // TestContract_AgentPendingQuestionAnswer validates the answer route against
 // openapi.yaml. The reader and the in-pod script are replaced by canned
 // output: the script's result is chosen by the agent's name. The still_open
@@ -122,7 +151,7 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 	codex.Spec.Runtime = "codex"
 	hermes.Status.Phase, codex.Status.Phase = kyberv1.AgentPhaseRunning, kyberv1.AgentPhaseRunning
 	objs := []client.Object{hermes, subagentContractPod("chewie"), codex, subagentContractPod("rey"), sampleAgentObj("finn")}
-	for _, name := range []string{"vader", "leia", "lando", "luke", "han", "poe"} {
+	for _, name := range []string{"vader", "leia", "lando", "luke", "han", "poe", "padme"} {
 		agent := sampleAgentObj(name)
 		agent.Status.Phase = kyberv1.AgentPhaseRunning
 		objs = append(objs, agent, subagentContractPod(name))
@@ -134,7 +163,7 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 	sent := map[string]bool{}
 	reader := func(_ context.Context, pod, _ string, _ []string, _ io.Reader) ([]byte, []byte, error) {
 		switch {
-		case pod == "agent-leia":
+		case pod == "agent-leia", pod == "agent-padme":
 			return []byte(`{"pending":false}`), nil, nil
 		case sent[pod]:
 			return []byte(`{"pending":false}`), nil, nil
@@ -164,12 +193,25 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 		Namespace:         contractNS,
 		SubagentExec:      reader,
 		PendingAnswerExec: script,
+		// padme shows a prompt on its screen until it is answered.
+		ScreenPromptExec: func(_ context.Context, pod, mode, _ string, _ io.Reader) ([]byte, []byte, error) {
+			switch {
+			case pod != "agent-padme" || sent[pod]:
+				return []byte(`{"pending": false}` + "\n"), nil, nil
+			case mode == "answer":
+				sent[pod] = true
+				return []byte("sent\n"), nil, nil
+			}
+			return []byte(contractScreenPrompt), nil, nil
+		},
 	}
 	h := srv.BuildHandler()
 
 	type answer = map[string]any
 	both := map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "option": 1}, {"index": 1, "options": []int{0, 1}, "text": "extra olives"}}}
 	text := map[string]any{"id": "toolu_01SyntheticAsk", "answers": []answer{{"index": 0, "text": "plum,\nplease"}, {"index": 1, "options": []int{}, "text": "none"}}}
+	promptText := map[string]any{"id": "screen-0123456789abcdef", "answers": []answer{{"index": 0, "text": "yes"}}}
+	promptOption := map[string]any{"id": "screen-0123456789abcdef", "answers": []answer{{"index": 0, "option": 1}}}
 
 	for _, tc := range []struct {
 		name, agent string
@@ -180,6 +222,8 @@ func TestContract_AgentPendingQuestionAnswer(t *testing.T) {
 		{"sent and closed", "vader", both, http.StatusOK, "closed"},
 		{"text answers on Codex", "rey", text, http.StatusOK, "closed"},
 		{"typing stopped part-way", "poe", both, http.StatusOK, "partly_sent"},
+		{"text for a prompt", "padme", promptText, http.StatusUnprocessableEntity, "unsupported"},
+		{"an option of a prompt", "padme", promptOption, http.StatusOK, "closed"},
 		{"nothing pending", "leia", both, http.StatusConflict, "question_changed"},
 		{"not on screen", "lando", both, http.StatusConflict, "not_on_screen"},
 		{"agent not running", "finn", both, http.StatusConflict, "agent_not_running"},

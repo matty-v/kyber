@@ -1357,3 +1357,49 @@ func TestDocumentValid(t *testing.T) {
 		}
 	}
 }
+
+// A prompt document is what the control plane builds from a screen read
+// (kyber-screen-prompt), never the reader's output.
+func TestDocumentValidPrompt(t *testing.T) {
+	good := func() Document {
+		return Document{Pending: true, ID: "screen-0123456789abcdef", Kind: KindPrompt, Questions: []Question{{
+			Text: "Synthetic title?", Detail: "Synthetic detail.\nSecond paragraph.",
+			Options: []Option{{Label: "No"}, {Label: "Yes"}}}}}
+	}
+	if !good().Valid() {
+		t.Fatal("a prompt document was refused")
+	}
+	noDetail := good()
+	noDetail.Questions[0].Detail = ""
+	if !noDetail.Valid() {
+		t.Fatal("a prompt without detail was refused")
+	}
+	for name, mutate := range map[string]func(*Document){
+		"not pending":         func(d *Document) { d.Pending = false },
+		"a question's id":     func(d *Document) { d.ID = "toolu_01Ab" },
+		"short hash":          func(d *Document) { d.ID = "screen-0123" },
+		"upper-case hash":     func(d *Document) { d.ID = "screen-0123456789ABCDEF" },
+		"a time":              func(d *Document) { d.AskedAt = "2026-12-28T20:11:30.704Z" },
+		"no question":         func(d *Document) { d.Questions = nil },
+		"two questions":       func(d *Document) { d.Questions = append(d.Questions, d.Questions[0]) },
+		"index not 0":         func(d *Document) { d.Questions[0].Index = 1 },
+		"a header":            func(d *Document) { d.Questions[0].Header = "Ask" },
+		"multiSelect":         func(d *Document) { d.Questions[0].MultiSelect = true },
+		"no title":            func(d *Document) { d.Questions[0].Text = "" },
+		"long title":          func(d *Document) { d.Questions[0].Text = strings.Repeat("x", MaxTextRunes+1) },
+		"long detail":         func(d *Document) { d.Questions[0].Detail = strings.Repeat("x", MaxTextRunes+1) },
+		"one option":          func(d *Document) { d.Questions[0].Options = d.Questions[0].Options[:1] },
+		"nine options":        func(d *Document) { d.Questions[0].Options = make([]Option, MaxPromptOptions+1) },
+		"empty label":         func(d *Document) { d.Questions[0].Options[1].Label = "" },
+		"long label":          func(d *Document) { d.Questions[0].Options[1].Label = strings.Repeat("x", MaxLabelRunes+1) },
+		"option description":  func(d *Document) { d.Questions[0].Options[1].Description = "x" },
+		"kind question":       func(d *Document) { d.Kind = KindQuestion },
+		"kind question, time": func(d *Document) { d.Kind = KindQuestion; d.AskedAt = "2026-12-28T20:11:30.704Z" }, // detail is a prompt's field
+	} {
+		d := good()
+		mutate(&d)
+		if d.Valid() {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

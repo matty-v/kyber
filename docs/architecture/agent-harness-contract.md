@@ -169,6 +169,40 @@ keys were not tested.
 The route, the script and what is never stored are described in
 [log-retention.md](log-retention.md#sending-a-message-and-interrupting-a-turn).
 
+`screen-prompt` declares that Kyber can read, off the harness's own screen, a
+choice the harness drew itself, and confirm one of its options, through the
+in-pod script `kyber-screen-prompt`. Such a prompt is in no file the
+pending-question reader can see. Claude Code declares it. Codex and Hermes do
+not: no prompt of theirs was captured, which is a gap, not evidence that they
+have none.
+
+- Qualification: a runtime may declare the feature only after a prompt of
+  its own was captured from a real agent's pane, the script was taught that
+  exact shape, and its keys were proven there. Observed on Claude Code
+  2.1.353 (2026-12-30): the folder-trust prompt, captured at 100 columns,
+  where Down moves the cursor one row and Enter confirms the cursor row; the
+  resume prompt ("This session is … old"), known from a screenshot only.
+  During the trust prompt the harness's registry had no waiting entry, and
+  during the resume prompt the activity report said the agent was working.
+  Not proven: Up, digits, the resume prompt's keys, a permission prompt (the
+  harness ran in auto mode), and how the resume prompt is drawn in a short
+  pane. The trust prompt was also captured in a 42x13 pane, where it is drawn
+  with no blank lines, and was read and answered on a real agent at 80x24.
+- Availability (HC-09): the feature needs no boot evidence. Nothing in the
+  console is gated on it: the control plane decides per read.
+- Failure behavior (HC-10): a runtime that does not declare the feature is
+  never screen-read. An image that predates the script is asked once per pod
+  and then left alone: the read route answers as it did before the feature,
+  so no prompt is ever shown for such an agent and there is nothing to
+  answer. (`501 runtime_image_too_old` from the answer route exists only for
+  a script that vanished between the read and the answer.) A screen the script
+  does not recognise is "nothing pending", never a guess. An answer re-reads
+  the screen before every key and stops (`partly_sent`) the moment it is not
+  what the key expects.
+
+The read, the answer, the permission rule and what is never stored are
+described in [log-retention.md](log-retention.md#screen-prompts).
+
 Out-of-interface obligations include Docker image/default-version metadata,
 start scripts and watchdog behavior, startup prompt/identity loading, managed
 MCP configuration, cron and receipt hooks, credential reporters, usage/model

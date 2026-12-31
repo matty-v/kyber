@@ -876,6 +876,110 @@ errors are fixed sentences that never quote the body. A canary test
 (`TestPendingQuestionAnswerTextStaysOutOfLogsAuditResponsesAndKubernetes`)
 holds this for every result.
 
+### Screen prompts
+
+A harness can stop on a choice it drew itself: Claude Code's "Trust this
+folder?" and its resume prompt. Nothing on the agent's disk says so (the
+registry shows no wait and no hook runs), so the pending-question reader
+reports nothing and the activity report can go on saying the agent is
+working. The only record is the agent's screen.
+`pkg/api/routes_screen_prompt.go`, `images/agent-base/scripts/kyber-screen-prompt`.
+
+**Permission.** What the screen shows is terminal text, which needs
+`agents:exec` on the exact Agent. There is no new route. `GET
+…/pending-question` stays a `transcripts:read` route and one audit record;
+when its caller ALSO holds `agents:exec` on the Agent (or is the installation
+administrator), the reader found no question it can show (nothing pending, or
+kind `other`), the Agent is Running and its runtime declares the
+`screen-prompt` feature (Claude Code only), the control plane reads the
+screen and reports a recognised prompt as kind `prompt`. A caller with
+`transcripts:read` alone gets the reader's document, byte for byte what it
+got before: the merged document is cached under its own key and read in its
+own flight, so one kind of caller is never served the other's result. On a
+stream the decision is made once, when it opens.
+
+**The read.** `/usr/local/bin/kyber-screen-prompt read <runtime>` in the
+`agent` container, with the argv prefix scheduled jobs use, no stdin, 5 s. It
+takes no lock, sends no key, does not resize the window and does not leave
+tmux copy-mode; it requires one window with one pane, not in a mode, showing
+the harness, and captures the pane with 40 lines of scrollback (a
+phone-sized pane may have scrolled the title off). It prints one JSON line:
+`{"pending": false}`, or the prompt's id, title, detail, option labels and
+cursor row. The id is `screen-` and the first 16 hex digits of a SHA-256 over
+the title, the detail and the labels with all whitespace removed, so a
+re-wrap at another width does not change it. The control plane accepts only
+that shape, within the pending-question bounds and with no control character
+in the title or a label and none but single newlines between paragraphs in
+the detail, and turns it into one
+question: `text` the title, `detail` the rest, 2 to 8 options. A failed or
+timed-out exec, output it does not accept, and an image without the script
+all leave the reader's answer in place; none of them fails the route. An
+image without the script is remembered per pod UID, asked once and logged
+once; output that is not accepted is logged once per pod UID (debug after
+that) and the screen goes on being read.
+
+**The recognised shape (Claude Code).** Columns are structure: in a short
+pane (42x13 was captured) the harness draws the same prompt with no blank
+lines. The last line of the screen is exactly
+`enter to confirm · esc to cancel`. Among the non-blank lines above it (one
+blank line may stand between) exactly one is the cursor row, `❯ ` and text;
+the label column is two right of the `❯`. The options are the unbroken run
+of lines directly above the footer whose text starts in that column (a row)
+or deeper (the row above, wrapped); a blank line or a line that starts left
+of the column ends the run. Rows are numbered `N. ` from 1 in order, or none
+is. Two to eight rows, exactly one cursor. The heading is what stands
+between the options and the nearest rule above (a line of `─`, at most 20
+lines up, at most 12 lines of text). With blank lines in it, they separate
+its paragraphs; with none, a line continues the paragraph above when its
+first word would not have fit on that line at the pane's width (the
+harness's wrap) and starts a paragraph otherwise. The first paragraph is the
+title, the others the detail, one per line. Both real captures of the trust
+prompt give the same title, detail and labels, and so the same id.
+AskUserQuestion's dialog (its footer can end with
+the same words in a narrow pane) and anything else are "nothing pending". So
+is every screen whose capture shows the harness's composer (a rule, exactly
+one line starting with `❯`, a rule, directly under each other) at or above
+the prompt's rule: lines under a composer are its footer or a status line,
+which the agent's own settings can fill with any text, a look-alike prompt
+included, and Enter there would go to the composer. A rule and a `❯` row in
+the conversation, followed by other lines, are not a composer. The cost: a
+real prompt drawn under the last frame of an earlier harness run that is
+still in the capture is not read. Evidence: two real captures (folder
+trust, at 100 columns and in a 42x13 pane) and one screen transcribed from a
+screenshot (resume).
+
+**The answer.** `POST …/pending-question/answer` (`agents:exec`, the same
+body) re-reads with the screen; for kind `prompt` it takes exactly one
+answer, index 0, an option (`text` or `options`: `422 unsupported`; another
+id, count or index, or an option the prompt does not have:
+`409 question_changed`) and runs `kyber-screen-prompt answer <runtime>` with
+`{"id","option"}` on stdin, detached from the request, 40 s. The script
+holds the pane's input lock for the whole run, refuses during a session
+restart, leaves copy-mode, gives the window a 120x50 screen and hands it
+back. Before EVERY key it re-captures the screen and re-reads the prompt:
+the same id, the cursor on the row the key expects. It presses Down one
+verified row at a time and then Enter. An option above the cursor row is
+`unsupported` (Up was never proven). Tokens and statuses are the question
+answerer's; once a key has gone out any stop is `partly_sent`. After `sent`
+the control plane reads the screen again for up to 10 s: the same id still
+there is `still_open`, any other screen `closed`, a read that could not be
+made `unconfirmed`.
+
+**What is never stored.** Nothing read off the screen is in a log line, a
+Kubernetes Event, the Agent resource, a security-history field, an argv, the
+environment or a file. It travels only in the script's stdout and the API
+response to a caller holding both permissions. The script closes its stderr;
+the server log carries the agent name, stable codes, the exit code and byte
+counts. Canary tests hold this in the script
+(`TestScreenPrompt_ScreenTextStaysOutOfArgvStderrAndTheAnswerToken`) and the
+control plane (`TestScreenPromptTextStaysOutOfLogsAuditAndKubernetes`).
+
+**Known gaps.** A message from a channel that is pasted into the pane while
+such a prompt is up still confirms the cursor row (the paste helper does not
+look at the screen). The agent lists and the dashboard follow the activity
+report and can say Working while the agent's page says "Waiting on you".
+Codex and Hermes prompts were not examined.
+
 ### Sending a message and interrupting a turn
 
 `POST /api/v1/agents/{name}/message` (`{"text": "…"}`) types the operator's

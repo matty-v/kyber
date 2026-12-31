@@ -152,6 +152,10 @@ type subagentTarget struct {
 	exec SubagentExecFunc
 	// runtime is the agent's runtime id, as its descriptor spells it.
 	runtime string
+	// screenPrompt reports that the agent is Running on a runtime that
+	// declares the screen-prompt feature: its screen may be read for a
+	// prompt the harness drew itself (routes_screen_prompt.go).
+	screenPrompt bool
 }
 
 // subagentReadState coalesces reads, caches the list and counts streams. Its
@@ -179,8 +183,9 @@ type subagentExecResult struct {
 }
 
 // subagentCached is one cached read. The subagent list is cached under the
-// agent's name and the pending question under pendingQuestionCacheKey; an
-// entry holds whichever document its key names.
+// agent's name and the pending question under pendingQuestionCacheKey (and,
+// merged with a screen read, under pendingQuestionScreenCacheKey); an entry
+// holds whichever document its key names.
 type subagentCached struct {
 	podUID   types.UID
 	at       time.Time
@@ -196,6 +201,13 @@ func (st *subagentReadState) cached(agent string, podUID types.UID, now time.Tim
 		return subagentCached{}, false
 	}
 	return c, true
+}
+
+// forget drops a cached read, so the next caller reads the pod.
+func (st *subagentReadState) forget(agent string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.cache, agent)
 }
 
 func (st *subagentReadState) store(agent string, entry subagentCached) {
@@ -453,7 +465,8 @@ func (s *Server) resolveReaderTarget(ctx context.Context, name string, reader *p
 		}
 		exec = s.execSubagentReader
 	}
-	return &subagentTarget{name: name, pod: pod, exec: exec, runtime: descriptor.ID}, nil
+	return &subagentTarget{name: name, pod: pod, exec: exec, runtime: descriptor.ID,
+		screenPrompt: descriptor.Supports(runtimes.ScreenPrompt) && agent.Status.Phase == kyberv1.AgentPhaseRunning}, nil
 }
 
 // readSubagentList returns the list, from the cache when it is younger than

@@ -129,7 +129,12 @@ and answering the question an agent is asking
 (`POST /api/v1/agents/{name}/pending-question/answer`, which types the answer
 into the agent's terminal), sending the agent a message
 (`POST /api/v1/agents/{name}/message`) and interrupting the turn it is working
-on (`POST /api/v1/agents/{name}/interrupt`), only on exact `agentResources`; `machines:exec` uses a separate
+on (`POST /api/v1/agents/{name}/interrupt`), only on exact `agentResources`. A choice the agent's
+harness shows on its own screen (for example "Trust this folder?") is terminal
+text: `GET /api/v1/agents/{name}/pending-question` reports it only to a
+credential that holds `agents:exec` on that Agent in addition to
+`transcripts:read`, and answering it needs `agents:exec` like any other
+answer. `machines:exec` uses a separate
 `machineResources` list. An Agent grant does not grant a Machine terminal,
 and a Machine grant does not grant the Agent terminal API. Lifecycle and task
 permissions do not imply either. The installation administrator retains both.
@@ -179,7 +184,7 @@ and failed upgrades do not copy upstream response bodies into terminal errors.
 | `secrets:read` | Read user-secret values, including files | `agentResources` |
 | `secrets:write` | Create, replace or delete user secrets; existing restart behavior applies | `agentResources` |
 | `logs:read` | Read live and archived operational logs | `agentResources` |
-| `transcripts:read` | Read archived conversation transcripts, the live native-subagent list and steps (`/subagents`), and the question the agent is asking its operator (`/pending-question`; Claude Code and Codex). Seeing it only: answering it needs `agents:exec` | `agentResources` |
+| `transcripts:read` | Read archived conversation transcripts, the live native-subagent list and steps (`/subagents`), and the question the agent is asking its operator (`/pending-question`; Claude Code and Codex). Seeing it only: answering it needs `agents:exec`. A prompt read off the agent's terminal screen is shown only when the credential also holds `agents:exec` on that Agent | `agentResources` |
 | `machines:logs:read` | Read host/node-agent operational logs | `machineResources` |
 
 These permissions are independent. Value read does not imply listing or

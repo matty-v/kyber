@@ -345,6 +345,20 @@ type Server struct {
 	// Kubernetes exec implementation; tests inject a fake.
 	SessionInputExec SessionInputExecFunc
 
+	// ScreenPromptExec runs kyber-screen-prompt (mode "read" or "answer") for
+	// a runtime in an agent pod's agent container (routes_screen_prompt.go):
+	// the read behind kind "prompt" of GET …/pending-question, and the answer
+	// to it. Nil selects the Kubernetes exec implementation; tests inject a
+	// fake.
+	ScreenPromptExec ScreenPromptExecFunc
+
+	// screenPromptAbsent remembers the pods whose image has no
+	// kyber-screen-prompt, so each is asked once, not on every poll.
+	screenPromptAbsent screenPromptAbsentPods
+	// screenPromptInvalid remembers the pods whose screen read was already
+	// reported as not the script's output, so a poll does not repeat it.
+	screenPromptInvalid screenPromptAbsentPods
+
 	// SubagentExec runs a fixed reader in an agent pod's transcript-tailer
 	// container: the subagent reader (routes_subagents.go) and the
 	// pending-question reader (routes_pending_question.go). Nil selects the

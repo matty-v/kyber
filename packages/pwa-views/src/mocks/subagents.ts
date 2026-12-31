@@ -42,11 +42,11 @@ function mockSteps(id: string): Record<string, unknown>[] {
   ]
 }
 
-const NDJSON = { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' }
+export const NDJSON = { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' }
 
 // A stream that writes `first`, then calls `tick` every `everyMs` until it
 // returns false or the client goes away.
-function ndjson(first: unknown[], tick?: (write: (line: unknown) => void) => boolean, everyMs = 4000) {
+export function ndjson(first: unknown[], tick?: (write: (line: unknown) => void) => boolean, everyMs = 4000) {
   const enc = new TextEncoder()
   let timer: ReturnType<typeof setInterval> | undefined
   return new ReadableStream<Uint8Array>({

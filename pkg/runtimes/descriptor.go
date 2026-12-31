@@ -73,6 +73,18 @@ const (
 	// with 422, and the console shows neither the message box nor the
 	// interrupt action.
 	SessionInput Feature = "session-input"
+	// ScreenPrompt declares that Kyber can read, off the runtime's own
+	// screen, a choice the harness drew itself (a prompt that is in no file
+	// and that the pending-question reader cannot see, such as Claude Code's
+	// "Trust this folder?") and confirm one of its options, through the
+	// in-pod script kyber-screen-prompt. GET …/pending-question then reports
+	// it as kind "prompt" to callers who also hold agents:exec, and
+	// POST …/pending-question/answer answers it. Declare it only after
+	// capturing that runtime's prompt on a real agent and proving its keys
+	// there: the script recognises one exact screen shape per runtime and
+	// calls everything else "nothing pending". A runtime that does not
+	// declare it is never screen-read.
+	ScreenPrompt Feature = "screen-prompt"
 )
 
 var runtimeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
