@@ -3937,10 +3937,17 @@ func TestStartClaudePermissionModeAuto(t *testing.T) {
 	if !settings.Permissions.DenyInsteadOfPrompting {
 		t.Errorf("denyInsteadOfPrompting is not set: %s", data)
 	}
-	denied := settings.Hooks["PermissionDenied"]
-	if len(settings.Hooks) != 1 || len(denied) != 1 || len(denied[0].Hooks) != 1 ||
-		denied[0].Hooks[0].Type != "command" || !strings.Contains(denied[0].Hooks[0].Command, "/opt/test/denied-helper") {
-		t.Errorf("PermissionDenied hook not registered as expected: %s", data)
+	// Both events go to the same recorder: a classifier block and an action
+	// that needed an approval nobody can give (MAT-265).
+	if len(settings.Hooks) != 2 {
+		t.Errorf("want exactly the two refusal hooks: %s", data)
+	}
+	for _, event := range []string{"PermissionDenied", "PermissionRequest"} {
+		denied := settings.Hooks[event]
+		if len(denied) != 1 || len(denied[0].Hooks) != 1 ||
+			denied[0].Hooks[0].Type != "command" || !strings.Contains(denied[0].Hooks[0].Command, "/opt/test/denied-helper") {
+			t.Errorf("%s hook not registered as expected: %s", event, data)
+		}
 	}
 	if own, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); err == nil &&
 		(strings.Contains(string(own), "PermissionDenied") || strings.Contains(string(own), "denyInsteadOfPrompting")) {

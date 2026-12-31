@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCluster } from '../lib/cluster-context'
 import { createApiClient } from '../lib/api'
 import { agentContract } from '../lib/runtime-contract'
-import type { Agent } from '../lib/types'
+import type { Agent, PermissionDenial } from '../lib/types'
 
 export const AUTO_PERMISSION_MODE_FEATURE = 'auto-permission-mode'
 
@@ -60,5 +60,43 @@ function PermissionModeControl({ agent }: { agent: Agent }) {
         <button type="submit" className="min-h-11 rounded-lg bg-accent px-3 py-2 text-sm text-white disabled:opacity-50" disabled={mutation.isPending}>{mutation.isPending ? 'Applying…' : 'Apply'}</button>
       </div>
     </form>}
+    {current === 'auto' && agent.phase === 'Running' && <BlockedActions name={agent.id} />}
   </section>
+}
+
+const KIND_LABELS: Record<PermissionDenial['kind'], string> = {
+  classifier: 'Blocked by the reviewer',
+  approval: 'Needed approval',
+}
+
+// The agent's refused actions, read from its disk only when asked for: the
+// text quotes the conversation, so each read is a transcript read.
+function BlockedActions({ name }: { name: string }) {
+  const cluster = useCluster()
+  const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
+  const read = useMutation({ mutationFn: () => api.getAgentPermissionDenials(name) })
+  const doc = read.data
+  const denials = doc?.denials ?? []
+  return <div className="space-y-2">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h3 className="text-sm font-medium text-text-primary">Blocked actions</h3>
+      <button type="button" className="min-h-11 rounded-lg border border-border-default px-3 py-2 text-sm text-text-primary disabled:opacity-50"
+        disabled={read.isPending} onClick={() => read.mutate()}>{read.isPending ? 'Reading…' : doc ? 'Refresh' : 'Show blocked actions'}</button>
+    </div>
+    {read.error && <p role="alert" className="text-sm text-danger">{read.error instanceof Error ? read.error.message : 'Could not read the blocked actions.'}</p>}
+    {doc && !read.error && (doc.supported === false
+      ? <p className="text-sm text-text-secondary">This runtime does not report blocked actions.</p>
+      : denials.length === 0
+        ? <p className="text-sm text-text-secondary">No action has been blocked.</p>
+        : <>
+          <ul aria-label="Blocked actions" className="space-y-2">
+            {denials.map((d, i) => <li key={`${d.at}-${i}`} className="rounded-lg border border-border-subtle p-3 space-y-1">
+              <p className="text-xs text-text-muted"><time dateTime={d.at}>{new Date(d.at).toLocaleString()}</time> · {KIND_LABELS[d.kind] ?? d.kind} · {d.toolName}</p>
+              {d.toolInput && <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all text-xs text-text-primary">{d.toolInput}</pre>}
+              {d.reason && <p className="text-sm text-text-secondary">{d.reason}</p>}
+            </li>)}
+          </ul>
+          {doc.more && <p className="text-xs text-text-muted">Showing the newest {denials.length}. Older ones are on the agent's disk.</p>}
+        </>)}
+  </div>
 }

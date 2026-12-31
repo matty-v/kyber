@@ -1057,7 +1057,8 @@ case "${KYBER_PERMISSION_MODE:-}" in
             --arg mode "sh -c '[ -x $_mode_helper ] && exec $_mode_helper auto $_auto_pod_uid; exit 0'" \
             --arg pod "$_auto_pod_uid" \
             '{permissions:{denyInsteadOfPrompting:true},
-              hooks:({PermissionDenied:[{hooks:[{type:"command",command:$cmd,timeout:5}]}]}
+              hooks:({PermissionDenied:[{hooks:[{type:"command",command:$cmd,timeout:5}]}],
+                      PermissionRequest:[{hooks:[{type:"command",command:$cmd,timeout:5}]}]}
                 + (if $pod == "" then {} else {UserPromptSubmit:[{hooks:[{type:"command",command:$mode,timeout:5}]}]} end))}' \
             > "$KYBER_AUTO_MODE_SETTINGS.tmp" || [ ! -s "$KYBER_AUTO_MODE_SETTINGS.tmp" ] \
             || ! mv "$KYBER_AUTO_MODE_SETTINGS.tmp" "$KYBER_AUTO_MODE_SETTINGS"; then
