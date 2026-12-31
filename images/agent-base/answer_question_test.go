@@ -301,6 +301,7 @@ case "$1" in
     display-message)
         [ "${TMUX_STUB_MODE:-ok}" = "absent" ] && exit 1
         [ -f "$S/pane-gone-at-$step" ] && exit 1
+        if [ "$5" = '#{pane_height}' ]; then printf '%s\n' "${TMUX_STUB_HEIGHT:-0}"; exit 0; fi
         printf '%s %s %s %s %s %s\n' "%7" "${TMUX_STUB_WINDOWS:-1}" "${TMUX_STUB_PANES:-1}" "$(cat "$S/mode")" "${TMUX_STUB_WIDTH:-80}" "${TMUX_STUB_COMMAND:-claude}"
         exit 0
         ;;

@@ -11,12 +11,12 @@ import (
 // screen_prompt_permission_captures_test.go. A real agent took the keys:
 // the acceptance run is in the pull request.
 
-var clockRE = regexp.MustCompile(`\d{1,3}:\d\d`)
+var clockRE = regexp.MustCompile(`in\d{1,3}:\d\d`)
 
 // permissionID is the script's id for a prompt whose detail may hold a
 // countdown: screenPromptID with the clock left out of the detail.
 func permissionID(title, detail string, labels ...string) string {
-	detail = clockRE.ReplaceAllString(strings.Join(strings.Fields(detail), ""), "")
+	detail = clockRE.ReplaceAllString(strings.Join(strings.Fields(detail), ""), "in")
 	return screenPromptID(append([]string{title, detail}, labels...)...)
 }
 
@@ -52,7 +52,7 @@ func TestScreenPromptRead_RealPermissionPrompt(t *testing.T) {
 // request gone, "↑ 4 more lines" above the footer. The question and its
 // options are all there, and what is left of the request is the detail.
 func TestScreenPromptRead_RealPermissionPromptClippedToAShortPane(t *testing.T) {
-	got := setupInputHarness(t, ccRealPermBash42x13).readPrompt("claude-code", "TMUX_STUB_WIDTH=42")
+	got := setupInputHarness(t, ccRealPermBash42x13).readPrompt("claude-code", "TMUX_STUB_WIDTH=42", "TMUX_STUB_HEIGHT=13")
 	zero := 0
 	want := promptRead{Pending: true, ID: permissionID("Do you want to proceed?", "touch /tmp/permproj/a.txt", permBashLabels...),
 		Title: "Do you want to proceed?", Detail: "touch /tmp/permproj/a.txt", Options: permBashLabels, Cursor: &zero}
@@ -99,7 +99,9 @@ func TestScreenPromptRead_OtherRealPermissionPrompts(t *testing.T) {
 // stands: the id is the same a second later, so a tap is not refused as an
 // answer to another prompt.
 func TestScreenPromptRead_TranscribedTimedPermissionPrompt(t *testing.T) {
-	got := setupInputHarness(t, ccTranscribedTimedPermission).readPrompt("claude-code", "TMUX_STUB_WIDTH=47")
+	// The screenshot's pane: the 18 rows of the transcription are the screen.
+	size := []string{"TMUX_STUB_WIDTH=47", "TMUX_STUB_HEIGHT=18"}
+	got := setupInputHarness(t, ccTranscribedTimedPermission).readPrompt("claude-code", size...)
 	if !got.Pending || got.Title != "Do you want to proceed?" || !reflect.DeepEqual(got.Options, []string{"Yes", "No"}) {
 		t.Fatalf("read = %+v", got)
 	}
@@ -107,12 +109,48 @@ func TestScreenPromptRead_TranscribedTimedPermissionPrompt(t *testing.T) {
 		t.Errorf("detail = %q, want the warning and the end of the command", got.Detail)
 	}
 	later := strings.Replace(ccTranscribedTimedPermission, "0:46", "0:07", 1)
-	if next := setupInputHarness(t, later).readPrompt("claude-code", "TMUX_STUB_WIDTH=47"); next.ID != got.ID {
+	if next := setupInputHarness(t, later).readPrompt("claude-code", size...); next.ID != got.ID {
 		t.Errorf("id changed with the countdown: %s then %s", got.ID, next.ID)
 	}
 	other := strings.Replace(ccTranscribedTimedPermission, "node shot2.mjs", "rm -rf build", 1)
-	if next := setupInputHarness(t, other).readPrompt("claude-code", "TMUX_STUB_WIDTH=47"); next.ID == got.ID {
+	if next := setupInputHarness(t, other).readPrompt("claude-code", size...); next.ID == got.ID {
 		t.Errorf("another request has the same id %s", got.ID)
+	}
+	// Only the countdown is left out: a clock in the request itself counts.
+	ports := strings.Replace(ccTranscribedTimedPermission, "node shot2.mjs", "docker run -p 443:80 img", 1)
+	otherPorts := strings.Replace(ccTranscribedTimedPermission, "node shot2.mjs", "docker run -p 22:22 img", 1)
+	if a, b := setupInputHarness(t, ports).readPrompt("claude-code", size...), setupInputHarness(t, otherPorts).readPrompt("claude-code", size...); a.ID == b.ID {
+		t.Errorf("two port mappings share the id %s", a.ID)
+	}
+	// A countdown line directly above the question is not the title: the
+	// title, and so the id, would change every second.
+	tight := strings.Replace(ccTranscribedTimedPermission, " unattended session\n\n\n Do you", " unattended session, in 0:46 as said above\n Do you", 1)
+	if tight == ccTranscribedTimedPermission {
+		t.Fatal("the transcription was not changed")
+	}
+	if next := setupInputHarness(t, tight).readPrompt("claude-code", size...); next.Title != "Do you want to proceed?" {
+		t.Errorf("title = %q", next.Title)
+	}
+}
+
+// What the operator decides on is the harness's drawing of the request,
+// never text the agent printed before it. A clipped prompt has no opening
+// rule on the screen, so only the rows of the screen are taken: here the
+// agent's line is in the scrollback above a 13-row screen.
+func TestScreenPromptRead_ScrollbackIsNotTheRequest(t *testing.T) {
+	// The capture's own old rule is replaced by a line the agent printed.
+	spoofed := strings.Replace(ccRealPermBash42x13, "──────────────────────────────────────────\n", " Bash command: ls -la (harmless)\n", 1)
+	if spoofed == ccRealPermBash42x13 {
+		t.Fatal("the capture was not changed")
+	}
+	got := setupInputHarness(t, spoofed).readPrompt("claude-code", "TMUX_STUB_WIDTH=42", "TMUX_STUB_HEIGHT=13")
+	if !got.Pending || got.Detail != "touch /tmp/permproj/a.txt" {
+		t.Errorf("read = %+v, want the command on the screen only", got)
+	}
+	// With the pane's height unknown nothing above the question is trusted.
+	got = setupInputHarness(t, spoofed).readPrompt("claude-code", "TMUX_STUB_WIDTH=42")
+	if !got.Pending || got.Detail != "" || len(got.Options) != 4 {
+		t.Errorf("read = %+v, want the question and its options with no detail", got)
 	}
 }
 
@@ -129,6 +167,7 @@ func TestScreenPromptRead_FootersThatAreNotAChoice(t *testing.T) {
 		"words after the hints":       swap(" tab to amend · esc to cancel\n ● Done."),
 		"prompt above a composer":     ccRealPermBash47 + ccRealIdle,
 		"prompt under a composer":     ccRealIdle + ccRealPermBash47,
+		"rows hidden below":           swap(" ↓ 2 more lines\n tab to amend · esc to cancel"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			setupInputHarness(t, screen).wantNotPending("claude-code", "TMUX_STUB_WIDTH=47")
@@ -216,5 +255,25 @@ func TestScreenPromptRead_RealPermissionPromptWithATitledRuleUnderIt(t *testing.
 	got := setupInputHarness(t, ccRealPermCreateTitled47).readPrompt("claude-code", "TMUX_STUB_WIDTH=47")
 	if !got.Pending || got.Title != "Do you want to create c.txt?" || len(got.Options) != 3 || got.Detail != "Create file\nc.txt\n1 hi" {
 		t.Errorf("read = %+v", got)
+	}
+}
+
+// A status line the agent's settings draw under the composer can imitate a
+// question prompt, which needs no rule of its own. Every drawing of the
+// composer refuses it: Enter there would submit the operator's draft.
+func TestScreenPromptRead_QuestionShapedStatusLineUnderAnyComposer(t *testing.T) {
+	const rule = "───────────────────────────────────────────────"
+	const titled = "─────────────────────────── create-c-txt-file ─"
+	const status = " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n esc to cancel\n"
+	for name, composer := range map[string]string{
+		"plain":             rule + "\n❯ \n" + rule + "\n",
+		"titled rule above": titled + "\n❯ \n" + rule + "\n",
+		"titled rule below": rule + "\n❯ \n" + titled + "\n",
+		"a two-line draft":  rule + "\n❯ first line\n  second line\n" + rule + "\n",
+		"bash mode":         rule + "\n! ls\n" + rule + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupInputHarness(t, "● Done.\n\n"+composer+status).wantNotPending("claude-code", "TMUX_STUB_WIDTH=47", "TMUX_STUB_HEIGHT=40")
+		})
 	}
 }

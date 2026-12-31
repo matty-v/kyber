@@ -193,11 +193,9 @@ TMUX_TIMEOUT = 5.0
 SCROLLBACK = "-40"
 
 CURSOR = "❯"
-# The prompt's footer, whitespace removed: the whole last line of the screen.
-FOOTER = "entertoconfirm·esctocancel"
 # AskUserQuestion's footer, as in kyber-answer-question. Its multiSelect
 # Submit screen ends "… · enter to confirm · esc to cancel", so in a narrow
-# pane its last line alone can be FOOTER.
+# pane its last line alone can be a prompt's footer.
 CLAUDE_FOOTER_START = "↑/↓tonavigate"
 CLAUDE_FOOTER_RE = re.compile(r"\A↑/↓tonavigate.{0,80}esctocancel\Z")
 FOOTER_MAX_LINES = 4
@@ -222,14 +220,18 @@ HINT_RE = re.compile(r"\A\S[^·]{0,47} to \S[^·]{0,47}\Z")
 CANCEL_HINT = "esctocancel"
 # A list whose rows are ticked one by one is not answered by one row.
 TOGGLE_HINT = "totoggle"
-# "↑ 4 more lines": the harness clipped the prompt to the pane.
 # The wrapped tail of a row that takes typed text, not a choice ("3. Tell
 # Claude what to change / shift+tab to approve with this feedback").
 TEXT_ROW_HINT_RE = re.compile(r"\A(?:shift\+tab|tab|enter|ctrl\+\S+) to \S")
-MORE_LINES_RE = re.compile(r"\A[↑↓]\d{1,6}morelines?\Z")
-# A countdown ("… block this request in 0:46 …") changes every second; it is
-# left out of what identifies a prompt.
-CLOCK_RE = re.compile(r"\d{1,3}:\d\d")
+# "↑ 4 more lines": the harness clipped the top of the prompt to the pane.
+# "↓ …" would mean rows below are hidden: not a screen to answer by row.
+MORE_ABOVE_RE = re.compile(r"\A↑\d{1,6}morelines?\Z")
+MORE_BELOW_RE = re.compile(r"\A↓\d{1,6}morelines?\Z")
+COMPOSER_MAX_LINES = 10  # lines of a draft between the composer's two rules
+# A countdown ("… block this request in 0:46, …") changes every second; it
+# is left out of what identifies a prompt. Only a clock after "in": a port
+# mapping or a time in the request itself ("-p 443:80") stays in the id.
+COUNTDOWN_RE = re.compile(r"\bin\s+\d{1,3}:\d\d\b")
 # The control plane's limits for a question's text and an option's label
 # (pkg/pendingquestion). A longer one is not shown in part.
 MAX_TEXT_CHARS = 2000
@@ -261,14 +263,14 @@ class Prompt:
         # Whitespace is left out of the hash, so the harness re-wrapping the
         # same prompt at another width does not change the id. The cursor is
         # not part of it: moving it is how the prompt is answered.
-        parts = [squash(title), steady(detail)] + [squash(label) for label in labels]
+        parts = [steady(title), steady(detail)] + [squash(label) for label in labels]
         self.id = "screen-" + hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
 def steady(text):
     """The text as it is compared between two looks at one prompt: no
-    whitespace (re-wrapping) and no countdown."""
-    return CLOCK_RE.sub("", squash(text))
+    countdown and no whitespace (re-wrapping)."""
+    return squash(COUNTDOWN_RE.sub("in", text))
 
 
 def is_rule(line):
@@ -307,41 +309,55 @@ def is_footer(line):
     return CANCEL_HINT in squashed and not any(hint.endswith(TOGGLE_HINT) for hint in squashed)
 
 
-def question_heading(rows, bottom, width):
+def question_heading(rows, bottom, width, clipped, visible):
     """(title, detail) when the heading's last paragraph is a question, else
-    None. rows[bottom] is the line directly above the options.
+    None. rows[bottom] is the line directly above the options; clipped says
+    the harness cut the top of the prompt away; visible is the first row of
+    the capture that is on the screen now (None when not known).
 
     Seen on real permission prompts (Claude Code 2.1.353, 100x40, 47x32 and
     42x13): a rule, the kind of request, a dashed rule, the command, a dashed
     rule, then "Do you want to proceed?" and the options. In a short pane the
     top of that is clipped away ("↑ 4 more lines"), so no rule is required:
-    the title is the question and the detail is what is left above it."""
+    the title is the question and the detail is what is left above it.
+
+    The detail is what the operator decides on, so it must be the harness's
+    own drawing of the request and never text the agent printed earlier. It
+    is taken only (a) down from the rule that opens the prompt, or (b) for a
+    clipped prompt, which fills the screen, from the rows on the screen. With
+    neither known the detail is empty: the card then shows the question and
+    its options, and the terminal shows the rest."""
     if not rows[bottom].rstrip().endswith("?"):
         return None
+    floor = max(0, bottom - CONTEXT_SEARCH, visible or 0)
     first = bottom  # the question may be wrapped over several lines
-    while (first > 0 and rows[first - 1] and not is_rule(rows[first - 1]) and not is_dashed_rule(rows[first - 1])
+    while (first > floor and rows[first - 1] and not is_rule(rows[first - 1]) and not is_dashed_rule(rows[first - 1])
+           and not rows[first - 1].lstrip().startswith(("│", "⚠"))
            and width and len(rows[first - 1]) + 1 + len(rows[first].split()[0]) > width):
         first -= 1
     title = " ".join(" ".join(rows[first:bottom + 1]).split())
-    context = []
-    for n in range(first - 1, max(-1, first - 1 - CONTEXT_SEARCH), -1):
+    if not title or len(title) > MAX_TEXT_CHARS:
+        return None
+    context, opened = [], False
+    for n in range(first - 1, floor - 1, -1):
         if is_top_rule(rows[n]):
+            opened = True
             break
         if is_rule(rows[n]):
             # The rule that opens the prompt, unless nothing stands between
             # it and the question: the plan prompt draws one under the plan.
             if context or any(is_rule(row) for row in rows[n + 1:first]):
+                opened = True
                 break
             continue
         if rows[n] and not is_dashed_rule(rows[n]):
             line = " ".join(rows[n].split()).lstrip("│ ")  # the bar the harness draws beside quoted text
             if line:
                 context.append(line)
+    if not opened and not (clipped and visible is not None):
+        context = []
     context = context[:CONTEXT_MAX_LINES][::-1]  # the lines nearest the question, in reading order
-    detail = "\n".join(context)[-MAX_TEXT_CHARS:]
-    if not title or len(title) > MAX_TEXT_CHARS:
-        return None
-    return title, detail
+    return title, "\n".join(context)[-MAX_TEXT_CHARS:]
 
 
 def ask_dialog_footer(rows):
@@ -364,8 +380,22 @@ def composer_above(rows, rule):
     draw there, whatever those lines say) is never read as a prompt. A rule
     and a prompt-mark row followed by other lines is the conversation (a
     rendered rule, the operator's message), not a composer."""
-    return any(is_rule(rows[n]) and rows[n + 1].startswith(CURSOR) and is_rule(rows[n + 2])
-               for n in range(rule - 1))
+    def edge(line):
+        return is_rule(line) or is_titled_rule(line)
+
+    for n in range(rule - 1):
+        # Also the forms no capture shows but the harness is known to draw:
+        # a rule that carries the session's title, a draft of several lines,
+        # bash mode ("!"). Wider than what was seen on purpose: a miss here
+        # would put Enter into the composer.
+        if not edge(rows[n]) or not rows[n + 1].startswith((CURSOR, "!")):
+            continue
+        for m in range(n + 2, min(rule, n + 1 + COMPOSER_MAX_LINES) + 1):
+            if edge(rows[m]):
+                return True
+            if not rows[m].startswith("  "):
+                break  # not the draft's next line: this is the conversation
+    return False
 
 
 def indent(line):
@@ -432,9 +462,14 @@ def read_options(run, column, width):
     return labels, at[0]
 
 
-def parse(lines, width):
+def parse(lines, width, height=0):
     """The prompt the captured screen ends in, or None. See the module
-    docstring for the shape; width is the pane's (0 when unknown)."""
+    docstring for the shape; width and height are the pane's (0 when
+    unknown). The capture is the scrollback and then the screen, so the
+    screen is its last `height` lines."""
+    if lines and lines[-1] == "":
+        lines = lines[:-1]  # the capture ends in a newline
+    visible = max(0, len(lines) - height) if height > 0 else None
     rows = [line.rstrip() for line in lines]
     end = len(rows)
     while end and not rows[end - 1]:
@@ -451,11 +486,15 @@ def parse(lines, width):
     last = end - 2
     # Between the options and the footer: at most one blank line, and the
     # lines that say the prompt was clipped ("↑ 4 more lines").
-    blank = False
+    blank = clipped = False
     while last >= 0:
         if not rows[last] and not blank:
             blank = True
-        elif not MORE_LINES_RE.match(squash(rows[last])):
+        elif MORE_ABOVE_RE.match(squash(rows[last])):
+            clipped = True
+        elif MORE_BELOW_RE.match(squash(rows[last])):
+            return None
+        else:
             break
         last -= 1
     if last < 0 or not rows[last]:
@@ -483,7 +522,7 @@ def parse(lines, width):
     bottom = n  # the heading's last line
     if bottom < 0:
         return None
-    question = question_heading(rows, bottom, width)
+    question = question_heading(rows, bottom, width, clipped, visible)
     if question is not None:
         if composer_above(rows, first):
             return None
@@ -612,6 +651,15 @@ def pane_width(state):
         return 0
 
 
+def pane_height(target):
+    """The pane's height, 0 when tmux does not say."""
+    out = tmux("display-message", "-p", "-t", target, "#{pane_height}", check=False)
+    try:
+        return max(0, int((out or "").strip()))
+    except ValueError:
+        return 0
+
+
 def capture(target, check=True):
     out = tmux("capture-pane", "-p", "-S", SCROLLBACK, "-t", target, check=check)
     return None if out is None else out.split("\n")
@@ -631,7 +679,7 @@ def read(runtime):
     if not harness_alone(state, harness_commands(runtime)):
         return NOT_PENDING
     lines = capture(state[0], check=False)
-    prompt = None if lines is None else parse(lines, pane_width(state))
+    prompt = None if lines is None else parse(lines, pane_width(state), pane_height(state[0]))
     if prompt is None:
         return NOT_PENDING
     return json.dumps({"pending": True, "id": prompt.id, "title": prompt.title, "detail": prompt.detail,
@@ -703,7 +751,7 @@ class Pane:
             if time.monotonic() >= self.deadline:
                 raise Stop("failed")
             width = self.require()
-            prompt = parse(capture(self.target), width)
+            prompt = parse(capture(self.target), width, pane_height(self.target))
             same = prompt is not None and prompt.id == self.prompt_id
             if same and cursor in (None, prompt.cursor):
                 return prompt
