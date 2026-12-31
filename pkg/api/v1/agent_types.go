@@ -147,6 +147,14 @@ const (
 	// installed == requested. See kyber#379 / PR-E of #374.
 	AgentConditionRuntimeVersionMismatch = "RuntimeVersionMismatch"
 
+	// AgentConditionPermissionModeNotApplied is set when the harness reports
+	// that it is running in a different permission mode than
+	// spec.permissionMode asks for: Claude Code declined auto mode, or the
+	// mode was changed in the terminal. Its bounded message is safe to show
+	// to operators. Cleared by the next report in which the two agree, and
+	// whenever a pod is built from a changed spec (MAT-267).
+	AgentConditionPermissionModeNotApplied = "PermissionModeNotApplied"
+
 	// AgentConditionRuntimeUnusable is set when the in-pod startup probe cannot
 	// execute the selected runtime harness. Its bounded message is safe to show
 	// directly to operators and is cleared by the next successful probe.

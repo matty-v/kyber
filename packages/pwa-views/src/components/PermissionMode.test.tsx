@@ -52,6 +52,11 @@ describe('Agent permission mode', () => {
     await waitFor(() => expect(setAgentPermissionMode).toHaveBeenCalledWith(mockAgent.id, ''))
   })
 
+  it('shows the harness not being in the configured mode', () => {
+    show({ ...mockAgent, runtimeContract: reviewed, permissionMode: 'auto', permissionModeProblem: 'The harness is running in its "default" permission mode, not "auto".' })
+    expect(screen.getByRole('alert')).toHaveTextContent('running in its "default" permission mode')
+  })
+
   it('cancelling changes nothing', () => {
     show({ ...mockAgent, runtimeContract: reviewed })
     fireEvent.click(screen.getByRole('button', { name: 'Switch to auto mode' }))

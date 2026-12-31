@@ -224,6 +224,7 @@ type AgentResponse struct {
 	EffortPending            bool                                   `json:"effortPending,omitempty"`
 	Effort                   string                                 `json:"effort,omitempty"`
 	PermissionMode           string                                 `json:"permissionMode,omitempty"`
+	PermissionModeProblem    string                                 `json:"permissionModeProblem,omitempty"`
 	Model                    string                                 `json:"model"`
 	StartupPrompt            string                                 `json:"startupPrompt,omitempty"`
 	SessionResume            bool                                   `json:"sessionResume,omitempty"`
@@ -628,6 +629,12 @@ func agentToResponse(a *kyberv1.Agent) AgentResponse {
 	resp.RuntimeImageMissing = meta.IsStatusConditionTrue(a.Status.Conditions, kyberv1.AgentConditionRuntimeImageMissing)
 	if condition := meta.FindStatusCondition(a.Status.Conditions, kyberv1.AgentConditionEffortUnsupported); condition != nil && condition.Status == metav1.ConditionTrue && a.Spec.Effort != "" && condition.ObservedGeneration == a.Generation {
 		resp.EffortProblem = condition.Message
+	}
+	// Shown only while it can describe the running pod: a mode that is still
+	// configured, on a Running agent whose pod matches its spec.
+	if condition := meta.FindStatusCondition(a.Status.Conditions, kyberv1.AgentConditionPermissionModeNotApplied); condition != nil && condition.Status == metav1.ConditionTrue &&
+		a.Spec.PermissionMode != "" && a.Status.Phase == kyberv1.AgentPhaseRunning && !a.PodConfigurationPending() {
+		resp.PermissionModeProblem = condition.Message
 	}
 	resp.ModelUnresolved = meta.IsStatusConditionTrue(a.Status.Conditions, kyberv1.AgentConditionModelUnresolved)
 	if c := meta.FindStatusCondition(a.Status.Conditions, kyberv1.AgentConditionRuntimeImageMissing); c != nil && c.Status == metav1.ConditionTrue {

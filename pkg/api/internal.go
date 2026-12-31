@@ -411,6 +411,8 @@ func (s *InternalServer) handleAgentRoutes(w http.ResponseWriter, r *http.Reques
 		s.handleJobEvent(w, r, agentName)
 	case "runtime-capabilities":
 		s.handleRuntimeCapabilities(w, r, agentName)
+	case "permission-mode":
+		s.handlePermissionModeReport(w, r, agentName)
 	case "runtime-version":
 		s.handleRuntimeVersion(w, r, agentName)
 	case "runtime-catalog":

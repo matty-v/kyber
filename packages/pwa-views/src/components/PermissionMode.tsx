@@ -48,6 +48,7 @@ function PermissionModeControl({ agent }: { agent: Agent }) {
       {!confirming && <button type="button" className="min-h-11 rounded-lg border border-border-default px-3 py-2 text-sm text-text-primary"
         onClick={() => { mutation.reset(); setConfirming(true) }}>{next === 'auto' ? 'Switch to auto mode' : 'Switch back to skipping checks'}</button>}
     </div>
+    {agent.permissionModeProblem && <p role="alert" className="text-sm text-danger">{agent.permissionModeProblem}</p>}
     {confirming && <form className="space-y-3" onSubmit={e => { e.preventDefault(); mutation.mutate({ name: agent.id, permissionMode: next }, { onSuccess: () => setConfirming(false) }) }}>
       <p className="text-sm text-text-secondary">{next === 'auto'
         ? 'A reviewer model checks risky actions and blocks the ones nobody asked for. The agent is told why and carries on. Each reviewed action is an extra model call.'
