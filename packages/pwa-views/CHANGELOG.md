@@ -1,5 +1,9 @@
 # @matty-v/kyber-pwa-views
 
+## 0.99.0
+
+- Permission mode on an agent's General tab lists the actions the harness refused in auto mode, read on request: those the reviewer blocked and those that needed an approval nobody could give (MAT-265). New `getAgentPermissionDenials` on the API client and `PermissionDenial`, `PermissionDenialsResponse` types.
+
 ## 0.98.0
 
 - Permission mode on an agent's General tab shows an alert when the harness reports a different mode than the configured one, for example when Claude Code declined auto mode (MAT-267). New optional `permissionModeProblem` on `Agent`.

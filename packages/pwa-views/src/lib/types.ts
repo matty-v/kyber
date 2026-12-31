@@ -1673,6 +1673,25 @@ export interface AgentSkills {
 }
 
 // Kyber harness contract metadata, separate from public service capabilities.
+// One action the harness refused in auto permission mode
+// (GET /api/v1/agents/{name}/permission-denials). "classifier": the auto mode
+// reviewer blocked it. "approval": it needed an approval nobody could give,
+// because prompts are suppressed for an unattended agent.
+export interface PermissionDenial {
+  at: string
+  kind: 'classifier' | 'approval'
+  toolName: string
+  toolInput: string
+  reason: string
+}
+
+export interface PermissionDenialsResponse {
+  supported: boolean
+  denials?: PermissionDenial[]
+  more?: boolean
+  observedAt?: string
+}
+
 export interface RuntimeDescriptor {
   legacyCatalogKey?: string
   legacyVersionsKey?: string

@@ -36,6 +36,10 @@ func agentSensitiveScope(r *http.Request, action string) (Scope, bool) {
 			// The question the harness is asking and its options are
 			// prompt-derived text, like a transcript line.
 			return ScopeTranscriptsRead, true
+		case "permission-denials":
+			// MAT-265: a refused action's input and the reason quote the
+			// conversation, like a transcript line.
+			return ScopeTranscriptsRead, true
 		}
 		// Exactly subagents/{id}/steps with a well-formed id; any other
 		// subpath stays unclassified and therefore administrator-only.

@@ -2907,6 +2907,74 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /api/v1/agents/{name}/permission-denials:
+    parameters:
+      - $ref: '#/components/parameters/ResourceName'
+    get:
+      operationId: getAgentPermissionDenials
+      summary: Read the actions the agent's harness refused in auto permission mode
+      description: >
+        Returns the newest actions (at most 50, newest first) that the
+        agent's harness refused while in auto permission mode: those the
+        auto mode reviewer blocked (kind `classifier`) and those that needed
+        an approval nobody could give because prompts are suppressed for an
+        unattended agent (kind `approval`). They are read from the file the
+        harness's own hook keeps on the agent's disk, by a fixed,
+        server-chosen reader in the pod's transcript-tailer container; the
+        caller supplies nothing but the agent name. 10 s timeout. A refused
+        action's input and the reason are prompt-derived text, so this
+        requires installation administrator access or exact Agent access
+        plus transcripts:read; authorization precedes any Kubernetes read.
+        Responses are no-store. A runtime with no reviewed permission mode
+        answers 200 with `supported: false`. An agent that is not in auto
+        mode, or has had nothing refused, answers an empty list.
+      tags: [agents]
+      responses:
+        '200':
+          description: The refused actions, or that this runtime does not report them.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/PermissionDenials'
+                  - $ref: '#/components/schemas/SubagentsNotReported'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >
+            `agent_not_running` (no running pod) or
+            `permission_denials_reader_absent` (the pod has no
+            transcript-tailer container).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: "`permission_denials_read_failed`: the in-pod read failed or its output was refused."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >
+            `permission_denials_reader_unavailable` (the tailer is
+            restarting; Retry-After is set) or `service_unavailable` (the
+            control plane cannot exec).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: "`permission_denials_read_timeout`: the in-pod read exceeded 10 s."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/v1/agents/{name}/pending-question/answer:
     parameters:
       - $ref: '#/components/parameters/ResourceName'
@@ -4083,6 +4151,39 @@ components:
           type: string
           enum: [finished, max_duration, pod_replaced, runtime_unsupported, agent_not_found, agent_not_running, subagent_reader_absent, subagent_not_found, subagent_pruned, cursor_out_of_range, invalid_cursor, invalid_subagent_id]
         nextCursor: {type: integer, format: int64, minimum: 0}
+    PermissionDenials:
+      type: object
+      additionalProperties: false
+      required: [supported, denials, more, observedAt]
+      properties:
+        supported: {type: boolean, enum: [true]}
+        denials:
+          type: array
+          maxItems: 50
+          description: Newest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, kind, toolName, toolInput, reason]
+            properties:
+              at: {type: string, format: date-time}
+              kind:
+                type: string
+                enum: [classifier, approval]
+                description: >
+                  `classifier`: the auto mode reviewer blocked the action.
+                  `approval`: the action needed an approval, and prompts
+                  are suppressed for the agent.
+              toolName: {type: string, minLength: 1, maxLength: 200}
+              toolInput:
+                type: string
+                maxLength: 2000
+                description: The call's input as compact JSON, cut to the limit.
+              reason: {type: string, maxLength: 1000}
+        more:
+          type: boolean
+          description: Older refusals exist beyond the 50 returned.
+        observedAt: {type: string, format: date-time}
     PendingQuestion:
       type: object
       additionalProperties: false

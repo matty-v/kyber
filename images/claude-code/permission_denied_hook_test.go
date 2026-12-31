@@ -109,6 +109,38 @@ func TestPermissionDeniedHookBoundsEachEntry(t *testing.T) {
 
 // The hook observes only: anything it cannot use is ignored without output,
 // and it never fails the harness's hook run.
+// A PermissionRequest is an action that needed an approval. Kyber suppresses
+// prompts, so it is denied; the hook records it as the other kind and still
+// returns no decision, which is what leaves the denial in place.
+func TestPermissionDeniedHookRecordsAnApprovalRequestWithoutDeciding(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), ".claude", "kyber-permission-denials.jsonl")
+	var payload map[string]any
+	if err := json.Unmarshal(deniedPayload("echo needs-approval", ""), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["hook_event_name"] = "PermissionRequest"
+	delete(payload, "reason")
+	raw, _ := json.Marshal(payload)
+	// runDeniedHook insists on no output: no decision is returned.
+	runDeniedHook(t, logPath, raw)
+	lines := deniedLines(t, logPath)
+	if len(lines) != 1 {
+		t.Fatalf("want one line, got %v", lines)
+	}
+	entry := lines[0]
+	input, _ := entry["toolInput"].(string)
+	reason, _ := entry["reason"].(string)
+	if entry["kind"] != "approval" || entry["toolName"] != "Bash" || !strings.Contains(input, "needs-approval") ||
+		!strings.Contains(reason, "prompts are suppressed") {
+		t.Fatalf("unexpected entry: %v", entry)
+	}
+	// A classifier block is the other kind.
+	runDeniedHook(t, logPath, deniedPayload("echo blocked", "synthetic reason"))
+	if lines = deniedLines(t, logPath); len(lines) != 2 || lines[1]["kind"] != "classifier" || lines[1]["reason"] != "synthetic reason" {
+		t.Fatalf("unexpected lines: %v", lines)
+	}
+}
+
 func TestPermissionDeniedHookIgnoresWhatItCannotUse(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "denials.jsonl")
 	other, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash"})

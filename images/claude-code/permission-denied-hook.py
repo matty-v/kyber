@@ -1,23 +1,38 @@
 #!/usr/bin/python3
-"""Record each action Claude Code's auto permission mode blocked.
+"""Record each action Claude Code refused in auto permission mode.
 
 Installed as /usr/local/bin/kyber-claude-permission-denied and registered by
-start-claude.sh as a PermissionDenied command hook, only for an agent whose
+start-claude.sh as a command hook on two events, only for an agent whose
 permission mode is "auto". Claude Code passes the hook payload on stdin.
 
-One JSON line per block is appended to
+  PermissionDenied   the auto mode classifier blocked the action
+                     (kind "classifier", with the classifier's reason)
+  PermissionRequest  the action needed an approval; Claude Code would have
+                     shown a prompt. Kyber suppresses prompts for an
+                     unattended agent (permissions.denyInsteadOfPrompting),
+                     so the action is denied (kind "approval"). This is what
+                     happens from the third classifier block in a row, and
+                     to anything needing approval when Claude Code is not in
+                     auto mode at all.
+
+Measured on Claude Code 2.1.358: PermissionDenied does not fire for the
+second kind, and PermissionRequest does.
+
+One JSON line per refusal is appended to
 ~/.claude/kyber-permission-denials.jsonl:
 
-  {"atMs", "sessionId", "toolName", "toolInput", "reason"}
+  {"atMs", "kind", "sessionId", "toolName", "toolInput", "reason"}
 
 It sits on the agent's own disk beside Claude Code's conversation files,
 which already hold the same tool input, mode 0600. toolInput is the call's
 input as compact JSON, cut to INPUT_CHARS; reason is cut to REASON_CHARS. The
-file is cut back to its newest KEEP_LINES once it passes MAX_LINES.
+file is cut back to its newest KEEP_LINES once it passes MAX_LINES. The
+reader behind the console's list is pkg/permissiondenials.
 
 This hook can only observe. It prints nothing, returns no decision and always
-exits 0, so it cannot allow, retry or change the blocked call. Every failure
-is silent: the block still happened and Claude was still told.
+exits 0, so it cannot allow, retry or change the call: with no decision from
+a PermissionRequest hook, Claude Code goes on to deny. Every failure is
+silent: the refusal still happened and Claude was still told.
 """
 import json
 import os
@@ -32,6 +47,8 @@ REASON_CHARS = 1000
 NAME_CHARS = 200
 MAX_LINES = 2000
 KEEP_LINES = 1000
+KINDS = {"PermissionDenied": "classifier", "PermissionRequest": "approval"}
+APPROVAL_REASON = "Needed an approval, and nobody can be asked: prompts are suppressed for this agent."
 
 
 def text(value, limit):
@@ -41,7 +58,10 @@ def text(value, limit):
 
 
 def record(payload):
-    if not isinstance(payload, dict) or payload.get("hook_event_name") != "PermissionDenied":
+    if not isinstance(payload, dict):
+        return None
+    kind = KINDS.get(payload.get("hook_event_name"))
+    if kind is None:
         return None
     tool_input = payload.get("tool_input")
     try:
@@ -50,10 +70,11 @@ def record(payload):
         rendered = ""
     return {
         "atMs": int(time.time() * 1000),
+        "kind": kind,
         "sessionId": text(payload.get("session_id"), NAME_CHARS),
         "toolName": text(payload.get("tool_name"), NAME_CHARS),
         "toolInput": rendered[:INPUT_CHARS],
-        "reason": text(payload.get("reason"), REASON_CHARS),
+        "reason": text(payload.get("reason"), REASON_CHARS) if kind == "classifier" else APPROVAL_REASON,
     }
 
 
