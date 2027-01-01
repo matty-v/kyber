@@ -1201,7 +1201,11 @@ reader reports the earliest-asked trusted file of the waiting session
 (`askedAtMs >= statusUpdatedAt - 10 s`); `status: waiting` with a trusted file
 is `kind:"question"` whatever `waitingFor` says (the label varies by Claude
 Code version; `input needed` observed on 2.1.353 and 2.1.358 only), and
-`waitingFor: "input needed"` without one is `kind:"other"` with no text. Codex
+**every `status: waiting` without one is `kind:"other"` with no text, whatever
+`waitingFor` says** (`wait-<session id>`). Never narrow that to a list of
+labels again: until 2026-12-31 only `input needed` was reported, and an agent
+stopped on a permission prompt ("Do you want to proceed?") showed "Waiting on
+you" with no card and nothing to act on. Codex
 is served too (`readers`; verified on a real Codex 0.179.0 agent): the last
 async question in the newest rollout is pending until a later operator message
 (`item_completed` with a `UserMessage` item, or `user_message`) or a turn end
@@ -1254,13 +1258,25 @@ caller. Only a Running agent whose runtime declares the `screen-prompt`
 feature (Claude Code only) is read; a failed, timed-out (5 s) or malformed
 screen read, or an image without the script (remembered per pod UID, asked
 once), leaves the reader's answer and never fails the route. **Never guess a
-screen shape:** the script recognises exactly one (last line
-`enter to confirm · esc to cancel`; directly above it, or above one blank
+screen shape:** the script recognises a choice list by its structure (last
+line a row of key hints, `<key> to <action>` joined by ` · `, one of them
+`esc to cancel` and none a toggle, or that row above a closing rule that
+carries the session's title; real footers: `enter to confirm · esc to cancel`,
+`tab to amend · esc to cancel`, `tab to amend · ctrl+x r to report unwanted
+prompt · esc to cancel`, `esc to cancel`. Matching the first one exactly is
+what hid a permission prompt from the operator on 2026-12-31. Directly above it, or above one blank
 line, the run of option rows whose text starts in the label column, two right
 of the one `❯`; above that, where a blank line or a line starting left of
 that column ends the run, the heading under the nearest rule; columns are
-structure, because a short pane draws the prompt with no blank lines) from
-two real captures (100 columns and 42x13) and one transcribed screenshot, and
+structure, because a short pane draws the prompt with no blank lines; lines
+that say the prompt was clipped, `↑ 4 more lines`, are skipped; when the line
+above the options ends in `?` that question is the title and the request
+above it, nearest 12 lines, rules left out, is the detail, with no rule
+required, since a short pane clips the top away; a last row that takes typed
+text, as in the plan prompt, is not offered) from real captures (folder
+trust at 100 columns and 42x13; permission prompts for a Bash command, an MCP
+tool and a file write at 100x40, 47x32 and 42x13; the plan-approval prompt)
+and transcribed screenshots, and
 answers `{"pending": false}` for anything else, including AskUserQuestion's
 dialog and ANY screen whose capture shows the composer (rule, one `❯` line,
 rule, consecutive) at or above the prompt's rule: a status line under the
@@ -1269,7 +1285,10 @@ in what the script returns (a newline only between detail paragraphs). Add a sha
 `read` takes no lock, sends no key, does not resize and leaves copy-mode
 alone. `answer` (`{"id","option"}` on stdin, from the answer route's branch
 on kind `prompt` before `fitPendingAnswer`; text or several options are
-`422 unsupported`) holds the input lock, widens the window, and before EVERY
+`422 unsupported`) holds the input lock, **never resizes the window** (the
+harness rewords a prompt by pane width, option labels included, so an id
+belongs to the size the operator saw; a countdown in the text is left out of
+the id), and before EVERY
 key re-captures and re-reads the prompt (same id, cursor on the expected
 row): **Down only**, one verified row at a time, then Enter; an option above
 the cursor is `unsupported` (Up is unproven); once a key has gone out any
@@ -1307,7 +1326,26 @@ otherwise; an image without the script is `501 runtime_image_too_old`), and
 the console shows the message box and the Interrupt row only when
 `runtimeCapabilities['session-input']` is available (a missing key hides
 them). Add a runtime to that feature only after proving its keys on a real
-agent. Guards
+agent.
+`POST …/key` (`{"key":"enter"}`) is the safety net for a wait Kyber cannot
+read: **one key from a fixed list** (`up`, `down`, `enter`, `escape`, `tab`,
+`space`, `1`-`9`, `y`, `n`; `sessionKeys` in `routes_session_input.go`, `KEYS`
+in the script and `AgentTerminalKey` in the console must stay the same list),
+`agents:exec`, `204`, the same handler path, exec seam and error mapping as
+`/message` (`kyber-session-input key <runtime>`, the key's name on stdin; no
+`dialog_open` or `not_working`). **It is never text: do not add a free-text or
+multi-key form to it.** The script takes the input lock, refuses during a
+session restart and requires the harness alone in the pane like the other two
+actions, but it reads no screen, needs no composer, does not refuse while a
+dialog is open (a prompt is exactly when it is used) and does not resize the
+window. Its `escape` is the operator's own key and is not guarded by the
+"esc to interrupt" check that `/interrupt` keeps. The key's name is logged;
+the audit record is the `agents:exec` admission and outcome (the event has no
+field for it). Runtime feature `session-keys` (the runtimes that declare
+`session-input`: Claude Code, Codex); the console shows the "Terminal keys"
+row (`components/TerminalKeys.tsx`: ↑ ↓ ⏎ esc 1 2 3) in the kind `other` card
+and in the phone Actions sheet only when
+`runtimeCapabilities['session-keys']` is available. Guards
 precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.

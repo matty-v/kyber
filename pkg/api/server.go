@@ -339,9 +339,10 @@ type Server struct {
 	// implementation; tests inject a fake.
 	PendingAnswerExec PendingAnswerExecFunc
 
-	// SessionInputExec runs kyber-session-input (mode "message" or
-	// "interrupt") for a runtime in an agent pod's agent container, with the
-	// operator's message on stdin (routes_session_input.go). Nil selects the
+	// SessionInputExec runs kyber-session-input (mode "message",
+	// "interrupt" or "key") for a runtime in an agent pod's agent container,
+	// with the operator's message or the key's name on stdin
+	// (routes_session_input.go). Nil selects the
 	// Kubernetes exec implementation; tests inject a fake.
 	SessionInputExec SessionInputExecFunc
 

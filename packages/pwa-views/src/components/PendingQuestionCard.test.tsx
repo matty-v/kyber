@@ -19,6 +19,15 @@ vi.mock('../hooks/usePendingQuestion', () => ({
     }),
 }))
 
+// Each terminal key is held until the test settles it.
+const keySends: { agent: string; key: string; settle: (o: { kind: 'ok' | 'warning' | 'error'; message: string }) => void }[] = []
+vi.mock('../hooks/useSessionInput', () => ({
+  useSendAgentKey: (agent: string) => (key: string) =>
+    new Promise((settle) => {
+      keySends.push({ agent, key, settle })
+    }),
+}))
+
 import { PendingQuestionCard } from './PendingQuestionCard'
 
 type Q = Omit<PendingQuestionItem, 'index'> & { index?: number }
@@ -49,6 +58,7 @@ const controls = (c: HTMLElement) => [...c.querySelectorAll<HTMLButtonElement | 
 beforeEach(() => {
   calls.length = 0
   sends.length = 0
+  keySends.length = 0
 })
 
 describe('PendingQuestionCard', () => {
@@ -106,13 +116,43 @@ describe('PendingQuestionCard', () => {
     expect(screen.getAllByRole('button', { name: 'Send' })).toHaveLength(1)
   })
 
-  it('says where to look when the question could not be read, and offers nothing to press or type', () => {
+  it('says where to look when the question could not be read, and offers nothing to press or type when the agent takes no keys from here', () => {
     state = { status: 'pending', question: { id: 'wait-11111111-2222-3333-4444-555555555555', kind: 'other', questions: [] } }
     const { container } = render(<PendingQuestionCard agentName="alice" enabled />)
     expect(screen.getByRole('heading', { level: 2, name: 'alice is asking' })).toBeInTheDocument()
     expect(screen.getByText('Open the terminal to see it.')).toBeInTheDocument()
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
     expect(container.querySelectorAll('button, input, textarea, select, a, form, [role="button"], [tabindex]')).toHaveLength(0)
+  })
+
+  it.each<['card' | 'docked']>([['card'], ['docked']])('offers the terminal keys under the terminal line for a wait it cannot read (%s)', async (variant) => {
+    state = { status: 'pending', question: { id: 'wait-11111111-2222-3333-4444-555555555555', kind: 'other', questions: [] } }
+    const { container } = render(<PendingQuestionCard agentName="alice" enabled terminalKeys variant={variant} />)
+    const line = screen.getByText('Open the terminal to see it.')
+    const keys = screen.getByRole('group', { name: 'Terminal keys' })
+    // Under the line, not above it.
+    expect(line.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(keys).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Up', 'Down', 'Enter', 'Escape', '1', '2', '3'])
+    // Keys only: still no text box, no Send and no form.
+    expect(container.querySelectorAll('input, textarea, select, form')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    fireEvent.click(within(keys).getByRole('button', { name: 'Enter' }))
+    expect(keySends.map((s) => [s.agent, s.key])).toEqual([['alice', 'enter']])
+    await act(async () => keySends[0].settle({ kind: 'warning', message: 'Something else is typing into alice. Try again in a moment.' }))
+    expect(screen.getByText('Something else is typing into alice. Try again in a moment.')).toBeInTheDocument()
+  })
+
+  it('never shows the terminal keys with a question or a prompt it can read', () => {
+    state = pending([one])
+    const { rerender } = render(<PendingQuestionCard agentName="alice" enabled terminalKeys />)
+    expect(screen.queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
+    state = { status: 'pending', question: { id: 'screen-0123456789abcdef', kind: 'prompt', questions: [{ index: 0, text: 'Trust this folder?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }] } }
+    rerender(<PendingQuestionCard agentName="alice" enabled terminalKeys />)
+    expect(screen.queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
+    state = { status: 'none' }
+    rerender(<PendingQuestionCard agentName="alice" enabled terminalKeys />)
+    expect(screen.queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
   })
 
   it('does not show the terminal line when the question is known', () => {

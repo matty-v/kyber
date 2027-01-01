@@ -76,6 +76,14 @@ window for the run, and sends the key only when the harness's own status area
 says `esc to interrupt` and no dialog owns the keyboard; otherwise it sends
 nothing and the route answers `409 not_working` or `409 dialog_open`.
 
+`POST /api/v1/agents/{name}/key` (2026-12-31) can also send Escape, as one of
+its fixed list of keys, and without that screen check: it exists for a prompt
+Kyber cannot read, where there is no status area to consult. It is the same
+kind of exception (a person pressing a key under `agents:exec`, offered in
+the console as "esc" in the "Terminal keys" row), and it changes nothing
+here either: no task is marked canceled and `Cancellation` stays
+`notify_only`. The interrupt route keeps its guard.
+
 Real-agent results behind it (`kyber-dev`, 2026-12-30, Claude Code 2.1.353
 and Codex 0.179.0; text delivered as a bracketed paste, a short pause, Enter):
 

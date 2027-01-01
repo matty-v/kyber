@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
 import { ChevronRight, KeyRound, Lock, OctagonX, PanelsTopLeft, Play, RotateCcw, type LucideIcon } from 'lucide-react'
 import { Sheet } from './Sheet'
-import { agentSignInEntry, lifecycleItemsInMore, sessionInputAvailable, sessionItemsInMore } from '../lib/design/agent-actions'
+import { TerminalKeys } from './TerminalKeys'
+import { agentSignInEntry, lifecycleItemsInMore, sessionInputAvailable, sessionItemsInMore, sessionKeysAvailable } from '../lib/design/agent-actions'
 import type { Agent } from '../lib/types'
 
 /** What a row of the sheet asks the page to do. */
@@ -80,6 +81,7 @@ export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt,
   const session = sessionItemsInMore(agent.phase, agent.runtimeCapabilities)
   const signIn = agentSignInEntry(agent)
   const canInterrupt = Boolean(onInterrupt) && sessionInputAvailable(agent.phase, agent.runtimeCapabilities)
+  const canPressKeys = sessionKeysAvailable(agent.phase, agent.runtimeCapabilities)
   // Out of NeedsAuth "Restart pod" has to fire /start (kyber#26).
   const restartPod: AgentSheetAction | null = lifecycle.includes('restart') ? 'restart' : lifecycle.includes('retry-startup') ? 'retry-startup' : null
 
@@ -103,6 +105,14 @@ export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt,
           Full console <span className="font-normal text-text-muted">— everything else</span>
         </Link>
       </ul>
+      {/* Always in reach, even when no question was detected: single keys
+          for whatever the terminal is showing. They act at once and the
+          sheet stays open, so a choice can be moved to and confirmed. */}
+      {canPressKeys && (
+        <div data-testid="sheet-terminal-keys" className="mt-2 border-t border-border-subtle pt-3">
+          <TerminalKeys agentName={agent.id} />
+        </div>
+      )}
       {/* Last and apart: the one action that takes the agent down. */}
       {restartPod && (
         <ul className="mt-2 border-t border-border-subtle pt-3">

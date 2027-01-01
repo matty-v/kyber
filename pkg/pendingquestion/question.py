@@ -24,6 +24,8 @@
 # answered, each still under its own index.
 #   {"pending": true, "id": "wait-<session id>", "kind": "other",
 #    "questions": []}      the harness is waiting; what it asks is not known
+#                          (Claude Code: any registry wait with no question
+#                          file, a permission prompt included)
 #   {"error": "<stable code>"}
 #
 # It never writes anything. It never guesses: every case in which it cannot
@@ -52,7 +54,6 @@ QUESTION_FILES = 16  # a session directory holding more question files is not tr
 # asked and still belong to that wait (captured_question).
 QUESTION_BEFORE_STATUS_MS = 10000
 SESSION_ID_RE = re.compile(r"\A[0-9A-Za-z][0-9A-Za-z_-]{0,63}\Z")
-CLAUDE_WAITING_FOR_INPUT = "input needed"
 WAIT_ID_PREFIX = "wait-"
 # Removed from every string before it is bounded: C0 and C1 control characters
 # other than newline and tab, the Unicode bidi overrides and isolates, and
@@ -270,10 +271,17 @@ def claude_pending(harness_arg_ms):
     observed as "input needed" while AskUserQuestion is open; other versions
     (the fleet default is older) are unverified, and in some builds a tool
     dialog is labelled "approve <tool>" with "input needed" a fall-through.
-    Without a trusted file only "input needed" is reported, as kind "other"
-    with no text and an id made only from the session id; any other wait
-    ("permission prompt", "goal proposal", "worker request", "sandbox
-    request", "approve <tool>") is not pending.
+
+    Without a trusted file EVERY wait is reported, as kind "other" with no
+    text and an id made only from the session id, whatever waitingFor says
+    ("input needed", "permission prompt", "goal proposal", "worker request",
+    "sandbox request", "approve <tool>", no label at all). Until 2026-12-31
+    only "input needed" was: that day an agent stopped on a permission prompt
+    ("Do you want to proceed?") and the console said "Waiting on you" (the
+    activity report reads the same registry status) with no card and nothing
+    to act on. The registry's status is the harness's own statement that it
+    waits for its operator; the label only names why, and no list of labels
+    is complete. waitingFor is never copied into the document.
     """
     entry = waiting_entry(harness_arg_ms)
     if entry is None:
@@ -284,8 +292,6 @@ def claude_pending(harness_arg_ms):
     question = captured_question(root, session_id, started_ms, doc.get("statusUpdatedAt"))
     if question is not None:
         return question
-    if doc.get("waitingFor") != CLAUDE_WAITING_FOR_INPUT:
-        return NOT_PENDING
     return {"pending": True, "id": WAIT_ID_PREFIX + session_id, "kind": "other", "questions": []}
 
 

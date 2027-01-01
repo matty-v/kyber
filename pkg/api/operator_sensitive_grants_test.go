@@ -108,6 +108,12 @@ func TestSensitiveGrantsDenyBeforeBackendReads(t *testing.T) {
 			{"the interrupt route is a POST only", "agents:exec", "GET", "/api/v1/agents/alpha/interrupt"},
 			{"the message route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/message/x"},
 			{"the interrupt route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/interrupt/x"},
+			{"lifecycle does not grant pressing a key", "lifecycle:write", "POST", "/api/v1/agents/alpha/key"},
+			{"reading transcripts does not grant pressing a key", "transcripts:read", "POST", "/api/v1/agents/alpha/key"},
+			{"a key cannot cross Agent", "agents:exec", "POST", "/api/v1/agents/beta/key"},
+			{"the key route is a POST only", "agents:exec", "GET", "/api/v1/agents/alpha/key"},
+			{"the key route has no subpaths", "agents:exec", "POST", "/api/v1/agents/alpha/key/enter"},
+			{"other key-like actions stay closed", "agents:exec", "POST", "/api/v1/agents/alpha/keys"},
 		} {
 			t.Run(tc.name+map[bool]string{false: " bearer", true: " cookie"}[browser], func(t *testing.T) {
 				// Any Kubernetes lookup would panic; denials must happen first, even with

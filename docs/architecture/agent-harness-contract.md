@@ -169,6 +169,38 @@ keys were not tested.
 The route, the script and what is never stored are described in
 [log-retention.md](log-retention.md#sending-a-message-and-interrupting-a-turn).
 
+`session-keys` declares that Kyber can press one named key in the harness's
+live session on an operator's word (`POST /api/v1/agents/{name}/key`),
+through `kyber-session-input key`: the safety net for a wait Kyber cannot
+read, such as a permission prompt. Claude Code and Codex declare it, the
+runtimes that declare `session-input` (one script carries both). Hermes does
+not.
+
+- Qualification: the script reads no screen for a key, so no screen shape has
+  to be proven. A runtime may declare the feature when its harness runs alone
+  in the `agent` tmux pane under a foreground command the script knows
+  (`HARNESS_COMMANDS`), which is what the script checks before it sends
+  anything. That each key does what an operator expects in a given prompt is
+  the harness's behavior, not Kyber's claim. Not yet observed on a real
+  agent: the keys reaching a Claude Code permission prompt and a Codex
+  approval prompt (the acceptance run for MAT-272).
+- Availability (HC-09): no boot evidence. `available` while a declaring agent
+  is Running with a usable runtime; `unavailable` with reason `unsupported`
+  otherwise. The console shows its "Terminal keys" row only when the agent's
+  `runtimeCapabilities` reports it available; a missing key hides the row.
+- Failure behavior (HC-10): a runtime that does not declare it is refused
+  with 422 and no key is sent. The key is one of a fixed list (`up`, `down`,
+  `enter`, `escape`, `tab`, `space`, `1` to `9`, `y`, `n`) and never text;
+  anything else is `400`. An image without the script answers
+  `501 runtime_image_too_old`, and one whose script predates the action
+  `500 failed`, both with no key sent. Unlike `session-input`, an open dialog
+  is not a refusal and `escape` is not guarded by the on-screen "esc to
+  interrupt" check: the operator chooses the key, as at the terminal.
+- Relation to cancellation: none. A key is not task cancellation and yields
+  no acknowledgment; `Cancellation` stays `notify_only`.
+
+See [log-retention.md](log-retention.md#pressing-one-key).
+
 `screen-prompt` declares that Kyber can read, off the harness's own screen, a
 choice the harness drew itself, and confirm one of its options, through the
 in-pod script `kyber-screen-prompt`. Such a prompt is in no file the
@@ -184,9 +216,17 @@ have none.
   resume prompt ("This session is … old"), known from a screenshot only.
   During the trust prompt the harness's registry had no waiting entry, and
   during the resume prompt the activity report said the agent was working.
-  Not proven: Up, digits, the resume prompt's keys, a permission prompt (the
-  harness ran in auto mode), and how the resume prompt is drawn in a short
-  pane. The trust prompt was also captured in a 42x13 pane, where it is drawn
+  Observed on 2026-12-31 (same version): permission prompts for a Bash
+  command, an MCP tool and a file write ("Do you want to proceed?", "Do you
+  want to create b.txt?") at 100x40, 47x32 and 42x13, and the plan-approval
+  prompt ("Would you like to proceed?") at 100x40; read at each size, and
+  answered on a real agent (No from 42x13, Yes at 47x32, the plan's second
+  row at 100x40). The harness rewords these by pane width, so the answer
+  never resizes the window.
+  Not proven: Up, digits, the resume prompt's keys, a timed permission prompt
+  (known from a screenshot only), prompts not listed here (they are surfaced
+  as kind `other` and answered through `session-keys`), and how the resume
+  prompt is drawn in a short pane. The trust prompt was also captured in a 42x13 pane, where it is drawn
   with no blank lines, and was read and answered on a real agent at 80x24.
 - Availability (HC-09): the feature needs no boot evidence. Nothing in the
   console is gated on it: the control plane decides per read.

@@ -1,15 +1,19 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Button } from './Button'
 import { Card } from './Card'
+import { TerminalKeys } from './TerminalKeys'
 import { useAnswerPendingQuestion, usePendingQuestion } from '../hooks/usePendingQuestion'
 import { PENDING_ANSWER_MAX_TEXT_BYTES, pendingAnswerTextBytes, type PendingAnswerOutcome } from '../lib/pendingQuestion'
 import type { PendingQuestion, PendingQuestionAnswer, PendingQuestionItem } from '../lib/types'
 
 // PendingQuestionCard shows the question the agent's harness is asking its
 // operator (MAT-259) and answers it (MAT-260). It renders nothing unless a
-// question is pending. When the harness is waiting for input but its question
-// could not be read (kind `other`), the card says only where to look and
-// offers nothing to press: typing blind into an unknown dialog is not safe.
+// question is pending. When the harness is waiting for input but what it
+// asks could not be read (kind `other`: a permission prompt, any dialog no
+// reader knows), the card says where to look and, when the page says the
+// agent takes keys from here (`terminalKeys`), offers the terminal keys
+// under that line: single keys the operator chooses, never text. Without
+// them the wait could only be answered in the terminal.
 // The stream is open only while `enabled` and the tab is visible.
 //
 // A prompt the harness drew on its own screen (kind `prompt`, MAT-264: Claude
@@ -39,11 +43,16 @@ interface Props {
   onSent?: (summary: string) => void
   onShowingChange?: (showing: boolean) => void
   variant?: 'card' | 'docked'
+  /**
+   * Whether a wait that cannot be read (kind `other`) gets the terminal
+   * keys: sessionKeysAvailable for this agent. Both variants show them.
+   */
+  terminalKeys?: boolean
   fallback?: ReactNode
   headerAction?: ReactNode
 }
 
-export function PendingQuestionCard({ agentName, enabled, onSent, onShowingChange, variant = 'card', fallback = null, headerAction }: Props) {
+export function PendingQuestionCard({ agentName, enabled, onSent, onShowingChange, variant = 'card', terminalKeys = false, fallback = null, headerAction }: Props) {
   const state = usePendingQuestion(agentName, enabled)
   const showing = state.status === 'pending'
   // The latest callback, so a new function per render does not re-report.
@@ -65,6 +74,7 @@ export function PendingQuestionCard({ agentName, enabled, onSent, onShowingChang
         {headerAction}
       </div>
       {question.kind === 'other' && <p className="mt-2 text-sm text-text-muted">Open the terminal to see it.</p>}
+      {question.kind === 'other' && terminalKeys && <TerminalKeys agentName={agentName} className="mt-3" />}
       {(question.kind === 'question' || question.kind === 'prompt') && question.questions.length > 0 && (
         // Keyed by the question: what was chosen or typed for one question
         // never carries over to the next.

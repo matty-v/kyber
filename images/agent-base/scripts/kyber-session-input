@@ -1,16 +1,20 @@
 #!/usr/bin/python3
-"""kyber-session-input: send the operator's message to the agent's harness, or
-interrupt the turn it is working on, through the harness's tmux pane.
+"""kyber-session-input: send the operator's message to the agent's harness,
+interrupt the turn it is working on, or press one key for the operator,
+through the harness's tmux pane.
 
 Exec'd by the control plane in the agent container as the kyber user:
 
     kyber-session-input message   <claude-code|codex>     (the text on stdin)
     kyber-session-input interrupt <claude-code|codex>     (no stdin)
+    kyber-session-input key       <claude-code|codex>     (one key name on stdin)
 
 It prints exactly one token and a newline on stdout and exits 0:
 
     sent                         message: the text was pasted and Enter pressed
                                  (not: "the harness accepted it")
+                                 key: that one key was sent (not: "the
+                                 harness did something with it")
     interrupted                  interrupt: one Escape was sent
     not_working                  interrupt: the screen does not show a turn in
                                  progress
@@ -23,21 +27,39 @@ It prints exactly one token and a newline on stdout and exits 0:
     agent_session_absent         no tmux session, or its one pane is not the
                                  harness
     unsupported                  a harness these keys were not proven on
-    failed                       malformed input, tmux failure
+    failed                       malformed input (a key name that is not on
+                                 the list), tmux failure
 
 Every token but `sent`, `interrupted` and `failed` means nothing was typed.
 (Leaving tmux copy-mode and the window resize do not count.) `failed` after
 the paste began can leave the text in the harness's editor without the Enter.
+`failed` for a key name that is not on the list means no key was sent.
+
+KEYS. `key` is the safety net for a prompt Kyber cannot read (2026-12-31: an
+agent stopped on a permission prompt no reader recognised, and the console
+had nothing to act on). Stdin is exactly one name from a fixed list (KEYS:
+up, down, enter, escape, tab, space, 1 to 9, y, n), with at most one trailing
+newline; anything else is `failed`. It is never text: there is no way to type
+a string through it, and each run sends one key. The lock, the session-restart
+probe and the pane checks are those of the other two actions. What it does NOT
+do, on purpose: it does not read the screen (so it needs no composer and does
+not refuse while a dialog is open: a prompt is exactly when it is used), and
+it does not resize the window (a resize redraws the prompt the operator is
+looking at, and no screen is read that would need the room). The operator
+chooses the key, as they would in the terminal; this program does not judge
+whether the key suits what the harness shows.
 
 PRIVACY. The message is the operator's own words to the agent. This program
 never writes any of it, or anything read off the screen, to stdout, stderr,
 an argv, the environment or a file. The text reaches tmux only on the stdin
 of the shared paste helper (kyber-tmux-paste.sh --stdin), which loads it into
 a tmux buffer. Stderr is closed at startup so not even a traceback can quote
-it.
+it. For `key`, the only thing that reaches a tmux argv is one of the fixed
+strings in KEYS, chosen by the name on stdin; stdin itself is never passed
+on.
 
-SAFETY. This is the one place Kyber types free text or a bare Escape into a
-harness on an operator's word, so:
+SAFETY. This is the one place Kyber types free text, a bare Escape or a
+single named key into a harness on an operator's word, so:
   - the input lock (tmux-input.lock, shared with kyber_tmux_paste and
     kyber-answer-question) is held for the whole run. The paste goes through
     the helper's `--stdin` entry, which takes no lock; the sourced
@@ -46,20 +68,22 @@ harness on an operator's word, so:
   - the pane is resolved once (`=agent:` -> %id) and every later capture and
     key targets that id; one window, one pane, not in a mode, and the
     harness as the foreground command are required;
-  - the window is given a full-size screen for the run (a phone-sized
-    terminal peek leaves it 42x13, where Claude Code cuts its footer to
-    "esc to int…" and Codex drops its "Working (" line), and handed back
-    afterwards;
-  - nothing is typed while a dialog owns the keyboard: text would be typed
-    into the dialog, and Escape would cancel it. A message needs more than
+  - for a message and an interrupt, the window is given a full-size screen
+    for the run (a phone-sized terminal peek leaves it 42x13, where Claude
+    Code cuts its footer to "esc to int…" and Codex drops its "Working ("
+    line), and handed back afterwards;
+  - a message or an interrupt types nothing while a dialog owns the
+    keyboard: text would be typed into the dialog, and Escape would cancel
+    it. A message needs more than
     "no dialog seen": the harness's composer must be on screen where real
     captures show it (its prompt row between the last two horizontal rules);
     any other screen is reported as `dialog_open`;
-  - Escape is sent only when the harness's own status area says
+  - `interrupt` sends Escape only when the harness's own status area says
     "esc to interrupt". Seen on real agents (Claude Code 2.1.353, Codex
     0.179.0): an idle Codex that gets Escape twice opens its history
     ("rewind") view. The phrase in the conversation above the composer is
-    not a status: it is whatever the agent printed.
+    not a status: it is whatever the agent printed. (`key` with `escape`
+    is a different request: the operator pressing that key themselves.)
 
 A message is otherwise always sent, whatever the harness is doing. Seen on
 the same agents: idle, both take it as a new prompt; mid-turn, Claude Code
@@ -98,6 +122,13 @@ HARNESS_COMMAND_PREFIXES = {"claude-code": (), "codex": ("codex-",)}
 
 MAX_TEXT_BYTES = 4000
 MAX_STDIN_BYTES = 64 * 1024
+# `key`: the names stdin may carry, and what tmux send-keys is given for
+# each. A named key goes by tmux's own name for it; a digit or letter is sent
+# as that literal character (-l), so tmux never reads it as a key name.
+KEYS = {"up": ("Up",), "down": ("Down",), "enter": ("Enter",), "escape": ("Escape",), "tab": ("Tab",),
+        "space": ("Space",), "y": ("-l", "y"), "n": ("-l", "n")}
+KEYS.update({digit: ("-l", digit) for digit in "123456789"})
+MAX_KEY_STDIN_BYTES = 16
 PANE_ID_RE = re.compile(r"\A%[0-9]{1,9}\Z")
 # Removed from the text before it is pasted: every control character but
 # newline and tab. ESC in particular could end the bracketed paste early.
@@ -192,6 +223,24 @@ def read_message():
     if not value or len(value.encode("utf-8", "replace")) > MAX_TEXT_BYTES:
         raise Stop("failed")
     return value
+
+
+def read_key():
+    """The tmux send-keys arguments for the one key stdin names.
+    Stop("failed") when stdin is anything but a name in KEYS, with at most
+    one trailing newline."""
+    raw = sys.stdin.buffer.read(MAX_KEY_STDIN_BYTES + 1)
+    if len(raw) > MAX_KEY_STDIN_BYTES:
+        raise Stop("failed")
+    try:
+        name = raw.decode("ascii")
+    except ValueError:
+        raise Stop("failed") from None
+    if name.endswith("\n"):
+        name = name[:-1]
+    if name not in KEYS:
+        raise Stop("failed")
+    return KEYS[name]
 
 
 # ----------------------------------------------------------------------- tmux
@@ -328,8 +377,8 @@ class Pane:
             raise Stop("failed") from None
         return width, lines
 
-    def key(self, name):
-        tmux("send-keys", "-t", self.target, name)
+    def key(self, *name):
+        tmux("send-keys", "-t", self.target, *name)
 
     def paste(self, text):
         """Bracketed paste through the shared helper; the text travels on its
@@ -502,13 +551,14 @@ def codex_working(lines, narrow):
 
 
 def run(argv):
-    if len(argv) != 2 or argv[0] not in ("message", "interrupt"):
+    if len(argv) != 2 or argv[0] not in ("message", "interrupt", "key"):
         raise Stop("failed")
     mode, runtime = argv
     if runtime not in HARNESS_COMMANDS:
         # Hermes, and anything the keys were not proven on.
         raise Stop("unsupported")
     text = read_message() if mode == "message" else None
+    key = read_key() if mode == "key" else None
     lock = take_input_lock()
     try:
         if session_restarting():
@@ -516,6 +566,11 @@ def run(argv):
         if tmux("has-session", "-t", "=" + TMUX_SESSION, check=False) is None:
             raise Stop("agent_session_absent")
         pane = Pane(runtime)
+        if mode == "key":
+            # One key, to whatever the harness shows: no screen is read and
+            # the window keeps its size.
+            pane.key(*key)
+            return "sent"
         resized, restore = widen(pane)
         try:
             width, lines = pane.settled(resized)

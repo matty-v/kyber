@@ -5,7 +5,9 @@ import { recordActivityReceipt } from './activity'
 
 import { readJsonLines, SubagentRequestError, type SubagentStreamOpen } from './subagents'
 import type {
+  AgentKeyRequest,
   AgentMessageRequest,
+  AgentTerminalKey,
   PendingQuestionAnswerRequest,
   PermissionDenialsResponse,
   PendingQuestionAnswerResponse,
@@ -536,6 +538,17 @@ export function createApiClient(cluster: Cluster) {
     // key was sent. The other codes are sendAgentMessage's. Needs agents:exec.
     interruptAgent: (name: string): Promise<void> =>
       request<void>('POST', `/api/v1/agents/${encodeURIComponent(name)}/interrupt`),
+
+    // sendAgentKey presses ONE key in the agent's harness (POST /key): the
+    // safety net for a wait the console cannot read. The key is one of a
+    // fixed list, never text. 204 means the key was sent, whatever the
+    // terminal shows (there is no dialog_open or not_working here). The
+    // other codes are sendAgentMessage's. Needs agents:exec. Nothing is
+    // retried: a key is pressed once.
+    sendAgentKey: (name: string, key: AgentTerminalKey): Promise<void> => {
+      const body: AgentKeyRequest = { key }
+      return request<void>('POST', `/api/v1/agents/${encodeURIComponent(name)}/key`, body)
+    },
 
     // forceNeedsAuthAgent drops a wedged agent to NeedsAuth (deleting any live
     // pod) so it can be re-authorized from scratch (#395).

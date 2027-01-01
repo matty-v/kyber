@@ -88,6 +88,7 @@ import {
   lifecycleItemsInMore,
   sessionInputAvailable,
   sessionItemsInMore,
+  sessionKeysAvailable,
 } from '../lib/design/agent-actions'
 import { AuthorizationCodeFields } from '../components/AuthorizationCodeFields'
 import { parseAuthorizationInput } from '../lib/oauth'
@@ -868,6 +869,8 @@ export function AgentDetail() {
   // The message box and "Interrupt": a running agent whose
   // runtime takes typed input from here.
   const canSendInput = sessionInputAvailable(agent.phase, agent.runtimeCapabilities)
+  // The "Terminal keys" row: single keys for a wait the console cannot read.
+  const canPressKeys = sessionKeysAvailable(agent.phase, agent.runtimeCapabilities)
   const setMessageText = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }))
 
   const signIn = agentSignInEntry(agent)
@@ -1034,6 +1037,7 @@ export function AgentDetail() {
           agentName={name}
           enabled={agent.phase === 'Running'}
           variant="docked"
+          terminalKeys={canPressKeys}
           onSent={(summary) => setAnswered({ summary })}
           onShowingChange={setWaitingOnOperator}
           headerAction={
@@ -1156,7 +1160,7 @@ export function AgentDetail() {
         {activeSection === 'overview' && (
           <div className="space-y-4">
           {blockers}
-          <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} onShowingChange={setWaitingOnOperator} />
+          <PendingQuestionCard agentName={name} enabled={agent.phase === 'Running'} terminalKeys={canPressKeys} onShowingChange={setWaitingOnOperator} />
           <AgentTerminalPeek agentName={name} hasPod={Boolean(agent.status.podName)} goal={agent.goal} />
           {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} />}
           <TokenUsageCard data={tokenUsage.data} isLoading={tokenUsage.isLoading} />
