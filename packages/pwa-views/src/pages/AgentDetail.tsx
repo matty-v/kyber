@@ -55,6 +55,7 @@ import { RestoreStatusCard } from '../components/RestoreStatusCard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ModelSheet, agentModelLabel } from '../components/ModelSheet'
 import { AgentActionsSheet } from '../components/AgentActionsSheet'
+import { useSheetPull } from '../components/Sheet'
 import { AgentDetailsSheet } from '../components/agent-focus/AgentDetailsSheet'
 import { AgentFocusScreen, focusTerminalHeight } from '../components/agent-focus/AgentFocusScreen'
 import { ModelChip } from '../components/agent-focus/ModelChip'
@@ -613,6 +614,8 @@ export function AgentDetail() {
   // card) and what can be done to it (actions). One state, so only one is
   // ever open.
   const [sheet, setSheet] = useState<'details' | 'actions' | null>(null)
+  // The Actions button also opens its sheet by being pulled up.
+  const actionsPull = useSheetPull(() => setSheet('actions'), () => setSheet(null))
   // The last answer that went through, shown briefly. Display only: a new
   // object per answer so the same answer twice restarts the timer.
   const [answered, setAnswered] = useState<{ summary: string } | null>(null)
@@ -647,7 +650,7 @@ export function AgentDetail() {
   const [profileDescription, setProfileDescription] = useState('')
   const canSelectModel = agent ? supportsModelSelection(agentContract(agent)) : false
   const endpointModel = Boolean(agent?.inference)
-  const agentModels = useAgentModels(name, (pending === 'set-model' || (focused && sheet === 'details')) && canSelectModel && !endpointModel)
+  const agentModels = useAgentModels(name, (pending === 'set-model' || focused) && canSelectModel && !endpointModel)
   const resourceOptions = useAgentResourceOptions(name, pending === 'set-resources')
 
   useEffect(() => {
@@ -1061,12 +1064,14 @@ export function AgentDetail() {
                 </p>
               )}
               {canSendInput && <AgentMessageBox key={name} agentName={name} value={messageText} onChange={setMessageText} variant="docked" />}
+              {/* A tap opens the actions; so does pulling the button up. */}
               <Button
                 variant="secondary"
                 size="lg"
-                className="w-full border border-border-default"
+                className="w-full touch-none border border-border-default active:scale-[0.98] active:bg-border-default"
                 disabled={isActing || pending !== null}
                 onClick={() => setSheet('actions')}
+                {...actionsPull.trigger}
               >
                 Actions
               </Button>
@@ -1370,6 +1375,7 @@ export function AgentDetail() {
           onClose={() => setSheet(null)}
           onAction={(kind) => { setSheet(null); setPending(kind) }}
           onInterrupt={() => { setSheet(null); void interruptTurn() }}
+          pull={actionsPull.pull}
         />
       )}
 

@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
 import { KeyRound, OctagonX, Play, RotateCcw, type LucideIcon } from 'lucide-react'
-import { Sheet } from './Sheet'
+import { Sheet, type SheetPullRef } from './Sheet'
 import { TerminalKeys } from './TerminalKeys'
 import { agentSignInEntry, lifecycleItemsInMore, sessionInputAvailable, sessionItemsInMore, sessionKeysAvailable } from '../lib/design/agent-actions'
+import { hapticImpact } from '../lib/telegram'
 import type { Agent } from '../lib/types'
 
 /** What a row of the sheet asks the page to do. */
@@ -21,6 +22,8 @@ interface Props {
    * takes typed input from the console.
    */
   onInterrupt?: () => void
+  /** From `useSheetPull`: the Actions button can pull this sheet up. */
+  pull?: SheetPullRef
 }
 
 const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring'
@@ -32,7 +35,7 @@ function Action({ icon: Icon, children, danger = false, onClick }: { icon: Lucid
       <button
         type="button"
         data-kind="action"
-        onClick={onClick}
+        onClick={() => { hapticImpact(); onClick() }}
         className={`flex min-h-[48px] w-full items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm font-semibold transition-[scale,border-color,background-color] duration-100 active:scale-[0.98] ${FOCUS} ${
           danger
             ? 'border-danger/40 bg-danger-muted text-danger hover:bg-danger/20'
@@ -54,7 +57,7 @@ function Action({ icon: Icon, children, danger = false, onClick }: { icon: Lucid
  * (model, settings, skills, Secrets, the full console) is in its details,
  * opened from the status card (agent-focus/AgentDetailsSheet).
  */
-export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt }: Props) {
+export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt, pull }: Props) {
   const lifecycle = lifecycleItemsInMore(agent.phase)
   const session = sessionItemsInMore(agent.phase, agent.runtimeCapabilities)
   const signIn = agentSignInEntry(agent)
@@ -68,7 +71,7 @@ export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt 
   const hasActions = canInterrupt || lifecycle.includes('start') || session.includes('restart-session') || offersSignIn
 
   return (
-    <Sheet open={open} title={`Actions for ${agent.id}`} onClose={onClose}>
+    <Sheet open={open} title={`Actions for ${agent.id}`} onClose={onClose} pull={pull}>
       {!hasActions && !canPressKeys && !restartPod && <p className="text-sm text-text-muted">Nothing to do to {agent.id} right now.</p>}
       {hasActions && (
         <ul className="space-y-2">

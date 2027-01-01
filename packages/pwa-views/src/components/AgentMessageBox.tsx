@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from './Button'
 import { useSendAgentMessage } from '../hooks/useSessionInput'
+import { hapticImpact } from '../lib/telegram'
 import { agentMessageTooLong, type SessionInputOutcome } from '../lib/sessionInput'
 
 // AgentMessageBox sends the operator's message to a running agent as a new
@@ -51,6 +52,7 @@ export function AgentMessageBox({ agentName, value, onChange, variant = 'inline'
   async function submit() {
     if (busy.current || text === '' || tooLong) return
     busy.current = true
+    hapticImpact()
     setSending(true)
     setFailure(null)
     const outcome = await send(text)
@@ -92,7 +94,7 @@ export function AgentMessageBox({ agentName, value, onChange, variant = 'inline'
           className="max-h-[40dvh] min-h-[44px] w-full min-w-0 resize-none overflow-y-auto rounded-lg border border-border-default bg-surface-overlay px-3 py-2 text-base text-text-primary placeholder-text-disabled focus:border-accent focus:outline-none sm:text-sm"
         />
         {(!docked || text !== '') && (
-          <Button type="submit" variant="primary" size="lg" className={docked ? 'w-full' : 'shrink-0'} disabled={!canSend} loading={sending}>
+          <Button type="submit" variant="primary" size="lg" className={docked ? 'w-full active:scale-[0.98] active:brightness-90' : 'shrink-0'} disabled={!canSend} loading={sending}>
             Send
           </Button>
         )}

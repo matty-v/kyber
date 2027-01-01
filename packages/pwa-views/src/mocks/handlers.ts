@@ -16,7 +16,9 @@ import {
   mockMachine,
   mockMachineList,
   mockSecrets,
+  mockStatusFromSearch,
   mockTokenUsage,
+  withMockStatus,
 } from './fixtures'
 import { subagentFanOutJsonl, twoSessionJsonl } from '../lib/transcript-fixtures'
 import { NDJSON, ndjson, subagentHandlers } from './subagents'
@@ -227,7 +229,10 @@ export const handlers = [
           : { supported: false, state: 'unavailable' as const, reason: 'unsupported' },
       },
     }
-    return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
+    // `?mockStatus=<id>` on the page: the agent reports that status.
+    const mockStatus = mockStatusFromSearch(window.location.search)
+    const reported = mockStatus ? withMockStatus(withCapabilities, mockStatus) : withCapabilities
+    return HttpResponse.json(override ? { ...reported, scheduling: override } : reported)
   }),
   // A prompt the agent's harness drew on its own screen (kind `prompt`,
   // MAT-264), for screenshots and e2e runs of the prompt card. Off unless

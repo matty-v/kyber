@@ -113,6 +113,9 @@ import { ChromelessContext } from '../lib/chromeless'
 import { focusTerminalHeight } from '../components/agent-focus/AgentFocusScreen'
 import { recordActivityReceipt } from '../lib/activity'
 
+// The sheet's own buttons, without the header's close button (Sheet.test.tsx covers that).
+const rowsOf = (sheet: HTMLElement) => within(sheet).queryAllByRole('button').filter((b) => b.dataset.testid !== 'sheet-close')
+
 if (typeof Element !== 'undefined') {
   if (typeof Element.prototype.scrollIntoView !== 'function') Element.prototype.scrollIntoView = function () {}
   if (typeof Element.prototype.hasPointerCapture !== 'function') Element.prototype.hasPointerCapture = function () { return false }
@@ -449,7 +452,7 @@ describe('phone agent screen — interrupt', () => {
     render(<Page url="/agents/lando" />)
     await user.click(actionsButton())
     const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
-    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Restart pod'])
+    expect(rowsOf(sheet).map((b) => b.textContent)).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Restart pod'])
     await user.click(within(sheet).getByRole('button', { name: 'Interrupt' }))
     expect(input.interrupts).toHaveLength(1)
     expect(input.interrupts[0].agent).toBe('lando')
@@ -536,10 +539,10 @@ describe('phone agent screen — sheets', () => {
     ] }, isLoading: false, isError: false })
     render(<Page url="/agents/lando" />)
     expect(within(statusCard()).getByTestId('agent-status-model')).toHaveTextContent('Fable 5.2')
-    // The catalog is asked for only while the details are open.
-    expect(agentModels).toHaveBeenLastCalledWith('lando', false)
-    await user.click(statusCard())
+    // The catalog (a cached read) is asked for with the screen, so the card
+    // names the model as the details do.
     expect(agentModels).toHaveBeenLastCalledWith('lando', true)
+    await user.click(statusCard())
     const sheet = screen.getByRole('dialog', { name: 'Details for lando' })
     await user.click(within(sheet).getByRole('button', { name: /^Model/ }))
     expect(within(sheet).getByRole('button', { name: /Fable 5\.2.*running/ })).toBeDisabled()
@@ -553,7 +556,6 @@ describe('phone agent screen — sheets', () => {
     await waitFor(() => expect(within(sheet).getByRole('button', { name: /^Model/ })).toHaveAttribute('aria-expanded', 'false'))
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(agentModels).toHaveBeenLastCalledWith('lando', false)
   })
 
   it('shows the goal in full, the properties and the skills in the details', async () => {
@@ -592,7 +594,7 @@ describe('phone agent screen — sheets', () => {
     expect(terminal.mounts).toBe(1)
     await user.click(actionsButton())
     const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
-    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
+    expect(rowsOf(sheet).map((b) => b.textContent)).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
     await user.click(within(sheet).getByRole('button', { name: 'Restart session' }))
     const dialogs = await screen.findAllByRole('dialog')
     expect(dialogs).toHaveLength(1)

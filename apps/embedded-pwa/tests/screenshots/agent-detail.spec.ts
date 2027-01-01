@@ -222,7 +222,7 @@ test.describe('focused phone screen (390x844)', () => {
     await openFocused(page)
     await page.getByRole('button', { name: 'Actions', exact: true }).click()
     await expect(page.getByRole('dialog', { name: `Actions for ${AGENT}` })).toBeVisible()
-    await page.waitForTimeout(200)
+    await page.waitForTimeout(500) // the sheet slides up
     await shot(page, '18-focus-actions-sheet')
   })
 
@@ -231,7 +231,7 @@ test.describe('focused phone screen (390x844)', () => {
     await page.getByTestId('agent-status-card').click()
     const sheet = page.getByRole('dialog', { name: `Details for ${AGENT}` })
     await expect(sheet).toBeVisible()
-    await page.waitForTimeout(200)
+    await page.waitForTimeout(500) // the sheet slides up
     await shot(page, '19-focus-details-sheet')
     await sheet.getByRole('button', { name: /^Model/ }).click()
     await expect(sheet.getByRole('list', { name: 'Models' })).toBeVisible()

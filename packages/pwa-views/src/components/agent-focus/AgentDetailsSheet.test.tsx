@@ -71,6 +71,19 @@ beforeEach(() => {
 })
 
 describe('AgentDetailsSheet', () => {
+  it('is headed by the avatar, the name and the status, with a close button; the dialog keeps its title', async () => {
+    const { sheet, onClose } = show()
+    const header = within(sheet).getByTestId('agent-details')
+    expect(within(sheet).getByTestId('sheet-grab')).toContainElement(header)
+    expect(header).toHaveTextContent('han')
+    expect(within(header).getByTestId('agent-status-label')).toHaveTextContent('Running')
+    // Initials stand in for an agent without an avatar image.
+    expect(header.firstElementChild).toHaveTextContent(/^H/)
+    expect(within(sheet).getByRole('heading', { name: 'Details for han' }).className).toContain('sr-only')
+    await userEvent.setup().click(within(sheet).getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('has the status, the goal, and the four sections, in that order', () => {
     const { sheet } = show()
     expect(within(sheet).getByTestId('agent-status-label')).toBeInTheDocument()
@@ -102,7 +115,7 @@ describe('AgentDetailsSheet', () => {
     const { sheet } = show(busy)
     expect(within(sheet).getByTestId('agent-status-label')).toHaveTextContent('Background work')
     expect(within(sheet).getByTestId('agent-status-label')).toHaveAttribute('data-status', 'background')
-    expect(within(sheet).getByTestId('agent-details')).toHaveTextContent('2 background jobs running')
+    expect(within(sheet).getByTestId('agent-status-detail')).toHaveTextContent('2 background jobs running')
   })
 
   it('says Waiting on you while the page is showing a question', () => {

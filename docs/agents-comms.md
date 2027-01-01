@@ -128,11 +128,32 @@ keys). Existing bots are
 re-pointed at the new address at the next button sync (control-plane start and
 every five minutes).
 
+Opened from Telegram, and only then, the console loads Telegram's Mini App
+script (`https://telegram.org/js/telegram-web-app.js`, fetched by the
+operator's device, not by the cluster) and uses it for four things: it tells
+Telegram the page is ready, asks for the full height, turns off Telegram's
+"swipe down to collapse" for the page (Telegram 7.7 and later; the Mini App's
+header can still be swiped), and gives a light haptic tap when a sheet opens
+or closes and when a button or terminal key acts (Telegram 6.1 and later).
+The console sends Telegram nothing and reads nothing about the user from it.
+If the script cannot be loaded, or Telegram is older, the console works as
+before.
+
+The details and Actions panels are bottom sheets that follow the finger: drag
+the handle or the header down to close one (past about a third of its height,
+or with a flick), or use the close button, the area above the sheet, or
+Escape. **Actions** also opens by pulling the button up. Inside Telegram the
+sheets follow the finger only once Telegram's own swipe has been turned off;
+on an older Telegram they open and close by tapping. In a browser they always
+follow the finger.
+
 The button is only a link. Sign-in is the console's normal API-key sign-in, once
 per device; permissions and security history are unchanged. On a phone, the
 console opened inside Telegram, sign-in worked there, and the session survived
 closing and reopening it. Telegram's desktop and web clients, and how long the
-session lasts beyond one reopen, have not been checked.
+session lasts beyond one reopen, have not been checked. The sheet gestures and
+haptics were checked in a phone-sized browser and against a stand-in for
+Telegram's script, not inside Telegram itself.
 
 Requirements:
 

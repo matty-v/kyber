@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { ChevronRight, Lock, PanelsTopLeft, type LucideIcon } from 'lucide-react'
+import { AgentAvatar } from '../AgentAvatar'
 import { Button } from '../Button'
 import { ModelPicker, agentModelLabel, type ModelCatalogState } from '../ModelSheet'
 import { permissionModeChangeNote, permissionModeLabel, permissionModeOffered, permissionModeRestarts, useSetAgentPermissionMode } from '../PermissionMode'
@@ -10,6 +11,7 @@ import { useActivityClock } from '../../hooks/useActivityClock'
 import { useAgentSkills } from '../../hooks/useAPI'
 import { useEffortOptions, useSetAgentEffort } from '../../hooks/useReasoningEffort'
 import { agentStatus } from '../../lib/agentStatus'
+import { hapticSelection } from '../../lib/telegram'
 import { agentContract } from '../../lib/runtime-contract'
 import type { Agent, AgentSkill } from '../../lib/types'
 
@@ -104,7 +106,7 @@ function Options({ label, options, current, candidate, disabled, onPick }: {
           role="radio"
           aria-checked={option.value === selected}
           disabled={disabled || option.unavailable}
-          onClick={() => onPick(option.value)}
+          onClick={() => { if (option.value !== selected) hapticSelection(); onPick(option.value) }}
           className={`flex min-h-[46px] w-full items-center gap-2.5 border-b border-border-subtle pl-2.5 text-left text-sm text-text-primary transition-colors last:border-b-0 active:bg-surface-overlay disabled:cursor-default disabled:opacity-60 ${FOCUS}`}
         >
           <span aria-hidden className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border-2 ${option.value === selected ? 'border-accent' : 'border-border-strong'}`}>
@@ -300,14 +302,23 @@ export function AgentDetailsSheet({ open, agent, waitingOnOperator = false, canS
   const effortNote = agent.effortPending ? (['Stopped', 'Failed', 'NeedsAuth'].includes(agent.phase) ? ' · Applies on next start' : ' · Pending restart') : ''
 
   return (
-    <Sheet open={open} title={`Details for ${agent.id}`} onClose={onClose} locked={applyingModel || busy}>
-      <div data-testid="agent-details" className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <AgentStatusLabel status={status} className="text-sm" />
-        {status.detail && <span className="text-xs text-text-muted">{status.detail}</span>}
-      </div>
+    <Sheet
+      open={open}
+      title={`Details for ${agent.id}`}
+      onClose={onClose}
+      locked={applyingModel || busy}
+      header={
+        <div data-testid="agent-details" className="flex min-w-0 items-center gap-3">
+          <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} size="md" />
+          <span className="min-w-0 flex-1 truncate text-[17px] font-bold leading-6 text-text-primary">{agent.id}</span>
+          <AgentStatusLabel status={status} className="shrink-0 text-xs" />
+        </div>
+      }
+    >
+      {status.detail && <p data-testid="agent-status-detail" className="mb-3 text-xs text-text-muted">{status.detail}</p>}
       <p
         data-testid="agent-goal-full"
-        className={`mt-3 select-text whitespace-pre-wrap rounded-xl border bg-linear-to-r px-3 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] ${agentStatusTint(status.id)} ${goal ? 'text-text-primary' : 'text-text-muted'}`}
+        className={`select-text whitespace-pre-wrap rounded-xl border bg-linear-to-r px-3 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] ${agentStatusTint(status.id)} ${goal ? 'text-text-primary' : 'text-text-muted'}`}
       >
         {goal || 'No current goal'}
       </p>

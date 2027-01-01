@@ -8,6 +8,7 @@ import {
   TooltipProvider,
   Toaster,
   enableMocks,
+  initTelegram,
 } from '@matty-v/kyber-pwa-views'
 // ./index.css is the single Tailwind v4 entry — it @imports
 // @matty-v/kyber-pwa-views/styles.css internally so Tailwind processes the
@@ -68,6 +69,9 @@ if (import.meta.env.VITE_ENABLE_MOCKS === '1') {
 
 // Decided once, before the first render (see ./chromeless).
 const chromeless = bootChromeless()
+// Opened from Telegram: load Telegram's Mini App script and tell Telegram the
+// app is ready. Nothing is loaded for any other tab.
+if (chromeless) initTelegram()
 
 void enableMocks().then(() => {
   createRoot(rootEl).render(

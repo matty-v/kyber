@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Button } from './Button'
 import { Sheet } from './Sheet'
+import { hapticSelection } from '../lib/telegram'
 import { isOpenRouterInference, validCodexOpenRouterModel } from '../lib/openrouter-inference'
 import type { Agent, AgentModelsResponse, AvailableModel } from '../lib/types'
 
@@ -177,7 +178,7 @@ export function ModelPicker({ agent, catalog, applying, onApply, onCancel }: Omi
                     type="button"
                     disabled={isCurrent}
                     aria-current={isCurrent ? 'true' : undefined}
-                    onClick={() => setCandidate(m.id)}
+                    onClick={() => { hapticSelection(); setCandidate(m.id) }}
                     className={`${row} ${isCurrent ? 'cursor-default border-accent bg-accent/10' : 'border-border-default bg-surface-overlay hover:bg-border-default'}`}
                   >
                     <span className="min-w-0 flex-1">

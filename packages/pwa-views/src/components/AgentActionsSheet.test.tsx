@@ -13,6 +13,9 @@ vi.mock('../hooks/useSessionInput', () => ({
 import { AgentActionsSheet } from './AgentActionsSheet'
 import type { Agent, AgentPhase, RuntimeFeatureAvailability } from '../lib/types'
 
+// The sheet's own buttons, without the header's close button (Sheet.test.tsx covers that).
+const rowsOf = (sheet: HTMLElement) => within(sheet).queryAllByRole('button').filter((b) => b.dataset.testid !== 'sheet-close')
+
 const contract = (flow: string) => ({
   id: 'claude-code', name: 'Claude Code', contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only',
   features: [], authModes: [{ id: flow === 'api-key' ? 'api-key' : 'oauth', name: 'Sign-in', flow }],
@@ -38,7 +41,7 @@ function show(agent: Partial<Agent> = {}) {
   const handlers = { onClose: vi.fn(), onAction: vi.fn() }
   render(<AgentActionsSheet open agent={{ ...base, ...agent } as Agent} {...handlers} />)
   const sheet = screen.getByRole('dialog', { name: 'Actions for han' })
-  const rows = () => within(sheet).queryAllByRole('button').map((b) => b.textContent)
+  const rows = () => rowsOf(sheet).map((b) => b.textContent)
   return { ...handlers, sheet, rows }
 }
 
@@ -50,14 +53,14 @@ describe('AgentActionsSheet', () => {
     expect(restartPod.className).toContain('text-danger')
     expect(restartPod.closest('ul')?.className).toContain('border-t')
     expect(restartPod.closest('ul')).not.toBe(within(sheet).getByRole('button', { name: 'Restart session' }).closest('ul'))
-    for (const b of within(sheet).getAllByRole('button')) expect(b.className).toContain('min-h-[48px]')
+    for (const b of rowsOf(sheet)) expect(b.className).toContain('min-h-[48px]')
     // Every row acts, and all carry an icon. The screens about the agent
     // (Secrets, the full console) are in its details, not here.
-    const kinds = Object.fromEntries(within(sheet).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('data-kind')]))
+    const kinds = Object.fromEntries(rowsOf(sheet).map((b) => [b.textContent, b.getAttribute('data-kind')]))
     expect(kinds).toEqual({ 'Restart session': 'action', 'Restart pod': 'action', 'Sign in again': 'action' })
     expect(within(sheet).queryByRole('button', { name: 'Secrets' })).not.toBeInTheDocument()
     expect(within(sheet).queryByRole('button', { name: /Full console/ })).not.toBeInTheDocument()
-    for (const b of within(sheet).getAllByRole('button')) expect(b.querySelector('svg')).not.toBeNull()
+    for (const b of rowsOf(sheet)) expect(b.querySelector('svg')).not.toBeNull()
   })
 
   it.each<[AgentPhase, string[]]>([
@@ -139,7 +142,7 @@ describe('AgentActionsSheet', () => {
       const handlers = { onClose: vi.fn(), onAction: vi.fn(), onInterrupt: vi.fn() }
       render(<AgentActionsSheet open agent={{ ...base, runtimeCapabilities: sessionInput, ...agent } as Agent} {...handlers} />)
       const sheet = screen.getByRole('dialog', { name: 'Actions for han' })
-      const rows = () => within(sheet).getAllByRole('button').map((b) => b.textContent)
+      const rows = () => rowsOf(sheet).map((b) => b.textContent)
       return { ...handlers, sheet, rows }
     }
 
@@ -190,7 +193,7 @@ describe('AgentActionsSheet', () => {
       expect(section.contains(restartPod)).toBe(false)
       expect(section.contains(signIn)).toBe(false)
       // The rows are what they were.
-      const rows = within(sheet).getAllByRole('button').filter((b) => !keys.contains(b)).map((b) => b.textContent)
+      const rows = rowsOf(sheet).filter((b) => !keys.contains(b)).map((b) => b.textContent)
       expect(rows).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
     })
 
