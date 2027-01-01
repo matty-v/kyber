@@ -104,6 +104,16 @@ describe('AgentStatusCard', () => {
   })
 })
 
+describe('the status word on the card', () => {
+  it('is not shown: the card says the status by colour and motion, and keeps the word for screen readers', () => {
+    const { card } = show({ id: 'waiting', label: 'Waiting on you' })
+    const label = within(card).getByTestId('agent-status-label')
+    expect(within(label).getByText('Waiting on you').className).toContain('sr-only')
+    // The model is never cut short to make room.
+    expect(within(card).getByTestId('agent-status-model').className).not.toContain('truncate')
+  })
+})
+
 describe('AgentStatusLabel', () => {
   it('says "No activity report" in the warning colour for a running agent whose report cannot be trusted; a plain Running stays neutral', () => {
     const { card } = show({ id: 'running', label: 'No activity report', detail: 'No recent activity signal', warn: true })

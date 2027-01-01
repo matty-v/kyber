@@ -46,12 +46,14 @@ export function agentStatusTint(id: AgentStatusId): string {
 }
 
 /** The status word with its dot, in the status's colour. */
-export function AgentStatusLabel({ status, className = '' }: { status: AgentStatusView; className?: string }) {
+export function AgentStatusLabel({ status, className = '', dotOnly = false }: { status: AgentStatusView; className?: string; dotOnly?: boolean }) {
   const look = LOOK[status.id]
   return (
     <span data-testid="agent-status-label" data-status={status.id} data-warn={status.warn ? 'true' : undefined} className={`flex items-center gap-1.5 whitespace-nowrap font-semibold ${status.warn ? 'text-warn' : look.text} ${className}`}>
       <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full bg-current ${look.motion === 'pulse' ? 'motion-safe:animate-status-breathe-fast' : ''}`} />
-      {status.label}
+      {/* dotOnly: the card says the status by colour and motion; the word
+          stays for screen readers and is shown in the details sheet. */}
+      {dotOnly ? <span className="sr-only">{status.label}</span> : status.label}
     </span>
   )
 }
@@ -92,9 +94,11 @@ export function AgentStatusCard({
       <AgentAvatar name={agent.id} alias={agent.profile?.alias} avatarUrl={agent.profile?.avatarUrl} size="md" className={`relative ${dim}`} />
       <span className="relative min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-2">
-          <span className={`max-w-[60%] shrink-0 truncate text-[17px] font-bold leading-6 text-text-primary ${dim}`}>{agent.id}</span>
-          <span data-testid="agent-status-model" className="min-w-0 shrink truncate rounded-md border border-border-default px-1.5 text-[11px] leading-5 text-text-muted">{modelLabel}</span>
-          <AgentStatusLabel status={status} className="ml-auto shrink-0 text-xs" />
+          <span className={`min-w-[3ch] truncate text-[17px] font-bold leading-6 text-text-primary ${dim}`}>{agent.id}</span>
+          {/* The model is always readable in full: on a narrow card the name
+              gives way, never the model. */}
+          <span data-testid="agent-status-model" className="shrink-0 whitespace-nowrap rounded-md border border-border-default px-1.5 text-xs leading-5 text-text-secondary">{modelLabel}</span>
+          <AgentStatusLabel status={status} dotOnly className="ml-auto shrink-0 text-xs" />
         </span>
         <span
           data-testid="agent-goal"
