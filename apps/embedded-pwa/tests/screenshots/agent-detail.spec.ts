@@ -190,8 +190,9 @@ test('model sheet from the header chip', async ({ page }) => {
   await shot(page, '16-model-sheet')
 })
 
-// The focused phone screen (agents/:name below `sm`): header with state pill
-// and model chip, the live terminal at a fixed height, one Actions button.
+// The focused phone screen (agents/:name below `sm`): the status card (who,
+// model, status, goal; it opens the agent details), the live terminal at a
+// fixed height, one Actions button.
 // Pinned to 390x844 in both projects so the pair of PNGs is the same screen;
 // phone-or-not is decided once per mount, hence the reload after resizing.
 test.describe('focused phone screen (390x844)', () => {
@@ -207,8 +208,11 @@ test.describe('focused phone screen (390x844)', () => {
 
   test('focused screen', async ({ page }) => {
     await openFocused(page)
-    await expect(page.getByTestId('model-chip')).toBeVisible()
+    await expect(page.getByTestId('agent-status-card')).toBeVisible()
+    await expect(page.getByTestId('model-chip')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Actions', exact: true })).toBeVisible()
+    // Nothing is wider than the phone.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await expect(page.getByRole('navigation', { name: 'Section pages' })).toHaveCount(0)
     await page.waitForTimeout(800) // let the terminal attach and paint
     await shot(page, '17-focus')
@@ -222,15 +226,19 @@ test.describe('focused phone screen (390x844)', () => {
     await shot(page, '18-focus-actions-sheet')
   })
 
-  test('focused screen - model sheet and confirm step', async ({ page }) => {
+  test('focused screen - agent details, model picker in place and confirm step', async ({ page }) => {
     await openFocused(page)
-    await page.getByTestId('model-chip').click()
-    const sheet = page.getByRole('dialog', { name: `Model for ${AGENT}` })
+    await page.getByTestId('agent-status-card').click()
+    const sheet = page.getByRole('dialog', { name: `Details for ${AGENT}` })
     await expect(sheet).toBeVisible()
     await page.waitForTimeout(200)
-    await shot(page, '19-focus-model-sheet')
+    await shot(page, '19-focus-details-sheet')
+    await sheet.getByRole('button', { name: /^Model/ }).click()
+    await expect(sheet.getByRole('list', { name: 'Models' })).toBeVisible()
+    await page.waitForTimeout(250)
+    await shot(page, '19b-focus-details-model')
     // The first model that is not the running one, if the mock catalog has one.
-    const other = sheet.getByRole('listitem').getByRole('button', { disabled: false }).first()
+    const other = sheet.getByRole('list', { name: 'Models' }).getByRole('button', { disabled: false }).first()
     if (await other.isVisible().catch(() => false)) {
       await other.click()
       await expect(sheet.getByRole('button', { name: 'Switch' })).toBeVisible()

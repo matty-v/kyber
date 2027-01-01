@@ -55,6 +55,7 @@ import { RestoreStatusCard } from '../components/RestoreStatusCard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ModelSheet, agentModelLabel } from '../components/ModelSheet'
 import { AgentActionsSheet } from '../components/AgentActionsSheet'
+import { AgentDetailsSheet } from '../components/agent-focus/AgentDetailsSheet'
 import { AgentFocusScreen, focusTerminalHeight } from '../components/agent-focus/AgentFocusScreen'
 import { ModelChip } from '../components/agent-focus/ModelChip'
 import { agentActionConfirmMessage } from '../lib/agentMessages'
@@ -129,7 +130,7 @@ const ACTION_DIALOG: Record<ActionKind, 'confirm' | 'form'> = {
   'set-resources': 'form',
 }
 
-type AgentSection = 'overview' | 'activity' | 'shell' | 'jobs' | 'webhooks' | 'general' | 'comms' | 'secrets' | 'a2a'
+type AgentSection = 'overview' | 'activity' | 'shell' | 'jobs' | 'webhooks' | 'general' | 'comms' | 'secrets' | 'skills' | 'a2a'
 
 function cpuAsCores(value: string): number {
   return value.endsWith('m') ? Number(value.slice(0, -1)) / 1000 : Number(value)
@@ -155,6 +156,7 @@ const agentNavigation: LocalNavigationGroup<AgentSection>[] = [
     { id: 'general', label: 'General', description: 'Identity and runtime' },
     { id: 'comms', label: 'Comms', description: 'Connected channels' },
     { id: 'secrets', label: 'Secrets', description: 'Injected credentials' },
+    { id: 'skills', label: 'Skills', description: 'What the agent can do' },
     { id: 'a2a', label: 'A2A', description: 'Published capabilities' },
   ] },
 ]
@@ -607,7 +609,10 @@ export function AgentDetail() {
   const phone = usePhoneLayout()
   const chromeless = useChromeless()
   const focused = phone && !section
-  const [actionsOpen, setActionsOpen] = useState(false)
+  // The phone screen's two sheets: what the agent is (details, from the status
+  // card) and what can be done to it (actions). One state, so only one is
+  // ever open.
+  const [sheet, setSheet] = useState<'details' | 'actions' | null>(null)
   // The last answer that went through, shown briefly. Display only: a new
   // object per answer so the same answer twice restarts the timer.
   const [answered, setAnswered] = useState<{ summary: string } | null>(null)
@@ -642,7 +647,7 @@ export function AgentDetail() {
   const [profileDescription, setProfileDescription] = useState('')
   const canSelectModel = agent ? supportsModelSelection(agentContract(agent)) : false
   const endpointModel = Boolean(agent?.inference)
-  const agentModels = useAgentModels(name, pending === 'set-model' && canSelectModel && !endpointModel)
+  const agentModels = useAgentModels(name, (pending === 'set-model' || (focused && sheet === 'details')) && canSelectModel && !endpointModel)
   const resourceOptions = useAgentResourceOptions(name, pending === 'set-resources')
 
   useEffect(() => {
@@ -666,7 +671,7 @@ export function AgentDetail() {
   useEffect(() => {
     authScope.current++
     setPending(null)
-    setActionsOpen(false)
+    setSheet(null)
     setAnswered(null)
     setReauthVerifier('')
     setReauthState('')
@@ -874,6 +879,8 @@ export function AgentDetail() {
   const setMessageText = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }))
 
   const signIn = agentSignInEntry(agent)
+  // The full console's header chip. The phone screen has none: its status
+  // card carries the model, and switching lives in the agent details.
   const modelChip = canSelectModel ? (
     <ModelChip label={agentModelLabel(agent, agentModels.data?.models)} onClick={() => setPending('set-model')} />
   ) : null
@@ -1015,7 +1022,8 @@ export function AgentDetail() {
     <AgentFocusScreen
       agent={agent}
       onBack={chromeless ? undefined : () => navigate(prefixed('/agents'))}
-      modelChip={modelChip}
+      modelLabel={agentModelLabel(agent, agentModels.data?.models)}
+      onOpenDetails={() => setSheet('details')}
       notices={blockers}
       waitingOnOperator={waitingOnOperator}
       terminal={
@@ -1041,7 +1049,7 @@ export function AgentDetail() {
           onSent={(summary) => setAnswered({ summary })}
           onShowingChange={setWaitingOnOperator}
           headerAction={
-            <Button variant="ghost" size="sm" aria-label="Actions" disabled={isActing || pending !== null} onClick={() => setActionsOpen(true)}>
+            <Button variant="ghost" size="sm" aria-label="Actions" disabled={isActing || pending !== null} onClick={() => setSheet('actions')}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           }
@@ -1058,7 +1066,7 @@ export function AgentDetail() {
                 size="lg"
                 className="w-full border border-border-default"
                 disabled={isActing || pending !== null}
-                onClick={() => setActionsOpen(true)}
+                onClick={() => setSheet('actions')}
               >
                 Actions
               </Button>
@@ -1333,14 +1341,14 @@ export function AgentDetail() {
               <p className="mt-1 text-sm text-text-muted">Control the capabilities this agent publishes for agent-to-agent discovery.</p>
             </div>
             <PublicCapabilitiesEditor agent={agent} />
-            <SkillsTab agentName={name} hasIdentityRepo={Boolean(agent.identityRepo)} />
           </div>
         )}
+        {activeSection === 'skills' && <SkillsTab agentName={name} hasIdentityRepo={Boolean(agent.identityRepo)} />}
         {activeSection === 'shell' && <ShellTab agentName={name} />}
       </LocalNavigation>
       )}
 
-      {/* One model picker for the header chip and General → Runtime → Model.
+      {/* One model picker for the console's header chip and General → Runtime → Model.
           Mounted per opening, so each opening starts from the current model. */}
       {pending === 'set-model' && canSelectModel && (
         <ModelSheet
@@ -1357,13 +1365,29 @@ export function AgentDetail() {
           two never stack. */}
       {focused && (
         <AgentActionsSheet
-          open={actionsOpen}
+          open={sheet === 'actions'}
           agent={agent}
-          onClose={() => setActionsOpen(false)}
-          onAction={(kind) => { setActionsOpen(false); setPending(kind) }}
-          onInterrupt={() => { setActionsOpen(false); void interruptTurn() }}
-          onOpenSecrets={() => { setActionsOpen(false); navigate(prefixed(`/agents/${name}/secrets`)) }}
-          onOpenConsole={() => { setActionsOpen(false); navigate(prefixed(`/agents/${name}/overview`)) }}
+          onClose={() => setSheet(null)}
+          onAction={(kind) => { setSheet(null); setPending(kind) }}
+          onInterrupt={() => { setSheet(null); void interruptTurn() }}
+        />
+      )}
+
+      {/* The phone screen's agent details, opened from the status card.
+          Mounted per opening: its settings start closed, and its queries
+          (skills, effort options) run only while it is open. */}
+      {focused && sheet === 'details' && (
+        <AgentDetailsSheet
+          open
+          agent={agent}
+          waitingOnOperator={waitingOnOperator}
+          canSelectModel={canSelectModel}
+          catalog={agentModels}
+          applyingModel={setAgentModel.isPending}
+          onApplyModel={applyModel}
+          onClose={() => setSheet(null)}
+          onOpenSecrets={() => { setSheet(null); navigate(prefixed(`/agents/${name}/secrets`)) }}
+          onOpenConsole={() => { setSheet(null); navigate(prefixed(`/agents/${name}/overview`)) }}
         />
       )}
 

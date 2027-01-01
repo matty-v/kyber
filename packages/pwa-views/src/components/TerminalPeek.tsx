@@ -24,7 +24,11 @@ function TerminalPeekFrame({
   heightClassName: string
   /** A fixed height in pixels; overrides `heightClassName`. */
   heightPx?: number
-  /** No card around the terminal: the phone screen gives it the full width. */
+  /**
+   * No card around the terminal: the phone screen gives it the full width.
+   * The goal line and the terminal's search and copy buttons are left out
+   * too: the goal is on that screen's status card.
+   */
   bare?: boolean
   goal?: AgentGoalStatus
 }) {
@@ -32,9 +36,9 @@ function TerminalPeekFrame({
 
   const body = (
     <>
-      <AgentGoalLine goal={goal} className="mb-2" />
+      {!bare && <AgentGoalLine goal={goal} className="mb-2" />}
       {visible ? (
-        <ExecTerminal key={name} kind="agent" name={name} mode="attach" heightClassName={heightClassName} heightPx={heightPx} />
+        <ExecTerminal key={name} kind="agent" name={name} mode="attach" heightClassName={heightClassName} heightPx={heightPx} hideTools={bare} />
       ) : (
         <div
           style={heightPx ? { height: heightPx } : undefined}
@@ -113,7 +117,7 @@ export function AgentTerminalPeek({
   if (!agentName || !hasPod) {
     return (
       <Card>
-        <AgentGoalLine goal={goal} className="mb-2" />
+        {!bare && <AgentGoalLine goal={goal} className="mb-2" />}
         <EmptyState title="Terminal unavailable" description="The live terminal appears while this agent has a running pod." />
       </Card>
     )

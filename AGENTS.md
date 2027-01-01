@@ -1123,6 +1123,13 @@ administrator compatibility reader. See `docs/operator/operator-credentials.md`.
    so jsdom tests see the desktop page unless they stub it. The phone
    terminal's height is measured once at mount: an attach resizes the agent's
    real tmux window, so never make it follow the layout.
+   The phone screen's top is one `AgentStatusCard`; its status comes only from
+   `agentStatus()` (`lib/agentStatus.ts`), never from a second mapping. The
+   card opens `AgentDetailsSheet` (what the agent IS: goal, settings,
+   properties, skills, Secrets, Full console); `AgentActionsSheet` holds only
+   what ACTS on it. One page state picks the open sheet, so they never stack.
+   Changing the card's or the dock's height means recounting `RESERVED_BARE` /
+   `RESERVED_WITH_SHELL` in `AgentFocusScreen.tsx`.
 5. `from=telegram` is read once at boot by `apps/embedded-pwa/src/chromeless.ts`
    into `sessionStorage` and passed down as `App`/`Layout`'s `chromeless` prop
    (pages read `useChromeless()`; `Layout` applies it only on `agents/:name` pages so other pages keep their navigation); in-app navigation drops the parameter, so

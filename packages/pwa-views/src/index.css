@@ -124,6 +124,47 @@ body,
   animation: kyber-fade-in 200ms ease-out;
 }
 
+/* Ambient motion of the agent status card (components/agent-focus/
+   AgentStatusCard.tsx): one overlay inside the card, animated on transform or
+   opacity only. Drift is a soft light crossing the card (working; faster
+   while starting); breathe is a tint or an edge fading in and out (background
+   work; faster for "waiting on you"). The card applies them under
+   `motion-safe:` and the media query below stops them as well. */
+@keyframes kyber-status-drift {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes kyber-status-breathe {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@utility animate-status-drift {
+  animation: kyber-status-drift 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@utility animate-status-drift-fast {
+  animation: kyber-status-drift 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@utility animate-status-breathe {
+  animation: kyber-status-breathe 4.2s ease-in-out infinite;
+}
+
+@utility animate-status-breathe-fast {
+  animation: kyber-status-breathe 1.7s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,

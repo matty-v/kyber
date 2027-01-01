@@ -73,7 +73,7 @@ const RUNTIME_LABEL: Record<string, string> = {
   hermes: 'Hermes',
 }
 
-function SourceBadge({ skill }: { skill: AgentSkill }) {
+export function SourceBadge({ skill }: { skill: AgentSkill }) {
   const label =
     skill.source === 'vendor' && skill.sourcePackage
       ? `${SOURCE_LABEL.vendor} · ${skill.sourcePackage}`
@@ -90,7 +90,7 @@ function SourceBadge({ skill }: { skill: AgentSkill }) {
 
 /** True when any issue means the skill does not work, as opposed to merely
  *  being imperfect. Drives the row's icon and the summary counts. */
-function isBroken(issues: AgentSkillIssue[]): boolean {
+export function isBroken(issues: AgentSkillIssue[]): boolean {
   return issues.some((i) => i.severity === 'error')
 }
 

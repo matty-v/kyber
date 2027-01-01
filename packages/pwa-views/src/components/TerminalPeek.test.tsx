@@ -4,8 +4,8 @@ import { render, screen } from '@testing-library/react'
 import type { Agent } from '../lib/types'
 
 vi.mock('./ExecTerminal', () => ({
-  ExecTerminal: ({ name, mode, heightPx, heightClassName }: { name: string; mode?: string; heightPx?: number; heightClassName?: string }) => (
-    <div data-testid="exec" data-name={name} data-mode={mode} data-height-px={heightPx === undefined ? '' : String(heightPx)} data-height-class={heightClassName} />
+  ExecTerminal: ({ name, mode, heightPx, heightClassName, hideTools }: { name: string; mode?: string; heightPx?: number; heightClassName?: string; hideTools?: boolean }) => (
+    <div data-testid="exec" data-name={name} data-mode={mode} data-height-px={heightPx === undefined ? '' : String(heightPx)} data-height-class={heightClassName} data-hide-tools={String(Boolean(hideTools))} />
   ),
 }))
 vi.mock('../hooks/usePageVisible', () => ({ usePageVisible: () => true }))
@@ -64,6 +64,8 @@ describe('TerminalPeek', () => {
     render(<AgentTerminalPeek agentName="alice" hasPod />)
     expect(screen.getByTestId('exec')).toHaveAttribute('data-height-px', '')
     expect(screen.getByTestId('exec')).toHaveAttribute('data-height-class', 'h-56 sm:h-80')
+    // The desktop peek keeps the terminal's search and copy buttons.
+    expect(screen.getByTestId('exec')).toHaveAttribute('data-hide-tools', 'false')
     expect(screen.queryByTestId('terminal-frame')).not.toBeInTheDocument()
   })
 
@@ -76,6 +78,17 @@ describe('TerminalPeek', () => {
     // No card and no label around it: the terminal gets the full width.
     expect(screen.queryByText(/terminal peek/i)).not.toBeInTheDocument()
     expect(exec.closest('.kyber-card')).toBeNull()
+    expect(exec).toHaveAttribute('data-hide-tools', 'true')
+  })
+
+  it('leaves the goal line to the phone screen\'s status card', () => {
+    const goal = { summary: 'Ship the status card', source: 'agent' as const, acceptedAt: '2026-09-16T12:00:00Z', updatedAt: '2026-09-16T12:00:01Z' }
+    const { unmount } = render(<AgentTerminalPeek agentName="alice" hasPod heightPx={512} bare goal={goal} />)
+    expect(screen.queryByText('Ship the status card')).not.toBeInTheDocument()
+    unmount()
+    render(<AgentTerminalPeek agentName="alice" hasPod={false} bare goal={goal} />)
+    expect(screen.getByText('Terminal unavailable')).toBeInTheDocument()
+    expect(screen.queryByText('Ship the status card')).not.toBeInTheDocument()
   })
 
   it('renders a clear unavailable state without an agent name', () => {
