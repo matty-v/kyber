@@ -417,6 +417,7 @@ describe('AgentDetail executeAction — NeedsAuth Restart pod (kyber#26)', () =>
       'GeneralIdentity and runtime',
       'CommsConnected channels',
       'SecretsInjected credentials',
+      'SkillsWhat the agent can do',
       'A2APublished capabilities',
     ])
     expect(screen.queryByRole('tab')).not.toBeInTheDocument()

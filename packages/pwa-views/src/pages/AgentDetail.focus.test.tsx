@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The phone agent screen: agents/:name below `sm` is one focused screen (who,
-// live terminal, one Actions button, or the question being asked), and every
+// The phone agent screen: agents/:name below `sm` is one focused screen (the
+// status card, which opens the agent's details, the live terminal, one
+// Actions button, or the question being asked), and every
 // section route is the full console. These mount the real page with a phone
 // `matchMedia`; without one (every other page test) the page is unchanged.
 
@@ -112,6 +113,9 @@ import { ChromelessContext } from '../lib/chromeless'
 import { focusTerminalHeight } from '../components/agent-focus/AgentFocusScreen'
 import { recordActivityReceipt } from '../lib/activity'
 
+// The sheet's own buttons, without the header's close button (Sheet.test.tsx covers that).
+const rowsOf = (sheet: HTMLElement) => within(sheet).queryAllByRole('button').filter((b) => b.dataset.testid !== 'sheet-close')
+
 if (typeof Element !== 'undefined') {
   if (typeof Element.prototype.scrollIntoView !== 'function') Element.prototype.scrollIntoView = function () {}
   if (typeof Element.prototype.hasPointerCapture !== 'function') Element.prototype.hasPointerCapture = function () { return false }
@@ -174,6 +178,8 @@ function Page({ url, chromeless = false }: { url: string; chromeless?: boolean }
 }
 
 const focus = () => screen.getByTestId('agent-focus')
+const statusCard = () => within(focus()).getByTestId('agent-status-card')
+const statusLabel = () => within(statusCard()).getByTestId('agent-status-label')
 const actionsButton = () => screen.getByRole('button', { name: 'Actions' })
 const location = () => screen.getByTestId('location').textContent
 
@@ -200,12 +206,19 @@ afterEach(() => {
 })
 
 describe('phone agent screen', () => {
-  it('shows the header, the model chip, the terminal and one Actions button, and none of the console', () => {
+  it('shows the status card, the terminal and one Actions button, and none of the console', () => {
     render(<Page url="/agents/lando" />)
     const screenEl = focus()
     expect(within(screenEl).getByRole('heading', { level: 1, name: 'lando' })).toBeInTheDocument()
     expect(within(screenEl).getByRole('button', { name: 'Back to agents' })).toBeInTheDocument()
-    expect(within(screenEl).getByTestId('model-chip')).toHaveTextContent('claude-fable-5-2')
+    // One card carries who it is, the model, the status and the goal; the
+    // separate model chip and state pill are gone.
+    const card = statusCard()
+    expect(within(card).getByText('lando')).toBeInTheDocument()
+    expect(within(card).getByTestId('agent-status-model')).toHaveTextContent('claude-fable-5-2')
+    expect(within(card).getByTestId('agent-goal')).toHaveTextContent('No current goal')
+    expect(within(screenEl).queryByTestId('model-chip')).not.toBeInTheDocument()
+    expect(within(screenEl).queryByTestId('agent-activity-badge')).not.toBeInTheDocument()
     const peek = within(screenEl).getByTestId('agent-terminal-peek')
     expect(peek).toHaveAttribute('data-agent-name', 'lando')
     expect(peek).toHaveAttribute('data-has-pod', 'true')
@@ -222,19 +235,27 @@ describe('phone agent screen', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('names the agent\'s state in the pill: what it is doing, or its phase when it is not running', () => {
+  it('names the agent\'s state on the card: what it is doing, or its phase when it is not running', () => {
     const now = Date.now()
     const work = { state: 'working', needsInput: true, serverTime: new Date(now).toISOString(), observedAt: new Date(now).toISOString(), expiresAt: new Date(now + 60000).toISOString(), foregroundCount: 1, backgroundCount: 0 }
     const [waiting] = recordActivityReceipt([{ ...running, activity: { work } } as Agent])
     useAgentReturns(waiting)
     const { unmount } = render(<Page url="/agents/lando" />)
-    expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you')
+    expect(statusLabel()).toHaveTextContent('Waiting on you')
+    expect(statusCard()).toHaveAttribute('data-status', 'waiting')
     unmount()
 
     useAgentReturns({ ...running, phase: 'Stopped', status: {} as Agent['status'] })
     render(<Page url="/agents/lando" />)
-    expect(within(focus()).queryByTestId('agent-activity-badge')).not.toBeInTheDocument()
-    expect(within(focus()).getByText('Stopped')).toBeInTheDocument()
+    expect(statusLabel()).toHaveTextContent('Stopped')
+    expect(statusCard()).toHaveAttribute('data-status', 'stopped')
+  })
+
+  it('puts the goal on the card, not over the terminal', () => {
+    useAgentReturns({ ...running, goal: { summary: 'Ship the status card', source: 'agent', acceptedAt: '2026-12-31T10:00:00Z', updatedAt: '2026-12-31T10:00:00Z' } })
+    render(<Page url="/agents/lando" />)
+    expect(within(focus()).getAllByTestId('agent-goal')).toHaveLength(1)
+    expect(within(statusCard()).getByTestId('agent-goal')).toHaveTextContent('Ship the status card')
   })
 
   it('gives the terminal a height measured once at mount', () => {
@@ -414,9 +435,13 @@ describe('phone agent screen — the message box', () => {
   })
 
   it('reserves room for the box so it does not cover the terminal\'s last lines', () => {
-    // 844 px with the app shell: 390 reserved before the box, 52 for the box.
-    expect(focusTerminalHeight(844, false)).toBe(844 - 390 - 52)
-    expect(focusTerminalHeight(844, true)).toBe(844 - 262 - 52)
+    // 844 px with the app shell: 368 reserved before the box, 52 for the box.
+    expect(focusTerminalHeight(844, false)).toBe(844 - 368 - 52)
+    // Opened from Telegram: the status card (66), the terminal's short status
+    // row (31), the Actions button in its dock (60), two gaps (32), the page
+    // padding (48) and 3 px of slack.
+    expect(focusTerminalHeight(844, true)).toBe(844 - 240 - 52)
+    expect(66 + 31 + 60 + 32 + 48 + 3).toBe(240)
   })
 })
 
@@ -427,7 +452,7 @@ describe('phone agent screen — interrupt', () => {
     render(<Page url="/agents/lando" />)
     await user.click(actionsButton())
     const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
-    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+    expect(rowsOf(sheet).map((b) => b.textContent)).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Restart pod'])
     await user.click(within(sheet).getByRole('button', { name: 'Interrupt' }))
     expect(input.interrupts).toHaveLength(1)
     expect(input.interrupts[0].agent).toBe('lando')
@@ -488,7 +513,8 @@ describe('phone agent screen — a blocked agent', () => {
     const peek = within(screenEl).getByTestId('agent-terminal-peek')
     expect(peek).toHaveAttribute('data-has-pod', 'false')
     expect(card.compareDocumentPosition(peek) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(screenEl).getByText('NeedsAuth')).toBeInTheDocument()
+    expect(statusLabel()).toHaveTextContent('Needs sign-in')
+    expect(statusCard()).toHaveAttribute('data-status', 'signin')
     expect(actionsButton()).toBeInTheDocument()
   })
 
@@ -505,24 +531,61 @@ describe('phone agent screen — a blocked agent', () => {
 })
 
 describe('phone agent screen — sheets', () => {
-  it('opens the model sheet from the chip and switches through the confirm step', async () => {
+  it('opens the agent details from the card and switches the model there, through the confirm step', async () => {
     const user = userEvent.setup()
     agentModels.mockReturnValue({ data: { models: [
       { id: 'claude-fable-5-2', displayName: 'Fable 5.2', contextWindow: 1_000_000, contextWindowKnown: true },
       { id: 'claude-opus-5-6', displayName: 'Opus 5.6', contextWindow: 200_000, contextWindowKnown: true },
     ] }, isLoading: false, isError: false })
     render(<Page url="/agents/lando" />)
-    expect(screen.getByTestId('model-chip')).toHaveTextContent('Fable 5.2')
-    expect(agentModels).toHaveBeenLastCalledWith('lando', false)
-    await user.click(screen.getByTestId('model-chip'))
+    expect(within(statusCard()).getByTestId('agent-status-model')).toHaveTextContent('Fable 5.2')
+    // The catalog (a cached read) is asked for with the screen, so the card
+    // names the model as the details do.
     expect(agentModels).toHaveBeenLastCalledWith('lando', true)
-    const sheet = screen.getByRole('dialog', { name: 'Model for lando' })
-    expect(within(sheet).getByRole('button', { name: /Fable 5\.2/ })).toBeDisabled()
+    await user.click(statusCard())
+    const sheet = screen.getByRole('dialog', { name: 'Details for lando' })
+    await user.click(within(sheet).getByRole('button', { name: /^Model/ }))
+    expect(within(sheet).getByRole('button', { name: /Fable 5\.2.*running/ })).toBeDisabled()
     await user.click(within(sheet).getByRole('button', { name: /Opus 5\.6/ }))
     expect(within(sheet).getByText('Switch lando to Opus 5.6?')).toBeInTheDocument()
+    // In place: the details are still the only dialog.
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(setAgentModel.mutateAsync).not.toHaveBeenCalled()
     await user.click(within(sheet).getByRole('button', { name: 'Switch' }))
     expect(setAgentModel.mutateAsync).toHaveBeenCalledWith({ name: 'lando', model: 'claude-opus-5-6' })
+    await waitFor(() => expect(within(sheet).getByRole('button', { name: /^Model/ })).toHaveAttribute('aria-expanded', 'false'))
+    await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('shows the goal in full, the properties and the skills in the details', async () => {
+    const user = userEvent.setup()
+    const goal = 'Plan the status card and agent details, then mock up the new top area'
+    useAgentReturns({ ...running, goal: { summary: goal, source: 'agent', acceptedAt: '2026-12-31T10:00:00Z', updatedAt: '2026-12-31T10:00:00Z' } })
+    render(<Page url="/agents/lando" />)
+    await user.click(statusCard())
+    const sheet = screen.getByRole('dialog', { name: 'Details for lando' })
+    expect(within(sheet).getByTestId('agent-goal-full')).toHaveTextContent(goal)
+    expect(within(sheet).getByTestId('agent-status-label')).toHaveTextContent('Running')
+    expect(within(within(sheet).getByRole('region', { name: 'Properties' })).getByText('falcon')).toBeInTheDocument()
+    expect(within(within(sheet).getByRole('region', { name: 'Skills' })).getByText('This agent has not reported its skills yet.')).toBeInTheDocument()
+  })
+
+  it('never has the details and the actions open together', async () => {
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando" />)
+    await user.click(statusCard())
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByRole('dialog', { name: 'Details for lando' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await user.click(actionsButton())
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByRole('dialog', { name: 'Actions for lando' })).toBeInTheDocument()
+    // The card is behind the sheet; opening the details from it replaces the actions.
+    fireEvent.click(statusCard())
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Details for lando' })).toBeInTheDocument())
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 
   it('closes the Actions sheet before the confirm opens, then restarts the session and re-attaches the terminal', async () => {
@@ -531,7 +594,7 @@ describe('phone agent screen — sheets', () => {
     expect(terminal.mounts).toBe(1)
     await user.click(actionsButton())
     const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
-    expect(within(sheet).getAllByRole('button').map((b) => b.textContent)).toEqual(['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+    expect(rowsOf(sheet).map((b) => b.textContent)).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
     await user.click(within(sheet).getByRole('button', { name: 'Restart session' }))
     const dialogs = await screen.findAllByRole('dialog')
     expect(dialogs).toHaveLength(1)
@@ -568,19 +631,23 @@ describe('phone agent screen — sheets', () => {
     expect(restartAgent.mutateAsync).not.toHaveBeenCalled()
   })
 
-  it('opens Secrets and the full console from the sheet', async () => {
+  it('opens Secrets and the full console from the agent details, not from Actions', async () => {
     const user = userEvent.setup()
     const { unmount } = render(<Page url="/agents/lando" />)
     await user.click(actionsButton())
-    await user.click(screen.getByRole('button', { name: 'Secrets' }))
+    expect(within(screen.getByRole('dialog', { name: 'Actions for lando' })).queryByRole('button', { name: 'Secrets' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('dialog', { name: 'Actions for lando' })).queryByRole('button', { name: /Full console/ })).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(statusCard())
+    await user.click(within(screen.getByRole('dialog', { name: 'Details for lando' })).getByRole('button', { name: 'Secrets' }))
     expect(location()).toBe('/agents/lando/secrets')
     expect(screen.getByTestId('secrets-tab')).toBeInTheDocument()
     expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
     unmount()
 
     render(<Page url="/agents/lando" />)
-    await user.click(actionsButton())
-    await user.click(screen.getByRole('button', { name: /Full console/ }))
+    await user.click(statusCard())
+    await user.click(within(screen.getByRole('dialog', { name: 'Details for lando' })).getByRole('button', { name: 'Full console' }))
     expect(location()).toBe('/agents/lando/overview')
     expect(screen.queryByTestId('agent-focus')).not.toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Section pages' })).toBeInTheDocument()
@@ -618,9 +685,29 @@ describe('the full console on a phone', () => {
   })
 })
 
+describe('the console\'s Skills section', () => {
+  it('is a section of its own, and A2A no longer carries the skills', async () => {
+    phoneViewport(false)
+    const user = userEvent.setup()
+    render(<Page url="/agents/lando/skills" />)
+    const navigation = screen.getByRole('navigation', { name: 'Section pages' })
+    const sections = within(navigation).getAllByRole('button').map((button) => button.textContent)
+    expect(sections.slice(-3)).toEqual(['SecretsInjected credentials', 'SkillsWhat the agent can do', 'A2APublished capabilities'])
+    // The skills report (here: none yet), and nothing of A2A.
+    expect(screen.getByText('No report yet')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'A2A' })).not.toBeInTheDocument()
+
+    await user.click(within(navigation).getByRole('button', { name: /^A2A/ }))
+    expect(location()).toBe('/agents/lando/a2a')
+    expect(screen.getByRole('heading', { name: 'A2A' })).toBeInTheDocument()
+    expect(screen.queryByText('No report yet')).not.toBeInTheDocument()
+  })
+})
+
 // A prompt the harness drew itself never reaches the activity report, which
-// goes on saying Working. The question card's own read decides the pill.
-describe('the state pill while a question or prompt is showing', () => {
+// goes on saying Working. The question card's own read decides the status
+// (the phone screen's card, the desktop header's pill).
+describe('the status while a question or prompt is showing', () => {
   const prompt: PendingQuestionState = {
     status: 'pending',
     question: { id: 'screen-0123456789abcdef', kind: 'prompt', questions: [{ index: 0, text: 'Trust this folder?', detail: '/tmp/newproj', options: [{ label: 'No, exit' }, { label: 'Yes, I trust this folder' }], multiSelect: false }] },
@@ -634,27 +721,33 @@ describe('the state pill while a question or prompt is showing', () => {
   it('says Waiting on you on the phone screen, over an activity report that says Working, and docks the prompt with no text box', async () => {
     useAgentReturns(workingAgent())
     const { rerender } = render(<Page url="/agents/lando" />)
-    expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Working')
+    expect(statusLabel()).toHaveTextContent('Working')
+    expect(statusCard()).toHaveAttribute('data-status', 'working')
 
     question.state = prompt
     rerender(<Page url="/agents/lando" />)
-    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
-    expect(within(focus()).getByTestId('agent-activity-badge').className).toContain('text-warn')
+    await waitFor(() => expect(statusLabel()).toHaveTextContent('Waiting on you'))
+    expect(statusCard()).toHaveAttribute('data-status', 'waiting')
+    expect(statusCard()).toHaveAttribute('data-motion', 'pulse')
+    expect(statusLabel().className).toContain('text-warn')
     const dock = screen.getByTestId('agent-focus-dock')
     expect(within(dock).getByText('Trust this folder?')).toBeInTheDocument()
     expect(within(dock).getByRole('button', { name: 'Yes, I trust this folder' })).toBeInTheDocument()
     expect(within(dock).queryByRole('textbox')).not.toBeInTheDocument()
 
-    // The prompt is gone: the pill follows the activity report again.
+    // The prompt is gone: the card follows the activity report again.
     question.state = { status: 'none' }
     rerender(<Page url="/agents/lando" />)
-    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Working'))
+    await waitFor(() => expect(statusLabel()).toHaveTextContent('Working'))
   })
 
   it('says it for a question too, and with no activity report at all', async () => {
     question.state = asking
     render(<Page url="/agents/lando" />)
-    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
+    await waitFor(() => expect(statusLabel()).toHaveTextContent('Waiting on you'))
+    // The details, opened while the question is showing, say the same.
+    fireEvent.click(statusCard())
+    expect(within(screen.getByRole('dialog', { name: 'Details for lando' })).getByTestId('agent-status-label')).toHaveTextContent('Waiting on you')
   })
 
   it('says Waiting on you in the desktop header, with the prompt card over the terminal', async () => {
@@ -691,7 +784,10 @@ describe('terminal keys for a wait that cannot be read', () => {
     expect(input.keys.map((k) => [k.agent, k.key])).toEqual([['lando', '2']])
     await act(async () => input.keys[0].settle({ kind: 'ok', message: '' }))
     expect(toasts.success).not.toHaveBeenCalled()
-    await waitFor(() => expect(within(focus()).getByTestId('agent-activity-badge')).toHaveTextContent('Waiting on you'))
+    await waitFor(() => expect(statusLabel()).toHaveTextContent('Waiting on you'))
+    // The details, opened while the question is showing, say the same.
+    fireEvent.click(statusCard())
+    expect(within(screen.getByRole('dialog', { name: 'Details for lando' })).getByTestId('agent-status-label')).toHaveTextContent('Waiting on you')
   })
 
   it('shows them in the desktop card too', () => {

@@ -1123,11 +1123,31 @@ administrator compatibility reader. See `docs/operator/operator-credentials.md`.
    so jsdom tests see the desktop page unless they stub it. The phone
    terminal's height is measured once at mount: an attach resizes the agent's
    real tmux window, so never make it follow the layout.
+   The phone screen's top is one `AgentStatusCard`; its status comes only from
+   `agentStatus()` (`lib/agentStatus.ts`), never from a second mapping. The
+   card opens `AgentDetailsSheet` (what the agent IS: goal, settings,
+   properties, skills, Secrets, Full console); `AgentActionsSheet` holds only
+   what ACTS on it. One page state picks the open sheet, so they never stack.
+   Changing the card's or the dock's height means recounting `RESERVED_BARE` /
+   `RESERVED_WITH_SHELL` in `AgentFocusScreen.tsx`.
 5. `from=telegram` is read once at boot by `apps/embedded-pwa/src/chromeless.ts`
    into `sessionStorage` and passed down as `App`/`Layout`'s `chromeless` prop
    (pages read `useChromeless()`; `Layout` applies it only on `agents/:name` pages so other pages keep their navigation); in-app navigation drops the parameter, so
    never read it per route. Modal panels use `components/Sheet.tsx` (Radix
    Dialog: bottom sheet below `sm`, centred dialog above).
+   Everything asked of Telegram's Mini App API goes through
+   `packages/pwa-views/src/lib/telegram.ts` (never `window.Telegram` directly):
+   the host calls `initTelegram()` at boot only on a `from=telegram` launch,
+   which adds `telegram-web-app.js` to `<head>` (no static tag in
+   `index.html`: every other tab, the installed PWA and clusters with no
+   route to telegram.org must not wait on it). Each call is gated with
+   `isVersionAtLeast` and is a no-op without the script. Below `sm` a `Sheet`
+   follows the finger from its grab area (handle + header) and
+   `useSheetPull` lets a button pull one up, but only while
+   `canDragSheets()`: inside Telegram a downward drag collapses the Mini App
+   unless `disableVerticalSwipes()` (Bot API 7.7) took effect. Keep a tap
+   alternative for every drag, and keep dragging on `transform`/`opacity`
+   with nothing measured per move.
 6. **Shared UI delivery includes Holocron (`matty-v/holocron`).** A cluster
    upgrade updates its embedded UI; it does not update Holocron's independently
    built frontend. Before calling a shared UI feature/fix delivered, verify the

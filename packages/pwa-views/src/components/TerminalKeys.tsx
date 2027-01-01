@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useSendAgentKey } from '../hooks/useSessionInput'
 import type { SessionInputOutcome } from '../lib/sessionInput'
+import { hapticImpact } from '../lib/telegram'
 import type { AgentTerminalKey } from '../lib/types'
 
 // TerminalKeys is a row of keys the operator can press in the agent's
@@ -52,6 +53,7 @@ export function TerminalKeys({ agentName, className = '' }: Props) {
   async function press(key: AgentTerminalKey) {
     if (busy.current) return
     busy.current = true
+    hapticImpact()
     setSending(key)
     setFailure(null)
     const outcome = await send(key)

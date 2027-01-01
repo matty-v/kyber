@@ -91,6 +91,9 @@ export type * from './lib/types'
 export { TooltipProvider } from './components/ui/tooltip'
 export { Toaster } from './components/ui/sonner'
 export { enableMocks } from './mocks/init'
+// Hosts call this once at boot when the console was opened from Telegram
+// (`?from=telegram`); see lib/telegram.
+export { initTelegram } from './lib/telegram'
 
 // Stylesheet: consumers import '@matty-v/kyber-pwa-views/styles.css' once
 // at their entry point. The CSS is not auto-imported here to keep the JS

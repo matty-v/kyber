@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Button } from './Button'
 import { Sheet } from './Sheet'
+import { hapticSelection } from '../lib/telegram'
 import { isOpenRouterInference, validCodexOpenRouterModel } from '../lib/openrouter-inference'
 import type { Agent, AgentModelsResponse, AvailableModel } from '../lib/types'
 
@@ -75,6 +76,22 @@ function authenticationRequired(error: unknown): boolean {
  * anything is sent.
  */
 export function ModelSheet({ open, agent, catalog, applying, onApply, onClose }: Props) {
+  return (
+    <Sheet open={open} title={`Model for ${agent.id}`} onClose={onClose} locked={applying}>
+      <ModelPicker agent={agent} catalog={catalog} applying={applying} onApply={onApply} onCancel={onClose} />
+    </Sheet>
+  )
+}
+
+/**
+ * What the model sheet shows, without the sheet: the list (or the endpoint
+ * model box) and the confirm step. Also rendered in place inside the phone
+ * screen's agent details, so there is one picker and one confirm.
+ */
+export function ModelPicker({ agent, catalog, applying, onApply, onCancel }: Omit<Props, 'open' | 'onClose'> & {
+  /** Leave without choosing (the endpoint form's Cancel). */
+  onCancel: () => void
+}) {
   const current = agentModelId(agent)
   const endpoint = Boolean(agent.inference)
   const directOpenRouter = agent.runtime === 'codex' && Boolean(agent.inference && isOpenRouterInference(agent.inference.baseURL))
@@ -90,7 +107,7 @@ export function ModelSheet({ open, agent, catalog, applying, onApply, onClose }:
   const row = 'flex min-h-[44px] w-full items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring'
 
   return (
-    <Sheet open={open} title={`Model for ${agent.id}`} onClose={onClose} locked={applying}>
+    <>
       {candidate !== null ? (
         <div data-testid="model-confirm">
           <p className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
@@ -127,7 +144,7 @@ export function ModelSheet({ open, agent, catalog, applying, onApply, onClose }:
           />
           <p className="mt-3 text-xs text-text-muted">{note}</p>
           <div className="mt-4 flex justify-end gap-3">
-            <Button type="button" variant="ghost" size="lg" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="ghost" size="lg" onClick={onCancel}>Cancel</Button>
             <Button type="submit" variant="primary" size="lg" disabled={!endpointValid || endpointModel.trim() === current}>Apply</Button>
           </div>
         </form>
@@ -161,7 +178,7 @@ export function ModelSheet({ open, agent, catalog, applying, onApply, onClose }:
                     type="button"
                     disabled={isCurrent}
                     aria-current={isCurrent ? 'true' : undefined}
-                    onClick={() => setCandidate(m.id)}
+                    onClick={() => { hapticSelection(); setCandidate(m.id) }}
                     className={`${row} ${isCurrent ? 'cursor-default border-accent bg-accent/10' : 'border-border-default bg-surface-overlay hover:bg-border-default'}`}
                   >
                     <span className="min-w-0 flex-1">
@@ -177,6 +194,6 @@ export function ModelSheet({ open, agent, catalog, applying, onApply, onClose }:
           <p className="mt-3 text-xs text-text-muted">{note}</p>
         </>
       )}
-    </Sheet>
+    </>
   )
 }

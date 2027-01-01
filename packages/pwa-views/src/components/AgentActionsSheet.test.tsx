@@ -13,6 +13,9 @@ vi.mock('../hooks/useSessionInput', () => ({
 import { AgentActionsSheet } from './AgentActionsSheet'
 import type { Agent, AgentPhase, RuntimeFeatureAvailability } from '../lib/types'
 
+// The sheet's own buttons, without the header's close button (Sheet.test.tsx covers that).
+const rowsOf = (sheet: HTMLElement) => within(sheet).queryAllByRole('button').filter((b) => b.dataset.testid !== 'sheet-close')
+
 const contract = (flow: string) => ({
   id: 'claude-code', name: 'Claude Code', contractVersion: '1.0', profile: 'interactive-tmux-v1', cancellation: 'notify_only',
   features: [], authModes: [{ id: flow === 'api-key' ? 'api-key' : 'oauth', name: 'Sign-in', flow }],
@@ -35,53 +38,58 @@ const available: RuntimeFeatureAvailability = { supported: true, state: 'availab
 const unknown: RuntimeFeatureAvailability = { supported: true, state: 'unknown', reason: 'evidence_missing_or_stale' }
 
 function show(agent: Partial<Agent> = {}) {
-  const handlers = { onClose: vi.fn(), onAction: vi.fn(), onOpenSecrets: vi.fn(), onOpenConsole: vi.fn() }
+  const handlers = { onClose: vi.fn(), onAction: vi.fn() }
   render(<AgentActionsSheet open agent={{ ...base, ...agent } as Agent} {...handlers} />)
   const sheet = screen.getByRole('dialog', { name: 'Actions for han' })
-  const rows = () => within(sheet).getAllByRole('button').map((b) => b.textContent)
+  const rows = () => rowsOf(sheet).map((b) => b.textContent)
   return { ...handlers, sheet, rows }
 }
 
 describe('AgentActionsSheet', () => {
-  it('offers a running agent the five rows, Restart pod last, apart and red', () => {
+  it('offers a running agent only things to do, Restart pod last, apart and red', () => {
     const { sheet, rows } = show()
-    expect(rows()).toEqual(['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+    expect(rows()).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
     const restartPod = within(sheet).getByRole('button', { name: 'Restart pod' })
     expect(restartPod.className).toContain('text-danger')
     expect(restartPod.closest('ul')?.className).toContain('border-t')
-    expect(restartPod.closest('ul')).not.toBe(within(sheet).getByRole('button', { name: 'Secrets' }).closest('ul'))
-    for (const b of within(sheet).getAllByRole('button')) expect(b.className).toContain('min-h-[48px]')
-    // Rows that act and rows that open a screen look different, and all carry an icon.
-    const kinds = Object.fromEntries(within(sheet).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('data-kind')]))
-    expect(kinds).toEqual({ 'Restart session': 'action', 'Restart pod': 'action', 'Sign in again': 'link', Secrets: 'link', 'Full console — everything else': 'link' })
-    for (const b of within(sheet).getAllByRole('button')) expect(b.querySelector('svg')).not.toBeNull()
+    expect(restartPod.closest('ul')).not.toBe(within(sheet).getByRole('button', { name: 'Restart session' }).closest('ul'))
+    for (const b of rowsOf(sheet)) expect(b.className).toContain('min-h-[48px]')
+    // Every row acts, and all carry an icon. The screens about the agent
+    // (Secrets, the full console) are in its details, not here.
+    const kinds = Object.fromEntries(rowsOf(sheet).map((b) => [b.textContent, b.getAttribute('data-kind')]))
+    expect(kinds).toEqual({ 'Restart session': 'action', 'Restart pod': 'action', 'Sign in again': 'action' })
+    expect(within(sheet).queryByRole('button', { name: 'Secrets' })).not.toBeInTheDocument()
+    expect(within(sheet).queryByRole('button', { name: /Full console/ })).not.toBeInTheDocument()
+    for (const b of rowsOf(sheet)) expect(b.querySelector('svg')).not.toBeNull()
   })
 
   it.each<[AgentPhase, string[]]>([
-    ['Running', ['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod']],
-    ['Starting', ['Sign in again', 'Secrets', 'Full console — everything else']],
-    ['Stopped', ['Start', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod']],
-    ['Failed', ['Start', 'Sign in again', 'Secrets', 'Full console — everything else']],
-    ['MemoryExhausted', ['Start', 'Sign in again', 'Secrets', 'Full console — everything else']],
-    ['NeedsAuth', ['Secrets', 'Full console — everything else', 'Restart pod']],
-    ['Restarting', ['Secrets', 'Full console — everything else']],
-    ['Creating', ['Secrets', 'Full console — everything else']],
-    ['BrokenRuntime', ['Secrets', 'Full console — everything else']],
+    ['Running', ['Restart session', 'Sign in again', 'Restart pod']],
+    ['Starting', ['Sign in again']],
+    ['Stopped', ['Start', 'Sign in again', 'Restart pod']],
+    ['Failed', ['Start', 'Sign in again']],
+    ['MemoryExhausted', ['Start', 'Sign in again']],
+    ['NeedsAuth', ['Restart pod']],
+    ['Restarting', []],
+    ['Creating', []],
+    ['BrokenRuntime', []],
   ])('follows the phase rules for a %s agent', (phase, expected) => {
     expect(show({ phase }).rows()).toEqual(expected)
   })
 
   it('fires the action for each row', async () => {
     const user = userEvent.setup()
-    const { sheet, onAction, onOpenSecrets, onOpenConsole } = show()
+    const { sheet, onAction } = show()
     await user.click(within(sheet).getByRole('button', { name: 'Sign in again' }))
     await user.click(within(sheet).getByRole('button', { name: 'Restart session' }))
     await user.click(within(sheet).getByRole('button', { name: 'Restart pod' }))
     expect(onAction.mock.calls.map(([kind]) => kind)).toEqual(['sign-in', 'restart-session', 'restart'])
-    await user.click(within(sheet).getByRole('button', { name: 'Secrets' }))
-    expect(onOpenSecrets).toHaveBeenCalledTimes(1)
-    await user.click(within(sheet).getByRole('button', { name: /Full console/ }))
-    expect(onOpenConsole).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when there is nothing to do', () => {
+    const { sheet, rows } = show({ phase: 'Creating' })
+    expect(rows()).toEqual([])
+    expect(within(sheet).getByText('Nothing to do to han right now.')).toBeInTheDocument()
   })
 
   it('offers Start to a stopped agent', async () => {
@@ -111,7 +119,7 @@ describe('AgentActionsSheet', () => {
 
   it('has no sign-in row for an agent on a custom inference endpoint', () => {
     const { rows } = show({ inference: { baseURL: 'https://llm.example.test/v1', api: 'openai', credentialSecret: 's', credentialKey: 'k' } } as Partial<Agent>)
-    expect(rows()).toEqual(['Restart session', 'Secrets', 'Full console — everything else', 'Restart pod'])
+    expect(rows()).toEqual(['Restart session', 'Restart pod'])
   })
 
   it('says "Update API key" for an API-key agent, and still pauses through sign-in', async () => {
@@ -131,15 +139,15 @@ describe('AgentActionsSheet', () => {
   describe('Interrupt (current turn)', () => {
     const sessionInput = { 'session-restart': available, 'session-input': available }
     function showWithInterrupt(agent: Partial<Agent> = {}) {
-      const handlers = { onClose: vi.fn(), onAction: vi.fn(), onInterrupt: vi.fn(), onOpenSecrets: vi.fn(), onOpenConsole: vi.fn() }
+      const handlers = { onClose: vi.fn(), onAction: vi.fn(), onInterrupt: vi.fn() }
       render(<AgentActionsSheet open agent={{ ...base, runtimeCapabilities: sessionInput, ...agent } as Agent} {...handlers} />)
       const sheet = screen.getByRole('dialog', { name: 'Actions for han' })
-      const rows = () => within(sheet).getAllByRole('button').map((b) => b.textContent)
+      const rows = () => rowsOf(sheet).map((b) => b.textContent)
       return { ...handlers, sheet, rows }
     }
 
     it('is the first row for a running agent whose runtime takes input', () => {
-      expect(showWithInterrupt().rows()).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+      expect(showWithInterrupt().rows()).toEqual(['Interrupt', 'Restart session', 'Sign in again', 'Restart pod'])
     })
 
     it('goes straight to its own handler, not the confirm path', async () => {
@@ -175,18 +183,18 @@ describe('AgentActionsSheet', () => {
       const keys = within(sheet).getByRole('group', { name: 'Terminal keys' })
       expect(within(keys).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(keyNames)
       const restartPod = within(sheet).getByRole('button', { name: 'Restart pod' })
-      const secrets = within(sheet).getByRole('button', { name: 'Secrets' })
-      // After the links, before the danger button.
-      expect(secrets.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const signIn = within(sheet).getByRole('button', { name: 'Sign in again' })
+      // After the other actions, before the danger button.
+      expect(signIn.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(keys.compareDocumentPosition(restartPod) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       // Separated like the other groups, and not inside one of them.
       const section = within(sheet).getByTestId('sheet-terminal-keys')
       expect(section.className).toContain('border-t')
       expect(section.contains(restartPod)).toBe(false)
-      expect(section.contains(secrets)).toBe(false)
+      expect(section.contains(signIn)).toBe(false)
       // The rows are what they were.
-      const rows = within(sheet).getAllByRole('button').filter((b) => !keys.contains(b)).map((b) => b.textContent)
-      expect(rows).toEqual(['Restart session', 'Sign in again', 'Secrets', 'Full console — everything else', 'Restart pod'])
+      const rows = rowsOf(sheet).filter((b) => !keys.contains(b)).map((b) => b.textContent)
+      expect(rows).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
     })
 
     it('send the key at once and leave the sheet open: no confirm, no close', async () => {
@@ -221,7 +229,7 @@ describe('AgentActionsSheet', () => {
   })
 
   it('renders nothing while closed', () => {
-    render(<AgentActionsSheet open={false} agent={base} onClose={() => {}} onAction={() => {}} onOpenSecrets={() => {}} onOpenConsole={() => {}} />)
+    render(<AgentActionsSheet open={false} agent={base} onClose={() => {}} onAction={() => {}} />)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

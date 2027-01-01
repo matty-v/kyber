@@ -4,6 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { ModelSheet, agentModelLabel, modelChangeNote, type ModelCatalogState } from './ModelSheet'
 import type { Agent, AgentPhase } from '../lib/types'
 
+// The sheet's own buttons, without the header's close button (Sheet.test.tsx covers that).
+const rowsOf = (sheet: HTMLElement) => within(sheet).queryAllByRole('button').filter((b) => b.dataset.testid !== 'sheet-close')
+
 const base: Agent = {
   id: 'han',
   phase: 'Running',
@@ -62,7 +65,7 @@ describe('ModelSheet — catalog runtimes', () => {
   it('marks nothing when the agent runs the harness default', () => {
     const { sheet } = show({ model: '' })
     expect(within(sheet).queryByText(/✓/)).not.toBeInTheDocument()
-    for (const r of within(sheet).getAllByRole('button')) expect(r).toBeEnabled()
+    for (const r of rowsOf(sheet)) expect(r).toBeEnabled()
   })
 
   it('asks before switching, and Cancel goes back to the list without sending', async () => {
@@ -91,7 +94,7 @@ describe('ModelSheet — catalog runtimes', () => {
   it('says it is loading, and offers no rows yet', () => {
     const { sheet } = show({}, { data: undefined, isLoading: true, isError: false })
     expect(within(sheet).getByText('Loading models from the authenticated agent…')).toBeInTheDocument()
-    expect(within(sheet).queryAllByRole('button')).toHaveLength(0)
+    expect(rowsOf(sheet)).toHaveLength(0)
   })
 
   it('says to sign in when the agent has no authenticated catalog yet (409 authentication_required)', () => {
@@ -99,7 +102,7 @@ describe('ModelSheet — catalog runtimes', () => {
     const { sheet } = show({}, { data: undefined, isLoading: false, isError: true, error })
     expect(within(sheet).getByRole('alert')).toHaveTextContent('Sign in to see models.')
     // Nothing to choose: only the current model, disabled.
-    expect(within(sheet).getAllByRole('button').every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+    expect(rowsOf(sheet).every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
   })
 
   it('keeps the general wording for any other catalog failure', () => {

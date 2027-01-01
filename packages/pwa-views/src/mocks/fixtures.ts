@@ -103,6 +103,52 @@ export const mockAgent: Agent = {
   createdAt: new Date(Date.now() - 36 * 3600_000).toISOString(),
 }
 
+// For review screenshots: `?mockStatus=<id>` on the agent page makes the mock
+// agent report what `agentStatus()` turns into that status (read by the
+// `GET …/agents/alice` handler). `running` needs nothing: it is what the
+// agent shows without an activity report.
+// `stale` is a running agent whose activity report went stale ("No activity report").
+export const MOCK_STATUSES = ['working', 'background', 'waiting', 'idle', 'stale', 'signin', 'starting', 'stopped', 'failed'] as const
+export type MockStatus = typeof MOCK_STATUSES[number]
+
+export function mockStatusFromSearch(search: string): MockStatus | null {
+  const value = new URLSearchParams(search).get('mockStatus')
+  return (MOCK_STATUSES as readonly string[]).includes(value ?? '') ? (value as MockStatus) : null
+}
+
+/** The agent as it would be reported in `status`. Built per request, so the activity lease is fresh. */
+export function withMockStatus<T extends Agent>(agent: T, status: MockStatus, now = Date.now()): T {
+  const phase = ({ signin: 'NeedsAuth', starting: 'Starting', stopped: 'Stopped', failed: 'Failed' } as const)[status as string]
+  if (phase) {
+    return {
+      ...agent,
+      phase,
+      activity: undefined,
+      // Only a running or starting agent has a pod.
+      status: phase === 'Starting' ? { ...agent.status, phase } : { ...agent.status, phase, podName: undefined, podIP: undefined },
+    }
+  }
+  const at = (ms: number) => new Date(now + ms).toISOString()
+  const counts = {
+    working: { state: 'working', foregroundCount: 1, backgroundCount: 0 },
+    background: { state: 'background', foregroundCount: 0, backgroundCount: 2 },
+    waiting: { state: 'waiting', foregroundCount: 0, backgroundCount: 0, needsInput: true },
+    idle: { state: 'waiting', foregroundCount: 0, backgroundCount: 0 },
+    stale: { state: 'unavailable', reason: 'reporter_stale', foregroundCount: 0, backgroundCount: 0 },
+  } as const
+  return {
+    ...agent,
+    phase: 'Running',
+    activity: {
+      lastHeartbeatAt: at(0),
+      work: {
+        ...counts[status as keyof typeof counts],
+        serverTime: at(0), observedAt: at(0), expiresAt: at(60_000), stateSince: at(-95_000), lastWorkedAt: at(status === 'idle' ? -20 * 60_000 : 0),
+      },
+    },
+  }
+}
+
 export const mockAgentList: AgentListResponse = {
   items: [mockAgent],
 }

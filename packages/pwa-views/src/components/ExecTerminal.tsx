@@ -24,11 +24,17 @@ interface Props {
    * real tmux window.
    */
   heightPx?: number
+  /**
+   * Leave out the toolbar's search, copy and paste buttons; the connection
+   * state stays, on a shorter row. For the phone agent screen, where the
+   * terminal is a read-only peek and every pixel of height goes to it.
+   */
+  hideTools?: boolean
 }
 
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed'
 
-export function ExecTerminal({ kind, name, mode, heightClassName, heightPx }: Props) {
+export function ExecTerminal({ kind, name, mode, heightClassName, heightPx, hideTools = false }: Props) {
   const cluster = useCluster()
   const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
   const containerRef = useRef<HTMLDivElement>(null)
@@ -141,7 +147,7 @@ export function ExecTerminal({ kind, name, mode, heightClassName, heightPx }: Pr
     }
 
     term.attachCustomKeyEventHandler((event) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && event.type === 'keydown') { setSearchOpen(true); return false }
+      if (!hideTools && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && event.type === 'keydown') { setSearchOpen(true); return false }
       const copyShortcut = event.metaKey || (event.ctrlKey && event.shiftKey)
       if (copyShortcut && event.key.toLowerCase() === 'c' && term.hasSelection()) {
         if (event.type === 'keydown') void navigator.clipboard.writeText(term.getSelection())
@@ -177,18 +183,20 @@ export function ExecTerminal({ kind, name, mode, heightClassName, heightPx }: Pr
       wsRef.current = null
       searchRef.current = null
     }
-  }, [api, interactive, kind, mode, name, send])
+  }, [api, hideTools, interactive, kind, mode, name, send])
 
   return (
     <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface-sunken">
-      <div className="flex min-h-10 items-center gap-2 border-b border-border-subtle px-2 text-xs">
+      <div data-testid="terminal-toolbar" className={`flex ${hideTools ? 'min-h-7' : 'min-h-10'} items-center gap-2 border-b border-border-subtle px-2 text-xs`}>
         <span className={`h-2 w-2 rounded-full ${connection === 'connected' ? 'bg-success' : connection === 'closed' ? 'bg-text-muted' : 'animate-pulse bg-warning'}`} />
         <span className="mr-auto capitalize text-text-muted">{connection}</span>
-        <button type="button" title="Search terminal" aria-label="Search terminal" onClick={() => setSearchOpen((open) => !open)} className="rounded p-2 hover:bg-surface-hover"><Search size={15} /></button>
-        <button type="button" title="Copy selection" aria-label="Copy selection" onClick={() => void copy()} className="rounded p-2 hover:bg-surface-hover"><ClipboardCopy size={15} /></button>
-        {interactive && <button type="button" title="Paste" aria-label="Paste" onClick={() => void paste()} className="rounded p-2 hover:bg-surface-hover"><ClipboardPaste size={15} /></button>}
+        {!hideTools && <>
+          <button type="button" title="Search terminal" aria-label="Search terminal" onClick={() => setSearchOpen((open) => !open)} className="rounded p-2 hover:bg-surface-hover"><Search size={15} /></button>
+          <button type="button" title="Copy selection" aria-label="Copy selection" onClick={() => void copy()} className="rounded p-2 hover:bg-surface-hover"><ClipboardCopy size={15} /></button>
+          {interactive && <button type="button" title="Paste" aria-label="Paste" onClick={() => void paste()} className="rounded p-2 hover:bg-surface-hover"><ClipboardPaste size={15} /></button>}
+        </>}
       </div>
-      {searchOpen && <form className="flex gap-2 border-b border-border-subtle p-2" onSubmit={(event) => { event.preventDefault(); search('next') }}>
+      {searchOpen && !hideTools && <form className="flex gap-2 border-b border-border-subtle p-2" onSubmit={(event) => { event.preventDefault(); search('next') }}>
         <input autoFocus value={query} onChange={(event) => { setQuery(event.target.value); searchRef.current?.findNext(event.target.value, { incremental: true }) }} placeholder="Find in terminal" aria-label="Find in terminal" className="min-w-0 flex-1 rounded border border-border-subtle bg-surface px-2 py-1 text-sm" />
         <button type="button" aria-label="Previous match" onClick={() => search('previous')} className="rounded px-2 hover:bg-surface-hover">↑</button>
         <button type="submit" aria-label="Next match" className="rounded px-2 hover:bg-surface-hover">↓</button>

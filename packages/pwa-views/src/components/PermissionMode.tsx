@@ -16,6 +16,23 @@ export function permissionModeLabel(mode: string | undefined) {
   return LABELS[mode ?? ''] ?? mode ?? ''
 }
 
+/** What switching to `next` changes, as the confirm step says it. */
+export function permissionModeChangeNote(next: string) {
+  return next === 'auto'
+    ? 'A reviewer model checks risky actions and blocks the ones nobody asked for. The agent is told why and carries on. Each reviewed action is an extra model call.'
+    : 'No action is reviewed. The agent runs everything it decides to run.'
+}
+
+/** Whether the mode applies at once (a restart) or at the next start. */
+export function permissionModeRestarts(agent: Agent) {
+  return !['Stopped', 'Failed', 'NeedsAuth'].includes(agent.phase)
+}
+
+/** Whether the agent's runtime offers a reviewed mode, or the agent is already in one. */
+export function permissionModeOffered(agent: Agent) {
+  return (agentContract(agent)?.features.includes(AUTO_PERMISSION_MODE_FEATURE) ?? false) || Boolean(agent.permissionMode)
+}
+
 export function useSetAgentPermissionMode() {
   const cluster = useCluster()
   const api = useMemo(() => createApiClient(cluster), [cluster.id, cluster.baseURL, cluster.apiKey])
@@ -29,9 +46,8 @@ export function useSetAgentPermissionMode() {
 // Shown only for a runtime that declares the feature. An agent on any other
 // runtime has no reviewed mode in Kyber, and the API refuses to set one.
 export function AgentPermissionModeSettings({ agent }: { agent: Agent }) {
-  const offered = agentContract(agent)?.features.includes(AUTO_PERMISSION_MODE_FEATURE) ?? false
   // The control (and its cluster hooks) mounts only where it applies.
-  if (!offered && !agent.permissionMode) return null
+  if (!permissionModeOffered(agent)) return null
   return <PermissionModeControl agent={agent} />
 }
 
@@ -40,7 +56,7 @@ function PermissionModeControl({ agent }: { agent: Agent }) {
   const [confirming, setConfirming] = useState(false)
   const current = agent.permissionMode ?? ''
   const next = current === 'auto' ? '' : 'auto'
-  const running = !['Stopped', 'Failed', 'NeedsAuth'].includes(agent.phase)
+  const running = permissionModeRestarts(agent)
   return <section aria-label="Permission mode" className="mt-4 border-t border-border-subtle pt-4 space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-sm font-medium text-text-primary">Permission mode</h2>
@@ -50,9 +66,7 @@ function PermissionModeControl({ agent }: { agent: Agent }) {
     </div>
     {agent.permissionModeProblem && <p role="alert" className="text-sm text-danger">{agent.permissionModeProblem}</p>}
     {confirming && <form className="space-y-3" onSubmit={e => { e.preventDefault(); mutation.mutate({ name: agent.id, permissionMode: next }, { onSuccess: () => setConfirming(false) }) }}>
-      <p className="text-sm text-text-secondary">{next === 'auto'
-        ? 'A reviewer model checks risky actions and blocks the ones nobody asked for. The agent is told why and carries on. Each reviewed action is an extra model call.'
-        : 'No action is reviewed. The agent runs everything it decides to run.'}</p>
+      <p className="text-sm text-text-secondary">{permissionModeChangeNote(next)}</p>
       <p className="text-xs text-text-muted">{running ? 'Applying restarts the agent.' : 'Applies on next start.'}</p>
       {mutation.error && <p role="alert" className="text-sm text-danger">{mutation.error instanceof Error ? mutation.error.message : 'Could not change the permission mode.'}</p>}
       <div className="flex flex-wrap justify-end gap-2">

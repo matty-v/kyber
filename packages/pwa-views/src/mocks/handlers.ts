@@ -16,7 +16,9 @@ import {
   mockMachine,
   mockMachineList,
   mockSecrets,
+  mockStatusFromSearch,
   mockTokenUsage,
+  withMockStatus,
 } from './fixtures'
 import { subagentFanOutJsonl, twoSessionJsonl } from '../lib/transcript-fixtures'
 import { NDJSON, ndjson, subagentHandlers } from './subagents'
@@ -227,7 +229,10 @@ export const handlers = [
           : { supported: false, state: 'unavailable' as const, reason: 'unsupported' },
       },
     }
-    return HttpResponse.json(override ? { ...withCapabilities, scheduling: override } : withCapabilities)
+    // `?mockStatus=<id>` on the page: the agent reports that status.
+    const mockStatus = mockStatusFromSearch(window.location.search)
+    const reported = mockStatus ? withMockStatus(withCapabilities, mockStatus) : withCapabilities
+    return HttpResponse.json(override ? { ...reported, scheduling: override } : reported)
   }),
   // A prompt the agent's harness drew on its own screen (kind `prompt`,
   // MAT-264), for screenshots and e2e runs of the prompt card. Off unless
@@ -283,6 +288,26 @@ export const handlers = [
       ],
     }),
   ),
+  // The agent's skills, as its own disk scan reports them: the phone
+  // screen's agent details and the console's Skills section.
+  http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/skills`, () => {
+    const skill = (name: string, source: 'identity' | 'platform', description: string) => ({ name, description, source, path: `skills/${name}`, linked: ['claude-code'] })
+    const skills = [
+      skill('sync-identity', 'identity', 'Save any change to the identity repo'),
+      skill('telegram-messaging', 'platform', 'Buttons, reactions, edits, attachments'),
+      skill('restart', 'identity', 'Save a summary, then exit cleanly'),
+      skill('compact-memory', 'identity', 'Curate and prune long-term memory'),
+      skill('a2a-client', 'platform', 'Delegate work to configured peers'),
+      skill('w', 'identity', 'Save memories from this session'),
+    ]
+    return HttpResponse.json({
+      agent: MOCK_AGENT_NAME,
+      reportedAt: new Date(Date.now() - 20 * 60_000).toISOString(),
+      skills,
+      issues: [],
+      summary: { total: skills.length, broken: 0, warnings: 0, healthy: skills.length, otherIssues: 0 },
+    })
+  }),
   http.get(`*/api/v1/agents/${MOCK_AGENT_NAME}/token-usage`, () => {
     const hermes = (window as unknown as { __mockAgentRuntime?: string }).__mockAgentRuntime === 'hermes'
     return HttpResponse.json(hermes ? { ...mockTokenUsage, model: 'openai/gpt-6', provider: 'openrouter' } : mockTokenUsage)
