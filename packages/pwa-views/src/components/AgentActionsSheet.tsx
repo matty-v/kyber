@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react'
 import { KeyRound, OctagonX, Play, RotateCcw, type LucideIcon } from 'lucide-react'
 import { Sheet, type SheetPullRef } from './Sheet'
-import { TerminalKeys } from './TerminalKeys'
-import { agentSignInEntry, lifecycleItemsInMore, sessionInputAvailable, sessionItemsInMore, sessionKeysAvailable } from '../lib/design/agent-actions'
+import { agentSignInEntry, lifecycleItemsInMore, sessionInputAvailable, sessionItemsInMore } from '../lib/design/agent-actions'
 import { hapticImpact } from '../lib/telegram'
 import type { Agent } from '../lib/types'
 
@@ -64,7 +63,6 @@ export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt,
   // An agent already paused for sign-in shows its sign-in card on the screen.
   const offersSignIn = signIn !== null && !signIn.paused
   const canInterrupt = Boolean(onInterrupt) && sessionInputAvailable(agent.phase, agent.runtimeCapabilities)
-  const canPressKeys = sessionKeysAvailable(agent.phase, agent.runtimeCapabilities)
   // Out of NeedsAuth "Restart pod" has to fire /start (kyber#26).
   const restartPod: AgentSheetAction | null = lifecycle.includes('restart') ? 'restart' : lifecycle.includes('retry-startup') ? 'retry-startup' : null
 
@@ -72,7 +70,7 @@ export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt,
 
   return (
     <Sheet open={open} title={`Actions for ${agent.id}`} onClose={onClose} pull={pull}>
-      {!hasActions && !canPressKeys && !restartPod && <p className="text-sm text-text-muted">Nothing to do to {agent.id} right now.</p>}
+      {!hasActions && !restartPod && <p className="text-sm text-text-muted">Nothing to do to {agent.id} right now.</p>}
       {hasActions && (
         <ul className="space-y-2">
           {/* First: the one row an operator reaches for in a hurry. */}
@@ -82,14 +80,8 @@ export function AgentActionsSheet({ open, agent, onClose, onAction, onInterrupt,
           {offersSignIn && <Action icon={KeyRound} onClick={() => onAction('sign-in')}>{signIn.apiKey ? 'Update API key' : 'Sign in again'}</Action>}
         </ul>
       )}
-      {/* Always in reach, even when no question was detected: single keys
-          for whatever the terminal is showing. They act at once and the
-          sheet stays open, so a choice can be moved to and confirmed. */}
-      {canPressKeys && (
-        <div data-testid="sheet-terminal-keys" className="mt-2 border-t border-border-subtle pt-3">
-          <TerminalKeys agentName={agent.id} />
-        </div>
-      )}
+      {/* No terminal keys here: they are only the fallback on the card of
+          a wait the console cannot read (PendingQuestionCard, kind "other"). */}
       {/* Last and apart: the one action that takes the agent down. */}
       {restartPod && (
         <ul className="mt-2 border-t border-border-subtle pt-3">

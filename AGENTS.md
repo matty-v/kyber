@@ -1364,8 +1364,9 @@ the audit record is the `agents:exec` admission and outcome (the event has no
 field for it). Runtime feature `session-keys` (the runtimes that declare
 `session-input`: Claude Code, Codex); the console shows the "Terminal keys"
 row (`components/TerminalKeys.tsx`: ↑ ↓ ⏎ esc 1 2 3) in the kind `other` card
-and in the phone Actions sheet only when
-`runtimeCapabilities['session-keys']` is available. Guards
+only, and only when `runtimeCapabilities['session-keys']` is available. The
+keys are a fallback for a wait the console cannot read, never an action: the
+Actions sheet does not show them. Guards
 precede backend reads,
 ignore observe-only authorization, and set no-store. Metadata-only secret lists
 redact value fingerprints. Generic logging/export stays administrator-only.
