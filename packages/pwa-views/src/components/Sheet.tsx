@@ -1,4 +1,4 @@
-import { useCallback, useRef, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { canDragSheets, hapticImpact } from '../lib/telegram'
@@ -24,9 +24,10 @@ interface Props {
 const CLOSE_FRACTION = 0.3
 const FLICK_PX_PER_MS = 0.5
 const FLICK_MIN_PX = 24
-// A pull on the opening button: it starts following after this much upward
-// travel and stays open if released past this much.
-const PULL_START_PX = 6
+// A pull on the opening button: the sheet starts following after this much
+// upward travel (a tap's slop), and a pull that went past the second figure
+// and came back under it drops the sheet again.
+const PULL_START_PX = 10
 const PULL_OPEN_PX = 40
 const SETTLE_MS = 340
 const SETTLE_EASING = 'cubic-bezier(0.05, 0.7, 0.1, 1)'
@@ -112,63 +113,103 @@ export type SheetPullRef = MutableRefObject<SheetPull>
 /**
  * Pull up to open. Spread `trigger` on the button that opens a sheet and hand
  * `pull` to that `Sheet`: an upward drag that starts on the button opens the
- * sheet under the finger, and a release decides whether it stays. A tap is
- * untouched (the button's own `onClick` opens the sheet). Does nothing where
- * sheets do not follow the finger (`canDragSheets()`, and from `sm` up).
+ * sheet under the finger. Letting go leaves it open; it drops back only when
+ * the finger went past the open threshold and came back under it, or the
+ * gesture was cancelled. A tap is untouched (the button's own `onClick` opens
+ * the sheet), and a tap that drifts is still a tap. Does nothing where sheets
+ * do not follow the finger (`canDragSheets()`, and from `sm` up).
  */
 export function useSheetPull(onOpen: () => void, onClose: () => void) {
   const pull = useRef<SheetPull>({ active: false, travel: 0, sheet: null })
-  const gesture = useRef<{ id: number; y0: number; moved: boolean } | null>(null)
+  const gesture = useRef<{ id: number; y0: number; moved: boolean; peak: number; unlisten: () => void } | null>(null)
   const releasedAt = useRef(-Infinity)
   const handlers = useRef({ onOpen, onClose })
   handlers.current = { onOpen, onClose }
 
-  const end = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
+  const move = useCallback((pointerId: number, clientY: number) => {
     const current = gesture.current
-    if (!current || event.pointerId !== current.id) return
+    if (!current || pointerId !== current.id) return
+    const state = pull.current
+    state.travel = Math.max(0, current.y0 - clientY)
+    current.peak = Math.max(current.peak, state.travel)
+    if (!current.moved) {
+      if (state.travel <= PULL_START_PX) return
+      current.moved = true
+      state.active = true
+      // Whatever sheet was here before is gone; the new one signs in when it mounts.
+      state.sheet = null
+      handlers.current.onOpen()
+    }
+    state.sheet?.follow(state.travel)
+  }, [])
+
+  // The one way a gesture ends: the finger lifted (on the button or, without
+  // pointer capture, anywhere), the gesture was cancelled or lost its
+  // capture, the button went away, or another press began. `pointerId` null
+  // ends whatever gesture there is. Always leaves the shared state clean, so
+  // the next open, by tap or pull, starts from nothing.
+  const end = useCallback((pointerId: number | null, cancelled: boolean, timeStamp?: number) => {
+    const current = gesture.current
+    if (!current || (pointerId !== null && pointerId !== current.id)) return
     gesture.current = null
-    if (!current.moved) return
-    releasedAt.current = event.timeStamp
+    current.unlisten()
     const state = pull.current
     state.active = false
-    const open = !cancelled && state.travel > PULL_OPEN_PX
-    // A release before the sheet mounted: it opens the usual way, or not at all.
+    if (!current.moved) return
+    // Only a lifted finger is followed by a click.
+    if (!cancelled && timeStamp !== undefined) releasedAt.current = timeStamp
+    // Up and let go is an open, however short: a tap that drifted must not
+    // close what it opened. Only a pull taken back drops the sheet.
+    const open = !cancelled && !(current.peak > PULL_OPEN_PX && state.travel <= PULL_OPEN_PX)
+    // Before the sheet mounted: it opens the usual way, or not at all.
     if (!state.sheet) {
       if (!open) handlers.current.onClose()
       return
     }
     state.sheet.release(open, () => { if (!open) handlers.current.onClose() })
-  }
+  }, [])
+
+  // The button can be taken away mid-pull (a question replaces it): its
+  // pointerup will never come.
+  const watch = useCallback((el: HTMLElement | null) => { if (!el) end(null, true) }, [end])
 
   const trigger = {
+    ref: watch,
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-      if (gesture.current || (event.pointerType === 'mouse' && event.button !== 0) || !isBottomSheet() || !canDragSheets()) return
-      gesture.current = { id: event.pointerId, y0: event.clientY, moved: false }
+      // A press that begins while a gesture is on record means that gesture's end was missed.
+      end(null, true)
+      releasedAt.current = -Infinity
+      pull.current.active = false
+      pull.current.travel = 0
+      if ((event.pointerType === 'mouse' && event.button !== 0) || !isBottomSheet() || !canDragSheets()) return
+      let unlisten = () => {}
       try {
         event.currentTarget.setPointerCapture(event.pointerId)
       } catch {
-        // No capture (an old webview, jsdom): moves over the button still count.
+        // No capture (an old webview, jsdom): the release can land anywhere, so listen for it there.
+        const onMove = (e: PointerEvent) => move(e.pointerId, e.clientY)
+        const onUp = (e: PointerEvent) => end(e.pointerId, false, e.timeStamp)
+        const onCancel = (e: PointerEvent) => end(e.pointerId, true)
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', onUp)
+        window.addEventListener('pointercancel', onCancel)
+        unlisten = () => {
+          window.removeEventListener('pointermove', onMove)
+          window.removeEventListener('pointerup', onUp)
+          window.removeEventListener('pointercancel', onCancel)
+        }
       }
+      gesture.current = { id: event.pointerId, y0: event.clientY, moved: false, peak: 0, unlisten }
     },
-    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-      const current = gesture.current
-      if (!current || event.pointerId !== current.id) return
-      const state = pull.current
-      state.travel = Math.max(0, current.y0 - event.clientY)
-      if (!current.moved) {
-        if (state.travel <= PULL_START_PX) return
-        current.moved = true
-        state.active = true
-        // Whatever sheet was here before is gone; the new one signs in when it mounts.
-        state.sheet = null
-        handlers.current.onOpen()
-      }
-      state.sheet?.follow(state.travel)
-    },
-    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => end(event, false),
-    onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => end(event, true),
-    // The click that follows a pull is not a tap.
+    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => move(event.pointerId, event.clientY),
+    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => end(event.pointerId, false, event.timeStamp),
+    onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => end(event.pointerId, true),
+    // After a normal release the gesture is already over and this does nothing.
+    onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) => end(event.pointerId, true),
     onClickCapture: (event: ReactMouseEvent<HTMLElement>) => {
+      // A tap or a key press never opens the sheet under a finger.
+      if (!gesture.current) pull.current.active = false
+      // The click that follows a pull is not a tap: the pull already decided.
       if (event.timeStamp - releasedAt.current > 500) return
       releasedAt.current = -Infinity
       event.preventDefault()
@@ -201,6 +242,23 @@ export function Sheet({ open, title, header, onClose, locked = false, pull, chil
   const cancelSettle = useRef<(() => void) | null>(null)
   const pullRef = useRef(pull)
   pullRef.current = pull
+  const live = useRef({ locked, onClose })
+  live.current = { locked, onClose }
+
+  // A glide must not outlive its sheet: its timer would act on a sheet that
+  // has closed, or close the one opened since.
+  useEffect(() => {
+    if (open) return
+    cancelSettle.current?.()
+    cancelSettle.current = null
+    drag.current = null
+    opened.current = null
+  }, [open])
+  useEffect(() => () => {
+    cancelSettle.current?.()
+    cancelSettle.current = null
+    opened.current = null
+  }, [])
 
   // Runs when the panel mounts (Radix mounts it a pass after `open` turns
   // true, so an effect on `open` would be too early).
@@ -221,7 +279,7 @@ export function Sheet({ open, title, header, onClose, locked = false, pull, chil
         follow: (travel) => place(el, overlay.current, Math.max(0, height - travel), height),
         release: (stay, done) => {
           cancelSettle.current?.()
-          cancelSettle.current = settle(el, overlay.current, !stay, () => { if (stay) hapticImpact(); done() })
+          cancelSettle.current = settle(el, overlay.current, !stay, () => { if (opened.current !== el) return; if (stay) hapticImpact(); done() })
         },
       }
       // Pulled open: it starts under the finger, not with the slide below.
@@ -270,8 +328,18 @@ export function Sheet({ open, title, header, onClose, locked = false, pull, chil
     drag.current = null
     if (!el) return
     const speed = current.travel / Math.max(1, event.timeStamp - current.t0)
-    const close = !cancelled && (current.travel > current.height * CLOSE_FRACTION || (speed > FLICK_PX_PER_MS && current.travel > FLICK_MIN_PX))
-    cancelSettle.current = settle(el, overlay.current, close, close ? () => { hapticImpact(); onClose() } : undefined)
+    // `locked` may have turned on since the finger went down.
+    const close = !cancelled && !locked && (current.travel > current.height * CLOSE_FRACTION || (speed > FLICK_PX_PER_MS && current.travel > FLICK_MIN_PX))
+    cancelSettle.current = settle(el, overlay.current, close, close ? () => {
+      // Closed or replaced while it glided: nothing left to close.
+      if (opened.current !== el) return
+      if (live.current.locked) {
+        cancelSettle.current = settle(el, overlay.current, false)
+        return
+      }
+      hapticImpact()
+      live.current.onClose()
+    } : undefined)
   }
 
   return (

@@ -43,15 +43,23 @@ describe('agentStatus — what a running agent reports', () => {
 
   it.each([
     ['an older runtime that reports no work', { ...running(), activity: {} } as Agent, 'Legacy reporting'],
-    ['a report the server marked unavailable', running({ state: 'unavailable', reason: 'contact_stale' }), 'Last contact is stale'],
-    ['an invalid report', running({ backgroundCount: -1 }), 'Invalid activity signal'],
     ['an unanchored report', (() => { const a = running(); a.activity!.work = { ...a.activity!.work! }; return a })(), 'Activity not yet verified'],
   ])('is Running, never Idle, for %s', (_why, agent, detail) => {
     expect(status(agent)).toEqual({ id: 'running', label: 'Running', detail })
   })
 
-  it('is Running once the lease has run out', () => {
-    expect(agentStatus(running(), { now: NOW + 60000 })).toMatchObject({ id: 'running', label: 'Running', detail: 'No recent activity signal' })
+  // The agent runs, but what it is doing cannot be told: said so, in the
+  // warning colour, never passed off as a healthy "Running".
+  it.each([
+    ['a report the server marked unavailable', running({ state: 'unavailable', reason: 'contact_stale' }), 'Last contact is stale'],
+    ['a report the server marked stale', running({ state: 'unavailable', reason: 'reporter_stale' }), 'No recent activity signal'],
+    ['an invalid report', running({ backgroundCount: -1 }), 'Invalid activity signal'],
+  ])('is "No activity report", still id running, for %s', (_why, agent, detail) => {
+    expect(status(agent)).toEqual({ id: 'running', label: 'No activity report', detail, warn: true })
+  })
+
+  it('is "No activity report" once the lease has run out', () => {
+    expect(agentStatus(running(), { now: NOW + 60000 })).toEqual({ id: 'running', label: 'No activity report', detail: 'No recent activity signal', warn: true })
   })
 
   it('is Running, with no activity, when a stop was asked for or the server left it out', () => {

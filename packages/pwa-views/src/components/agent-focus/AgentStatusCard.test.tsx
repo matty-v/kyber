@@ -105,6 +105,19 @@ describe('AgentStatusCard', () => {
 })
 
 describe('AgentStatusLabel', () => {
+  it('says "No activity report" in the warning colour for a running agent whose report cannot be trusted; a plain Running stays neutral', () => {
+    const { card } = show({ id: 'running', label: 'No activity report', detail: 'No recent activity signal', warn: true })
+    const label = within(card).getByTestId('agent-status-label')
+    expect(label).toHaveTextContent('No activity report')
+    expect(label).toHaveAttribute('data-warn', 'true')
+    expect(label.className).toContain('text-warn')
+    expect(label.className).not.toContain('text-text-secondary')
+    render(<AgentStatusLabel status={{ id: 'running', label: 'Running' }} />)
+    const plain = screen.getAllByTestId('agent-status-label')[1]
+    expect(plain).not.toHaveAttribute('data-warn')
+    expect(plain.className).toContain('text-text-secondary')
+  })
+
   it('pulses its dot only while waiting on the operator', () => {
     const { container, rerender } = render(<AgentStatusLabel status={{ id: 'waiting', label: 'Waiting on you' }} />)
     expect(container.querySelector('[aria-hidden]')!.className).toContain('motion-safe:animate-status-breathe-fast')

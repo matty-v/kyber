@@ -7,7 +7,8 @@ describe('mock mode: ?mockStatus', () => {
   it.each(MOCK_STATUSES)('makes the mock agent report what agentStatus() shows as %s', (status) => {
     // As the API client does for a fetched agent.
     const [agent] = recordActivityReceipt([withMockStatus(mockAgent, status)])
-    expect(agentStatus(agent).id).toBe(status)
+    if (status === 'stale') expect(agentStatus(agent)).toMatchObject({ id: 'running', label: 'No activity report', warn: true })
+    else expect(agentStatus(agent).id).toBe(status)
   })
 
   it('reads the status from the page address and ignores anything else', () => {

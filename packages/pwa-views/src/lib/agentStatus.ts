@@ -21,7 +21,13 @@ export interface AgentStatusView {
   label: string
   /** One more line for the details sheet: what runs in the background, or why the activity is unknown. */
   detail?: string
+  /** The status is not to be trusted as it stands: shown in the warning colour. */
+  warn?: boolean
 }
+
+/** A running agent whose activity report is stale, invalid or incomplete. */
+export const NO_REPORT_LABEL = 'No activity report'
+const QUIET_REASONS = ['legacy_reporting', 'observation_unanchored']
 
 const PHASES: Record<Exclude<AgentPhase, 'Running' | 'NeedsAuth'>, AgentStatusView> = {
   // A new agent the controller has not written a phase for yet.
@@ -63,7 +69,12 @@ export function agentStatus(agent: Agent, { waitingOnOperator = false, now }: { 
     case 'waiting':
       return { id: 'idle', label: 'Idle' }
     case 'unavailable':
-      return { id: 'running', label: 'Running', detail: workReasons[work.reason ?? ''] }
+      // A runtime that never reports, or a report not yet verified, is
+      // plainly Running. A report that went stale, invalid or incomplete is
+      // said so: the agent may be fine, but the console cannot tell.
+      return QUIET_REASONS.includes(work.reason ?? '')
+        ? { id: 'running', label: 'Running', detail: workReasons[work.reason ?? ''] }
+        : { id: 'running', label: NO_REPORT_LABEL, detail: workReasons[work.reason ?? ''], warn: true }
     default:
       // Left out of activity: a stop was asked for, or the server excluded it.
       return { id: 'running', label: 'Running' }

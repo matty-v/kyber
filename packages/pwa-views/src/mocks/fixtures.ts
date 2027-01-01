@@ -107,7 +107,8 @@ export const mockAgent: Agent = {
 // agent report what `agentStatus()` turns into that status (read by the
 // `GET …/agents/alice` handler). `running` needs nothing: it is what the
 // agent shows without an activity report.
-export const MOCK_STATUSES = ['working', 'background', 'waiting', 'idle', 'signin', 'starting', 'stopped', 'failed'] as const
+// `stale` is a running agent whose activity report went stale ("No activity report").
+export const MOCK_STATUSES = ['working', 'background', 'waiting', 'idle', 'stale', 'signin', 'starting', 'stopped', 'failed'] as const
 export type MockStatus = typeof MOCK_STATUSES[number]
 
 export function mockStatusFromSearch(search: string): MockStatus | null {
@@ -133,6 +134,7 @@ export function withMockStatus<T extends Agent>(agent: T, status: MockStatus, no
     background: { state: 'background', foregroundCount: 0, backgroundCount: 2 },
     waiting: { state: 'waiting', foregroundCount: 0, backgroundCount: 0, needsInput: true },
     idle: { state: 'waiting', foregroundCount: 0, backgroundCount: 0 },
+    stale: { state: 'unavailable', reason: 'reporter_stale', foregroundCount: 0, backgroundCount: 0 },
   } as const
   return {
     ...agent,

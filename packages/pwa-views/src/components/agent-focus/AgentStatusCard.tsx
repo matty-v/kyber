@@ -49,7 +49,7 @@ export function agentStatusTint(id: AgentStatusId): string {
 export function AgentStatusLabel({ status, className = '' }: { status: AgentStatusView; className?: string }) {
   const look = LOOK[status.id]
   return (
-    <span data-testid="agent-status-label" data-status={status.id} className={`flex items-center gap-1.5 whitespace-nowrap font-semibold ${look.text} ${className}`}>
+    <span data-testid="agent-status-label" data-status={status.id} data-warn={status.warn ? 'true' : undefined} className={`flex items-center gap-1.5 whitespace-nowrap font-semibold ${status.warn ? 'text-warn' : look.text} ${className}`}>
       <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full bg-current ${look.motion === 'pulse' ? 'motion-safe:animate-status-breathe-fast' : ''}`} />
       {status.label}
     </span>

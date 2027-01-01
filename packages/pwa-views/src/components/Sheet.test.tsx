@@ -276,6 +276,63 @@ describe('Sheet: following the finger', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('springs back when the sheet was locked after the finger went down', () => {
+    onAPhone()
+    const onClose = vi.fn()
+    const sheet = (locked: boolean) => <Sheet open title="Actions for han" onClose={onClose} locked={locked}><button type="button">Row</button></Sheet>
+    const { rerender } = render(sheet(false))
+    const grab = screen.getByTestId('sheet-grab')
+    pointer(grab, 'pointerdown', 300)
+    pointer(grab, 'pointermove', 700, 1000)
+    rerender(sheet(true))
+    pointer(grab, 'pointerup', 700, 2000)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+  })
+
+  it('springs back when the sheet was locked while it glided shut', () => {
+    onAPhone({ reducedMotion: false })
+    vi.useFakeTimers()
+    const onClose = vi.fn()
+    const sheet = (locked: boolean) => <Sheet open title="Actions for han" onClose={onClose} locked={locked}><button type="button">Row</button></Sheet>
+    const { rerender } = render(sheet(false))
+    vi.advanceTimersByTime(500)
+    const grab = screen.getByTestId('sheet-grab')
+    pointer(grab, 'pointerdown', 300)
+    pointer(grab, 'pointermove', 700, 1000)
+    pointer(grab, 'pointerup', 700, 2000)
+    rerender(sheet(true))
+    vi.advanceTimersByTime(500)
+    expect(onClose).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(500)
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+  })
+
+  it.each(['kept mounted', 'unmounted'])('a glide that outlives its sheet (%s) never closes the sheet opened since', (how) => {
+    onAPhone({ reducedMotion: false })
+    vi.useFakeTimers()
+    const closed = vi.fn()
+    function Two({ which }: { which: 'a' | 'b' }) {
+      return (
+        <>
+          {(how === 'kept mounted' || which === 'a') && <Sheet open={which === 'a'} title="A" onClose={() => closed('a')}><p>a</p></Sheet>}
+          <Sheet open={which === 'b'} title="B" onClose={() => closed('b')}><p>b</p></Sheet>
+        </>
+      )
+    }
+    const { rerender } = render(<Two which="a" />)
+    vi.advanceTimersByTime(500)
+    const grab = screen.getByTestId('sheet-grab')
+    pointer(grab, 'pointerdown', 300)
+    pointer(grab, 'pointermove', 700, 1000)
+    pointer(grab, 'pointerup', 700, 2000)
+    // Gliding shut; before it lands the page shows the other sheet.
+    rerender(<Two which="b" />)
+    vi.advanceTimersByTime(1000)
+    expect(closed).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'B' }).style.transform).toBe('')
+  })
+
   it('shows a custom header in place of the title, which still names the dialog', () => {
     open({ title: 'Details for han', header: <span data-testid="custom-header">han</span> })
     expect(screen.getByRole('dialog', { name: 'Details for han' })).toBeInTheDocument()
@@ -284,12 +341,12 @@ describe('Sheet: following the finger', () => {
   })
 })
 
-function PullHarness({ onTap = () => {} }: { onTap?: () => void }) {
+function PullHarness({ onTap = () => {}, hideButton = false }: { onTap?: () => void; hideButton?: boolean }) {
   const [shown, setShown] = useState(false)
   const { pull, trigger } = useSheetPull(() => setShown(true), () => setShown(false))
   return (
     <>
-      <button type="button" onClick={() => { onTap(); setShown(true) }} {...trigger}>Actions</button>
+      {!hideButton && <button type="button" onClick={() => { onTap(); setShown(true) }} {...trigger}>Actions</button>}
       <Sheet open={shown} title="Actions for han" onClose={() => setShown(false)} pull={pull}>
         <button type="button">Row</button>
       </Sheet>
@@ -322,21 +379,121 @@ describe('useSheetPull: pull up to open', () => {
     expect(dialog.style.transform).toBe('')
   })
 
-  it('drops the sheet again after a short pull, and the click that follows does not reopen it', () => {
+  it('drops the sheet again only after a pull that went past the threshold and came back; the click that follows does not reopen it', () => {
     onAPhone()
     const onTap = vi.fn()
     render(<PullHarness onTap={onTap} />)
     const button = screen.getByRole('button', { name: 'Actions' })
     pointer(button, 'pointerdown', 800)
-    pointer(button, 'pointermove', 775, 40)
+    pointer(button, 'pointermove', 700, 40)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    pointer(button, 'pointerup', 775, 80)
+    pointer(button, 'pointermove', 780, 80)
+    pointer(button, 'pointerup', 780, 120)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     const click = new MouseEvent('click', { bubbles: true, cancelable: true })
-    Object.defineProperty(click, 'timeStamp', { value: 1000 + 90 })
+    Object.defineProperty(click, 'timeStamp', { value: 1000 + 130 })
     fireEvent(button, click)
     expect(onTap).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('a tap that drifts upward is still a tap: the sheet opens and stays open', () => {
+    onAPhone()
+    render(<PullHarness />)
+    const button = screen.getByRole('button', { name: 'Actions' })
+    // Under the slop nothing follows yet.
+    pointer(button, 'pointerdown', 800)
+    pointer(button, 'pointermove', 792, 20)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    pointer(button, 'pointermove', 780, 40)
+    pointer(button, 'pointerup', 780, 60)
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.style.transform).toBe('')
+    // The click that follows neither closes nor disturbs it.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    Object.defineProperty(click, 'timeStamp', { value: 1000 + 70 })
+    fireEvent(button, click)
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+  })
+
+  it('a button taken away mid-pull drops the sheet, and the next tap opens it fully', () => {
+    onAPhone()
+    const { rerender } = render(<PullHarness />)
+    pointer(screen.getByRole('button', { name: 'Actions' }), 'pointerdown', 800)
+    pointer(screen.getByRole('button', { name: 'Actions' }), 'pointermove', 700, 40)
+    expect(screen.getByRole('dialog').style.transform).toBe(`translateY(${SHEET_HEIGHT - 100}px)`)
+    // A question replaces the button: its pointerup never comes.
+    rerender(<PullHarness hideButton />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    rerender(<PullHarness />)
+    const button = screen.getByRole('button', { name: 'Actions' })
+    pointer(button, 'pointerdown', 800)
+    pointer(button, 'pointerup', 800, 30)
+    fireEvent.click(button)
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+    // And the open sheet can be dragged: nothing thinks a pull is still on.
+    const grab = screen.getByTestId('sheet-grab')
+    pointer(grab, 'pointerdown', 300)
+    pointer(grab, 'pointermove', 400, 500)
+    expect(screen.getByRole('dialog').style.transform).toBe('translateY(100px)')
+    pointer(grab, 'pointerup', 400, 2000)
+  })
+
+  it('a key press opens it fully even if a pull was left on record', () => {
+    onAPhone()
+    const { rerender } = render(<PullHarness />)
+    pointer(screen.getByRole('button', { name: 'Actions' }), 'pointerdown', 800)
+    pointer(screen.getByRole('button', { name: 'Actions' }), 'pointermove', 700, 40)
+    rerender(<PullHarness hideButton />)
+    rerender(<PullHarness />)
+    // No pointerdown first, as from the keyboard.
+    fireEvent.click(screen.getByRole('button', { name: 'Actions' }))
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+  })
+
+  it('without pointer capture, a release anywhere ends the pull and later pulls and taps work', () => {
+    onAPhone()
+    render(<PullHarness />)
+    const button = screen.getByRole('button', { name: 'Actions' })
+    pointer(button, 'pointerdown', 800)
+    pointer(button, 'pointermove', 750, 40)
+    // The finger has left the button: moves and the release arrive elsewhere.
+    pointer(document.body, 'pointermove', 600, 80)
+    expect(screen.getByRole('dialog').style.transform).toBe(`translateY(${SHEET_HEIGHT - 200}px)`)
+    pointer(document.body, 'pointerup', 600, 120)
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+    // Nothing is left listening or on record.
+    pointer(document.body, 'pointermove', 100, 200)
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    pointer(button, 'pointerdown', 800, 3000)
+    pointer(button, 'pointermove', 700, 3040)
+    expect(screen.getByRole('dialog').style.transform).toBe(`translateY(${SHEET_HEIGHT - 100}px)`)
+    pointer(button, 'pointerup', 700, 3080)
+    expect(screen.getByRole('dialog').style.transform).toBe('')
+  })
+
+  it('a pull that loses its pointer capture drops the sheet and leaves nothing on record', () => {
+    onAPhone()
+    const capture = vi.fn()
+    ;(HTMLElement.prototype as unknown as { setPointerCapture?: unknown }).setPointerCapture = capture
+    try {
+      render(<PullHarness />)
+      const button = screen.getByRole('button', { name: 'Actions' })
+      pointer(button, 'pointerdown', 800)
+      expect(capture).toHaveBeenCalledTimes(1)
+      pointer(button, 'pointermove', 700, 40)
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      fireEvent(button, new MouseEvent('lostpointercapture', { bubbles: true }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      pointer(button, 'pointerdown', 800, 3000)
+      pointer(button, 'pointerup', 800, 3030)
+      fireEvent.click(button)
+      expect(screen.getByRole('dialog').style.transform).toBe('')
+    } finally {
+      delete (HTMLElement.prototype as unknown as { setPointerCapture?: unknown }).setPointerCapture
+    }
   })
 
   it('a tap still opens it', async () => {
