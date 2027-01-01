@@ -109,6 +109,9 @@ describe('the status word on the card', () => {
     const { card } = show({ id: 'waiting', label: 'Waiting on you' })
     const label = within(card).getByTestId('agent-status-label')
     expect(within(label).getByText('Waiting on you').className).toContain('sr-only')
+    // No dot either: the tint and the motion say it.
+    expect(label.className).toContain('sr-only')
+    expect(within(card).queryByTestId('agent-status-dot')).not.toBeInTheDocument()
     // The model is never cut short to make room.
     expect(within(card).getByTestId('agent-status-model').className).not.toContain('truncate')
   })
