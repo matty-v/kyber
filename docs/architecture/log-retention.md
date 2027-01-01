@@ -1014,8 +1014,10 @@ agent's harness. It is the safety net for a wait Kyber cannot read: a
 permission prompt, or any dialog the readers above report as kind `other` or
 not at all. The console offers it as the "Terminal keys" row (↑, ↓, ⏎, esc,
 1, 2, 3) under "Open the terminal to see it." in the kind `other` card, and
-in the phone Actions sheet, where it is in reach even when nothing was
-detected. `pkg/api/routes_session_input.go`, beside the two routes of the
+nowhere else: the keys are the fallback for a wait the console cannot read,
+not an action, so the Actions sheet does not show them. A wait no reader
+reports at all (a Codex approval prompt, for example) is answered in the
+terminal. `pkg/api/routes_session_input.go`, beside the two routes of the
 next section, whose permission (`agents:exec` on the exact Agent), exec seam,
 audit admission and error mapping it shares.
 

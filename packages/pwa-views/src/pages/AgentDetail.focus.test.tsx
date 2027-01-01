@@ -808,17 +808,13 @@ describe('terminal keys for a wait that cannot be read', () => {
     expect(screen.queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
   })
 
-  it('keeps them in the Actions sheet when nothing was detected, above Restart pod, and the sheet stays open', async () => {
+  it('does not offer them in the Actions sheet: they are the fallback on the card only', async () => {
     const user = userEvent.setup()
     useAgentReturns(takesKeys)
     render(<Page url="/agents/lando" />)
     await user.click(actionsButton())
     const sheet = screen.getByRole('dialog', { name: 'Actions for lando' })
-    const keys = within(sheet).getByRole('group', { name: 'Terminal keys' })
-    expect(keys.compareDocumentPosition(within(sheet).getByRole('button', { name: 'Restart pod' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    await user.click(within(keys).getByRole('button', { name: 'Enter' }))
-    expect(input.keys.map((k) => [k.agent, k.key])).toEqual([['lando', 'enter']])
-    await act(async () => input.keys[0].settle({ kind: 'ok', message: '' }))
-    expect(screen.getByRole('dialog', { name: 'Actions for lando' })).toBeInTheDocument()
+    expect(within(sheet).queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Restart pod' })).toBeInTheDocument()
   })
 })

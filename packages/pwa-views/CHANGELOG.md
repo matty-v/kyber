@@ -1,5 +1,10 @@
 # @matty-v/kyber-pwa-views
 
+## 0.103.0
+
+- The status card has no status dot: the card's tint and motion alone show the status (the word stays for screen readers; the details sheet shows dot and word).
+- Terminal keys are only a fallback. The phone Actions sheet (`AgentActionsSheet`) no longer shows the "Terminal keys" row: the keys appear only on the card of a wait the console cannot read (`PendingQuestionCard`, kind `other`), on phone and desktop. A question or prompt the console can read shows its own options and no keys, as before.
+
 ## 0.102.0
 
 - The status card shows the status by colour and motion only (a dot, the tint and the movement); the word is in the details sheet and stays for screen readers. The model name is always shown in full: on a narrow card the agent name gives way.

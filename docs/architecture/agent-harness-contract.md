@@ -186,7 +186,8 @@ not.
   approval prompt (the acceptance run for MAT-272).
 - Availability (HC-09): no boot evidence. `available` while a declaring agent
   is Running with a usable runtime; `unavailable` with reason `unsupported`
-  otherwise. The console shows its "Terminal keys" row only when the agent's
+  otherwise. The console shows its "Terminal keys" row only on the card of a
+  wait it cannot read (kind `other`), and only when the agent's
   `runtimeCapabilities` reports it available; a missing key hides the row.
 - Failure behavior (HC-10): a runtime that does not declare it is refused
   with 422 and no key is sent. The key is one of a fixed list (`up`, `down`,

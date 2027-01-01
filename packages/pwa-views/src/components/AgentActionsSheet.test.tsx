@@ -174,58 +174,13 @@ describe('AgentActionsSheet', () => {
     })
   })
 
-  describe('Terminal keys', () => {
-    const sessionKeys = { 'session-restart': available, 'session-keys': available }
-    const keyNames = ['Up', 'Down', 'Enter', 'Escape', '1', '2', '3']
-
-    it('sit above Restart pod, in a group of their own, for a running agent whose runtime takes keys', () => {
-      const { sheet } = show({ runtimeCapabilities: sessionKeys })
-      const keys = within(sheet).getByRole('group', { name: 'Terminal keys' })
-      expect(within(keys).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(keyNames)
-      const restartPod = within(sheet).getByRole('button', { name: 'Restart pod' })
-      const signIn = within(sheet).getByRole('button', { name: 'Sign in again' })
-      // After the other actions, before the danger button.
-      expect(signIn.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(keys.compareDocumentPosition(restartPod) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      // Separated like the other groups, and not inside one of them.
-      const section = within(sheet).getByTestId('sheet-terminal-keys')
-      expect(section.className).toContain('border-t')
-      expect(section.contains(restartPod)).toBe(false)
-      expect(section.contains(signIn)).toBe(false)
-      // The rows are what they were.
-      const rows = rowsOf(sheet).filter((b) => !keys.contains(b)).map((b) => b.textContent)
-      expect(rows).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
-    })
-
-    it('send the key at once and leave the sheet open: no confirm, no close', async () => {
-      const user = userEvent.setup()
-      keySends.length = 0
-      const { sheet, onAction, onClose } = show({ runtimeCapabilities: sessionKeys })
-      await user.click(within(sheet).getByRole('button', { name: 'Enter' }))
-      expect(keySends.map((s) => [s.agent, s.key])).toEqual([['han', 'enter']])
-      expect(onAction).not.toHaveBeenCalled()
-      expect(onClose).not.toHaveBeenCalled()
-      expect(screen.getByRole('dialog', { name: 'Actions for han' })).toBeInTheDocument()
-    })
-
-    it('do not need an interrupt handler or session-input', () => {
-      const { sheet, rows } = show({ runtimeCapabilities: sessionKeys })
-      expect(within(sheet).getByRole('group', { name: 'Terminal keys' })).toBeInTheDocument()
-      expect(rows()).not.toContain('Interrupt')
-    })
-
-    it.each<[string, Partial<Agent>]>([
-      ['the runtime does not report session-keys', { runtimeCapabilities: { 'session-restart': available, 'session-input': available } }],
-      ['the runtime reports it unsupported', { runtimeCapabilities: { 'session-keys': { supported: false, state: 'unavailable', reason: 'unsupported' } } }],
-      ['the state is unknown', { runtimeCapabilities: { 'session-keys': unknown } }],
-      ['a control plane without discovery', { runtimeCapabilities: undefined }],
-      ['the agent is stopped', { phase: 'Stopped', runtimeCapabilities: sessionKeys }],
-      ['the agent needs sign-in', { phase: 'NeedsAuth', runtimeCapabilities: sessionKeys }],
-    ])('are hidden when %s', (_why, agent) => {
-      const { sheet } = show(agent)
-      expect(within(sheet).queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
-      expect(within(sheet).queryByTestId('sheet-terminal-keys')).not.toBeInTheDocument()
-    })
+  // The keys are only the fallback on a wait the console cannot read
+  // (PendingQuestionCard, kind "other"); they are never an action.
+  it('never shows terminal keys, whatever the runtime takes', () => {
+    const { sheet, rows } = show({ runtimeCapabilities: { 'session-restart': available, 'session-keys': available } })
+    expect(within(sheet).queryByRole('group', { name: 'Terminal keys' })).not.toBeInTheDocument()
+    expect(within(sheet).queryByTestId('sheet-terminal-keys')).not.toBeInTheDocument()
+    expect(rows()).toEqual(['Restart session', 'Sign in again', 'Restart pod'])
   })
 
   it('renders nothing while closed', () => {
