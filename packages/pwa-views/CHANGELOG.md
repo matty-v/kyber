@@ -1,5 +1,10 @@
 # @matty-v/kyber-pwa-views
 
+## 0.104.0
+
+- Phone agent details (`AgentDetailsSheet`) gain a **Jobs** section: each scheduled prompt with its schedule in words and how its last run went; pressing one shows its prompt in full with **Run now** and **Pause** / **Resume** (the same requests as the console's Jobs section: `POST …/jobs/{job}/run`, `PATCH …/agents/{name}` with the whole list). Adding, editing and deleting stay in the full console.
+- **Jobs** and **Skills** are closed by default in the details sheet; each heading says how many there are. Skills no longer show the first four with "Show all": opening the section lists all of them, and a skill with something wrong is flagged on the closed heading.
+
 ## 0.103.0
 
 - The status card has no status dot: the card's tint and motion alone show the status (the word stays for screen readers; the details sheet shows dot and word).
