@@ -72,6 +72,8 @@ vi.mock('../hooks/useAPI', () => ({
   useSetSubscriptionUsage: idleMutation,
   useSetPublicCapabilities: idleMutation,
   useAgentSkills: () => ({ data: null, isLoading: false, isError: false }),
+  usePatchAgentJobs: () => ({ mutate: vi.fn(), isPending: false }),
+  useRunAgentJob: () => ({ mutate: vi.fn(), isPending: false }),
   useDeleteAgent: idleMutation,
   useReauthorizeAgent: idleMutation,
   useReauthorizeAPIKey: idleMutation,
@@ -568,7 +570,12 @@ describe('phone agent screen — sheets', () => {
     expect(within(sheet).getByTestId('agent-goal-full')).toHaveTextContent(goal)
     expect(within(sheet).getByTestId('agent-status-label')).toHaveTextContent('Running')
     expect(within(within(sheet).getByRole('region', { name: 'Properties' })).getByText('falcon')).toBeInTheDocument()
-    expect(within(within(sheet).getByRole('region', { name: 'Skills' })).getByText('This agent has not reported its skills yet.')).toBeInTheDocument()
+    // Jobs and Skills are there, closed until pressed.
+    const skills = within(sheet).getByRole('region', { name: 'Skills' })
+    expect(within(sheet).getByRole('region', { name: 'Jobs' })).toBeInTheDocument()
+    expect(within(skills).queryByText('This agent has not reported its skills yet.')).not.toBeInTheDocument()
+    await user.click(within(skills).getByRole('button', { name: /^Skills/ }))
+    expect(within(skills).getByText('This agent has not reported its skills yet.')).toBeInTheDocument()
   })
 
   it('never has the details and the actions open together', async () => {

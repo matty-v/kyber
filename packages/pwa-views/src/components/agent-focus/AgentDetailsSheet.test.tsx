@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import type { Agent, AgentSkill, AgentSkills } from '../../lib/types'
 
 type Mutation = { mutate: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; isPending: boolean; error: unknown }
-const { skills, effortOptions, setEffort, setPermissionMode } = vi.hoisted(() => {
+const { skills, effortOptions, setEffort, setPermissionMode, patchJobs, runJob } = vi.hoisted(() => {
   // Applies at once and reports success, as a request that went through.
   const mutation = (): Mutation => ({ mutate: vi.fn((_vars: unknown, options?: { onSuccess?: () => void }) => options?.onSuccess?.()), reset: vi.fn(), isPending: false, error: null })
   return {
@@ -12,10 +12,12 @@ const { skills, effortOptions, setEffort, setPermissionMode } = vi.hoisted(() =>
     effortOptions: vi.fn(),
     setEffort: mutation(),
     setPermissionMode: mutation(),
+    patchJobs: mutation(),
+    runJob: mutation(),
   }
 })
 
-vi.mock('../../hooks/useAPI', () => ({ useAgentSkills: skills }))
+vi.mock('../../hooks/useAPI', () => ({ useAgentSkills: skills, usePatchAgentJobs: () => patchJobs, useRunAgentJob: () => runJob }))
 vi.mock('../../hooks/useReasoningEffort', () => ({ useEffortOptions: effortOptions, useSetAgentEffort: () => setEffort }))
 vi.mock('../PermissionMode', async (original) => ({
   ...(await original<typeof import('../PermissionMode')>()),
@@ -84,12 +86,12 @@ describe('AgentDetailsSheet', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('has the status, the goal, and the four sections, in that order', () => {
+  it('has the status, the goal, and the five sections, in that order', () => {
     const { sheet } = show()
     expect(within(sheet).getByTestId('agent-status-label')).toBeInTheDocument()
     const order = [
       within(sheet).getByTestId('agent-goal-full'),
-      ...['Settings', 'Properties', 'Skills', 'More'].map((name) => within(sheet).getByRole('region', { name })),
+      ...['Settings', 'Properties', 'Jobs', 'Skills', 'More'].map((name) => within(sheet).getByRole('region', { name })),
     ]
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
@@ -281,33 +283,158 @@ describe('AgentDetailsSheet', () => {
     })
   })
 
-  describe('skills', () => {
-    it('asks for the agent\'s skills and lists them read-only, the first four and then all', async () => {
+  describe('jobs', () => {
+    const hour = 3600_000
+    const jobs = [
+      { name: 'morning-triage', schedule: '0 9 * * *', prompt: 'Summarize the pull requests opened overnight.\nFlag the ones that need review.' },
+      { name: 'weekly-tidy', schedule: '0 6 * * 1', prompt: 'Tidy memory.' },
+      { name: 'dep-check', schedule: '0 */6 * * *', prompt: 'Check dependencies.', paused: true },
+    ]
+    const lastJobRuns = [
+      { jobName: 'morning-triage', startedAt: new Date(Date.now() - 2 * hour).toISOString(), outcome: 'success' },
+      { jobName: 'weekly-tidy', startedAt: new Date(Date.now() - 50 * hour).toISOString(), outcome: 'failed', error: 'dispatch: timeout' },
+    ]
+    const withJobs = { jobs, lastJobRuns } as Partial<Agent>
+    async function openJobs(patch: Partial<Agent> = withJobs) {
       const user = userEvent.setup()
+      const view = show(patch)
+      const section = within(view.sheet).getByRole('region', { name: 'Jobs' })
+      await user.click(within(section).getByRole('button', { name: /^Jobs/ }))
+      return { ...view, user, section }
+    }
+
+    it('is closed until its heading is pressed, and the heading says how many', async () => {
+      const { sheet } = show(withJobs)
+      const section = within(sheet).getByRole('region', { name: 'Jobs' })
+      const heading = within(section).getByRole('button', { name: /^Jobs/ })
+      expect(heading).toHaveAttribute('aria-expanded', 'false')
+      expect(within(heading).getByTestId('fold-count')).toHaveTextContent('3')
+      expect(within(section).queryByTestId('job')).not.toBeInTheDocument()
+      await userEvent.setup().click(heading)
+      expect(heading).toHaveAttribute('aria-expanded', 'true')
+      expect(within(section).getAllByTestId('job')).toHaveLength(3)
+    })
+
+    it('says when each job runs, in words, and how its last run went', async () => {
+      const { section } = await openJobs()
+      const rows = within(section).getAllByTestId('job')
+      expect(rows[0]).toHaveTextContent('morning-triage')
+      expect(rows[0]).toHaveTextContent('Daily at 9 AM')
+      expect(within(rows[0]).getByTestId('job-last-run')).toHaveTextContent('✓ 2h ago')
+      expect(within(rows[1]).getByTestId('job-last-run')).toHaveTextContent('✗ Failed 2d ago')
+      expect(within(rows[2]).getByTestId('job-last-run')).toHaveTextContent('Never run')
+      expect(within(rows[2]).getByTestId('job-paused')).toHaveTextContent('Paused')
+      expect(within(rows[0]).queryByTestId('job-paused')).not.toBeInTheDocument()
+      // Nothing is open, so there is no prompt and nothing to run.
+      expect(within(section).queryByTestId('job-prompt')).not.toBeInTheDocument()
+      expect(within(section).queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument()
+    })
+
+    it('shows one job\'s whole prompt with Run now and Pause when pressed; pressing another closes it', async () => {
+      const { section, user } = await openJobs()
+      await user.click(within(section).getByRole('button', { name: /morning-triage/ }))
+      expect(within(section).getByTestId('job-prompt').textContent).toBe(jobs[0].prompt)
+      expect(within(section).getByRole('button', { name: 'Run now' })).toBeEnabled()
+      expect(within(section).getByRole('button', { name: 'Pause' })).toBeEnabled()
+      await user.click(within(section).getByRole('button', { name: /weekly-tidy/ }))
+      expect(within(section).getAllByTestId('job-prompt')).toHaveLength(1)
+      expect(within(section).getByTestId('job-prompt')).toHaveTextContent('Tidy memory.')
+      // A failed run says why.
+      expect(within(section).getByRole('alert')).toHaveTextContent('Last run: dispatch: timeout')
+    })
+
+    it('Run now runs that job, the request the console\'s Jobs section sends', async () => {
+      const { section, user } = await openJobs()
+      await user.click(within(section).getByRole('button', { name: /morning-triage/ }))
+      await user.click(within(section).getByRole('button', { name: 'Run now' }))
+      expect(runJob.mutate).toHaveBeenCalledWith({ name: 'han', jobName: 'morning-triage' })
+      expect(patchJobs.mutate).not.toHaveBeenCalled()
+    })
+
+    it('Pause and Resume send the whole list with only that job changed', async () => {
+      const { section, user } = await openJobs()
+      await user.click(within(section).getByRole('button', { name: /morning-triage/ }))
+      await user.click(within(section).getByRole('button', { name: 'Pause' }))
+      expect(patchJobs.mutate).toHaveBeenLastCalledWith({ name: 'han', jobs: [{ ...jobs[0], paused: true }, jobs[1], jobs[2]] })
+      await user.click(within(section).getByRole('button', { name: /dep-check/ }))
+      await user.click(within(section).getByRole('button', { name: 'Resume' }))
+      expect(patchJobs.mutate).toHaveBeenLastCalledWith({ name: 'han', jobs: [jobs[0], jobs[1], { ...jobs[2], paused: undefined }] })
+    })
+
+    it('a paused job cannot be run, and says why', async () => {
+      const { section, user } = await openJobs()
+      await user.click(within(section).getByRole('button', { name: /dep-check/ }))
+      expect(within(section).getByRole('button', { name: 'Run now' })).toBeDisabled()
+      expect(within(section).getByTestId('job-why')).toHaveTextContent('Paused: resume it to run it.')
+    })
+
+    it('a job that needs turn hooks cannot be run or resumed on a runtime without them', async () => {
+      const needy = [{ ...jobs[0], exclusive: true }, { ...jobs[2], clearContextAfter: true }]
+      const { section, user } = await openJobs({ jobs: needy })
+      await user.click(within(section).getByRole('button', { name: /morning-triage/ }))
+      expect(within(section).getByRole('button', { name: 'Run now' })).toBeDisabled()
+      expect(within(section).getByRole('button', { name: 'Pause' })).toBeEnabled()
+      expect(within(section).getByTestId('job-why')).toHaveTextContent('Needs turn hooks')
+      await user.click(within(section).getByRole('button', { name: /dep-check/ }))
+      expect(within(section).getByRole('button', { name: 'Resume' })).toBeDisabled()
+    })
+
+    it('offers no way to add, edit or delete a job', async () => {
+      const { section, user } = await openJobs()
+      await user.click(within(section).getByRole('button', { name: /morning-triage/ }))
+      expect(within(section).queryByRole('button', { name: /add|edit|delete/i })).not.toBeInTheDocument()
+    })
+
+    it('says so for an agent without jobs', async () => {
+      const { section } = await openJobs({ jobs: undefined })
+      expect(within(within(section).getByRole('button', { name: /^Jobs/ })).getByTestId('fold-count')).toHaveTextContent('0')
+      expect(within(section).getByText('No scheduled jobs. Add one from the full console.')).toBeInTheDocument()
+    })
+  })
+
+  describe('skills', () => {
+    async function openSkills() {
+      const user = userEvent.setup()
+      const view = show()
+      const section = within(view.sheet).getByRole('region', { name: 'Skills' })
+      await user.click(within(section).getByRole('button', { name: /^Skills/ }))
+      return { ...view, section }
+    }
+
+    it('is closed until its heading is pressed, and the heading says how many', () => {
       const { sheet } = show()
       expect(skills).toHaveBeenCalledWith('han', true)
       const section = within(sheet).getByRole('region', { name: 'Skills' })
-      expect(within(section).getByRole('heading')).toHaveTextContent('Skills · 6')
-      const names = () => within(section).getAllByRole('listitem').map((li) => li.querySelector('.font-mono')?.textContent)
-      expect(names()).toEqual(['sync-identity', 'telegram-messaging', 'restart', 'compact-memory'])
+      const heading = within(section).getByRole('button', { name: /^Skills/ })
+      expect(heading).toHaveAttribute('aria-expanded', 'false')
+      expect(within(heading).getByTestId('fold-count')).toHaveTextContent('6')
+      expect(within(section).queryByRole('list')).not.toBeInTheDocument()
+    })
+
+    it('lists every skill read-only once opened', async () => {
+      const { section } = await openSkills()
+      const names = within(section).getAllByRole('listitem').map((li) => li.querySelector('.font-mono')?.textContent)
+      expect(names).toEqual(SIX.map((s) => s.name))
       expect(within(section).getByText('What sync-identity does')).toBeInTheDocument()
       expect(within(section).getAllByRole('listitem')[0]).toHaveTextContent('Own')
       expect(within(section).getAllByRole('listitem')[1]).toHaveTextContent('Platform')
       // Nothing to press in the list itself.
       expect(within(within(section).getByRole('list')).queryByRole('button')).not.toBeInTheDocument()
-      await user.click(within(section).getByRole('button', { name: 'Show all 6' }))
-      expect(names()).toEqual(SIX.map((s) => s.name))
-      expect(within(section).queryByRole('button')).not.toBeInTheDocument()
     })
 
-    it('never folds away a skill with something wrong', () => {
+    it('flags a skill with something wrong on the closed heading', async () => {
       const list = [...SIX.slice(0, 5), skill('broken-one', { linked: [], issues: [{ code: 'not_linked', severity: 'error', detail: 'Not linked into any runtime' }] })]
       skills.mockReturnValue({ data: report(list), isLoading: false, error: null })
       const { sheet } = show()
       const section = within(sheet).getByRole('region', { name: 'Skills' })
-      expect(within(section).getAllByRole('listitem')).toHaveLength(6)
+      expect(within(section).getByTestId('skills-flag')).toHaveTextContent('Broken')
+      await userEvent.setup().click(within(section).getByRole('button', { name: /^Skills/ }))
       expect(within(section).getAllByRole('listitem')[5]).toHaveTextContent('Broken')
-      expect(within(section).queryByRole('button', { name: /Show all/ })).not.toBeInTheDocument()
+    })
+
+    it('has no flag when every skill is fine', () => {
+      const { sheet } = show()
+      expect(within(sheet).queryByTestId('skills-flag')).not.toBeInTheDocument()
     })
 
     it.each([
@@ -315,10 +442,10 @@ describe('AgentDetailsSheet', () => {
       ['an agent that has not reported', { data: null, isLoading: false, error: null }, 'This agent has not reported its skills yet.'],
       ['no skills', { data: report([]), isLoading: false, error: null }, 'This agent has no skills installed.'],
       ['a failed read', { data: undefined, isLoading: false, error: new Error('skills: 500') }, 'Failed to load skills: skills: 500'],
-    ])('says so for %s', (_what, result, text) => {
+    ])('says so for %s once opened', async (_what, result, text) => {
       skills.mockReturnValue(result)
-      const { sheet } = show()
-      expect(within(within(sheet).getByRole('region', { name: 'Skills' })).getByText(text)).toBeInTheDocument()
+      const { section } = await openSkills()
+      expect(within(section).getByText(text)).toBeInTheDocument()
     })
   })
 

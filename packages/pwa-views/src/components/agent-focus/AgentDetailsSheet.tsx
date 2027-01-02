@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { ChevronRight, Lock, PanelsTopLeft, type LucideIcon } from 'lucide-react'
+import { ChevronDown, ChevronRight, CirclePlay, Lock, PanelsTopLeft, Pause, Play, type LucideIcon } from 'lucide-react'
+import { formatRelativeTime } from '../AgentActivityDot'
 import { AgentAvatar } from '../AgentAvatar'
 import { Button } from '../Button'
 import { ModelPicker, agentModelLabel, type ModelCatalogState } from '../ModelSheet'
@@ -8,12 +9,13 @@ import { Sheet } from '../Sheet'
 import { SourceBadge, isBroken } from '../SkillsTab'
 import { AgentStatusLabel, agentStatusTint } from './AgentStatusCard'
 import { useActivityClock } from '../../hooks/useActivityClock'
-import { useAgentSkills } from '../../hooks/useAPI'
+import { useAgentSkills, usePatchAgentJobs, useRunAgentJob } from '../../hooks/useAPI'
 import { useEffortOptions, useSetAgentEffort } from '../../hooks/useReasoningEffort'
 import { agentStatus } from '../../lib/agentStatus'
-import { hapticSelection } from '../../lib/telegram'
+import { humanizeCron } from '../../lib/cron'
+import { hapticImpact, hapticSelection } from '../../lib/telegram'
 import { agentContract } from '../../lib/runtime-contract'
-import type { Agent, AgentSkill } from '../../lib/types'
+import type { Agent, AgentJob, AgentJobRun, AgentSkill } from '../../lib/types'
 
 interface Props {
   open: boolean
@@ -36,8 +38,6 @@ interface Props {
 type Setting = 'model' | 'effort' | 'permission'
 
 const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring'
-// How many skills show before "Show all".
-const SKILLS_SHOWN = 4
 
 function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className="mb-1 mt-5 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-text-muted">{children}</h3>
@@ -217,51 +217,151 @@ function Property({ label, value }: { label: string; value?: string }) {
 
 const skillKey = (skill: AgentSkill) => `${skill.source}-${skill.sourcePackage ?? ''}-${skill.name}`
 
+/**
+ * A section that is closed until its heading is pressed: the heading says what
+ * is inside and how many, so the sheet stays short until one is wanted.
+ */
+function Fold({ name, count, flag, children }: { name: string; count?: number; flag?: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const panelId = useId()
+  return (
+    <section aria-label={name} className="border-b border-border-subtle">
+      <h3>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
+          onClick={() => { hapticSelection(); setOpen((was) => !was) }}
+          className={`flex min-h-[52px] w-full items-center gap-2 text-left text-[15px] font-semibold text-text-primary transition-colors active:bg-surface-overlay ${FOCUS}`}
+        >
+          <span>{name}</span>
+          {count !== undefined && <span data-testid="fold-count" className="rounded-full border border-border-default px-2 text-xs font-medium leading-5 text-text-secondary">{count}</span>}
+          {flag}
+          <ChevronDown aria-hidden className={`ml-auto h-4 w-4 shrink-0 text-text-muted transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+      </h3>
+      {open && <div id={panelId} className="animate-fade-in pb-3">{children}</div>}
+    </section>
+  )
+}
+
+// How the job's last run went, in a few words.
+function LastRun({ run }: { run?: AgentJobRun }) {
+  if (!run) return <span className="text-text-muted">Never run</span>
+  const when = formatRelativeTime(run.startedAt)
+  if (run.outcome === 'success') return <span className="text-success">✓ {when}</span>
+  if (run.outcome === 'failed') return <span className="text-danger">✗ Failed {when}</span>
+  return <span className="text-text-muted">Skipped {when}</span>
+}
+
+const jobNeedsTurnHooks = (job: AgentJob) => Boolean(job.exclusive || job.clearContextAfter)
+
+// The agent's scheduled prompts: when each runs and how its last run went.
+// Pressing one shows its prompt in full with Run now and Pause / Resume, the
+// same two requests the console's Jobs section sends. Adding, editing and
+// deleting stay in the full console.
+function Jobs({ agent, onBusy }: { agent: Agent; onBusy: (busy: boolean) => void }) {
+  const patchJobs = usePatchAgentJobs()
+  const runJob = useRunAgentJob()
+  useBusy(patchJobs.isPending || runJob.isPending, onBusy)
+  const [openJob, setOpenJob] = useState<string | null>(null)
+  const jobs = agent.jobs ?? []
+  const turnHooks = agent.runtimeCapabilities?.['job-turn-hooks']?.state === 'available'
+  const togglePaused = (name: string) => {
+    hapticImpact()
+    patchJobs.mutate({ name: agent.id, jobs: jobs.map((job) => (job.name === name ? { ...job, paused: job.paused ? undefined : true } : job)) })
+  }
+  return (
+    <Fold name="Jobs" count={jobs.length}>
+      {jobs.length === 0 ? <p className="py-2 text-sm text-text-muted">No scheduled jobs. Add one from the full console.</p> : (
+        <ul className="space-y-2">
+          {jobs.map((job) => {
+            const open = openJob === job.name
+            const run = agent.lastJobRuns?.find((r) => r.jobName === job.name)
+            const hooksBlocked = !turnHooks && jobNeedsTurnHooks(job)
+            const why = hooksBlocked ? 'Needs turn hooks, which this agent\'s runtime does not have right now.' : job.paused ? 'Paused: resume it to run it.' : ''
+            return (
+              <li key={job.name} data-testid="job" className={`rounded-xl border bg-surface-overlay ${open ? 'border-border-default' : 'border-border-subtle'}`}>
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => { hapticSelection(); setOpenJob(open ? null : job.name) }}
+                  className={`block w-full rounded-xl px-3.5 py-3 text-left transition-colors active:bg-surface-raised ${FOCUS}`}
+                >
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className={`min-w-0 text-[15px] font-semibold text-text-primary [overflow-wrap:anywhere] ${job.paused ? 'opacity-60' : ''}`}>{job.name}</span>
+                    {job.paused && <span data-testid="job-paused" className="shrink-0 rounded-full border border-border-default px-2 text-[11px] leading-5 text-text-secondary">Paused</span>}
+                    <span data-testid="job-last-run" className="ml-auto shrink-0 whitespace-nowrap text-xs"><LastRun run={run} /></span>
+                  </span>
+                  <span className={`mt-0.5 block text-[13px] text-text-secondary ${job.paused ? 'opacity-60' : ''}`}>{humanizeCron(job.schedule) ?? job.schedule}</span>
+                </button>
+                {open && (
+                  <div className="animate-fade-in px-3.5 pb-3.5">
+                    <p data-testid="job-prompt" className="select-text whitespace-pre-wrap rounded-lg bg-surface-sunken px-3 py-2.5 text-[13px] leading-snug text-text-secondary [overflow-wrap:anywhere]">{job.prompt}</p>
+                    {run?.outcome === 'failed' && run.error && (
+                      <p role="alert" className="mt-2 text-xs text-danger [overflow-wrap:anywhere]">{run.error === 'runtime_capability_unavailable' ? 'Last run: turn hooks unavailable' : `Last run: ${run.error}`}</p>
+                    )}
+                    <div className="mt-3 flex gap-2">
+                      <Button variant="primary" size="lg" className="flex-1" disabled={runJob.isPending || Boolean(job.paused) || hooksBlocked}
+                        onClick={() => { hapticImpact(); runJob.mutate({ name: agent.id, jobName: job.name }) }}>
+                        <Play aria-hidden className="h-4 w-4" /> Run now
+                      </Button>
+                      <Button variant="secondary" size="lg" className="flex-1 border border-border-default" disabled={patchJobs.isPending || (Boolean(job.paused) && hooksBlocked)} onClick={() => togglePaused(job.name)}>
+                        {job.paused ? <><CirclePlay aria-hidden className="h-4 w-4" /> Resume</> : <><Pause aria-hidden className="h-4 w-4" /> Pause</>}
+                      </Button>
+                    </div>
+                    {why && <p data-testid="job-why" className="mt-2 text-xs text-text-muted">{why}</p>}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </Fold>
+  )
+}
+
 // Every skill the agent's own disk scan reported, read-only (the same report
-// the console's Skills section shows in full).
+// the console's Skills section shows in full). Closed until asked for; a
+// skill with something wrong is flagged on the heading.
 function Skills({ agentName }: { agentName: string }) {
   const { data, isLoading, error } = useAgentSkills(agentName, true)
-  const [all, setAll] = useState(false)
   const skills = data?.skills ?? []
-  // A skill with something wrong is never folded away.
-  const troubled = skills.some((skill) => (skill.issues ?? []).length > 0)
-  const shown = all || troubled ? skills : skills.slice(0, SKILLS_SHOWN)
+  const troubles = skills.flatMap((skill) => skill.issues ?? [])
+  const flag = troubles.length > 0 ? (
+    <span data-testid="skills-flag" className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${isBroken(troubles) ? 'bg-danger-muted text-danger' : 'bg-warn-muted text-warn'}`}>
+      {isBroken(troubles) ? 'Broken' : 'Has warnings'}
+    </span>
+  ) : undefined
   return (
-    <section aria-label="Skills">
-      <SectionTitle>Skills{data ? ` · ${skills.length}` : ''}</SectionTitle>
+    <Fold name="Skills" count={data ? skills.length : undefined} flag={flag}>
       {isLoading ? <p className="py-2 text-sm text-text-muted">Loading skills…</p>
         : error ? <p role="alert" className="py-2 text-sm text-danger">Failed to load skills: {error instanceof Error ? error.message : 'Unknown error'}</p>
           : !data ? <p className="py-2 text-sm text-text-muted">This agent has not reported its skills yet.</p>
             : skills.length === 0 ? <p className="py-2 text-sm text-text-muted">This agent has no skills installed.</p>
               : (
-                <>
-                  <ul>
-                    {shown.map((skill) => {
-                      const issues = skill.issues ?? []
-                      return (
-                        <li key={skillKey(skill)} className="border-b border-border-subtle py-2.5">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="min-w-0 font-mono text-sm font-semibold text-text-primary [overflow-wrap:anywhere]">{skill.name}</span>
-                            <SourceBadge skill={skill} />
-                            {issues.length > 0 && (
-                              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${isBroken(issues) ? 'bg-danger-muted text-danger' : 'bg-warn-muted text-warn'}`}>
-                                {isBroken(issues) ? 'Broken' : 'Has warnings'}
-                              </span>
-                            )}
-                          </div>
-                          {skill.description && <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">{skill.description}</p>}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                  {shown.length < skills.length && (
-                    <button type="button" onClick={() => setAll(true)} className={`min-h-[46px] w-full text-left text-sm font-medium text-accent transition-colors active:bg-surface-overlay ${FOCUS}`}>
-                      Show all {skills.length}
-                    </button>
-                  )}
-                </>
+                <ul>
+                  {skills.map((skill) => {
+                    const issues = skill.issues ?? []
+                    return (
+                      <li key={skillKey(skill)} className="border-b border-border-subtle py-2.5 last:border-b-0">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="min-w-0 font-mono text-sm font-semibold text-text-primary [overflow-wrap:anywhere]">{skill.name}</span>
+                          <SourceBadge skill={skill} />
+                          {issues.length > 0 && (
+                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${isBroken(issues) ? 'bg-danger-muted text-danger' : 'bg-warn-muted text-warn'}`}>
+                              {isBroken(issues) ? 'Broken' : 'Has warnings'}
+                            </span>
+                          )}
+                        </div>
+                        {skill.description && <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">{skill.description}</p>}
+                      </li>
+                    )
+                  })}
+                </ul>
               )}
-    </section>
+    </Fold>
   )
 }
 
@@ -286,7 +386,7 @@ function Link({ icon: Icon, children, onClick }: { icon: LucideIcon; children: R
 /**
  * Everything ABOUT the agent, opened from the phone screen's status card: its
  * status, its goal in full, the settings it runs with (each opens in place,
- * never a sheet on a sheet), what it runs on, its skills, and the screens
+ * never a sheet on a sheet), what it runs on, its jobs and skills (closed until asked for), and the screens
  * that are about it. Things that DO something to the agent are in the
  * Actions sheet.
  */
@@ -354,7 +454,11 @@ export function AgentDetailsSheet({ open, agent, waitingOnOperator = false, canS
         </dl>
       </section>
 
-      <Skills agentName={agent.id} />
+      {/* Closed by default: what the agent runs on a schedule, and what it can do. */}
+      <div className="mt-5 border-t border-border-subtle">
+        <Jobs agent={agent} onBusy={setBusy} />
+        <Skills agentName={agent.id} />
+      </div>
 
       <section aria-label="More">
         <SectionTitle>More</SectionTitle>
